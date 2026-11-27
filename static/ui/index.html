@@ -22,6 +22,15 @@
     .user { background: #e7f0ec; }
     .agent { background: #fff8ee; }
     .error { background: #fde8e4; }
+    .team { background: #e7eef8; }
+    .event { background: #f3f0ea; color: #5c564c; font-size: 13px; }
+    .tabs { display: flex; gap: 8px; padding: 8px 20px 0; background: #1f3a34; }
+    .tabs button { width: auto; margin: 0; background: #2f564d; }
+    .tabs button.active { background: #f4f1ea; color: #1d1a16; }
+    #inboxLayout { display: none; grid-template-columns: 320px 1fr; }
+    #inboxLayout.visible { display: grid; }
+    #inboxList button { text-align: left; }
+    #chatLayout.hidden { display: none; }
     details { font-size: 13px; color: #5c564c; }
     .approval { border-top: 1px solid #eee; padding-top: 8px; margin-top: 8px; }
     .row { display: flex; gap: 8px; }
@@ -37,7 +46,11 @@
     <strong>Agent test console</strong>
     <p>Talk to one agent, inspect tool steps, and approve side effects. This is not the client UI.</p>
   </header>
-  <main>
+  <div class="tabs">
+    <button id="showChat" class="active" type="button">Chat</button>
+    <button id="showInbox" type="button">Inbox</button>
+  </div>
+  <main id="chatLayout">
     <section>
       <label for="apiKey">API key</label>
       <input id="apiKey" type="password" autocomplete="off" />
@@ -56,6 +69,12 @@
       <select id="agent"></select>
       <label for="userId">User id</label>
       <input id="userId" value="staff-1" />
+      <label for="accessKey">Company access key</label>
+      <input id="accessKey" type="password" autocomplete="off" />
+      <button id="createAccessKey" class="ghost" type="button">Create access key</button>
+      <label for="uploadFile">Upload a file</label>
+      <input id="uploadFile" type="file" />
+      <button id="uploadButton" class="ghost" type="button">Upload</button>
       <label for="customerId">Customer id (customer-support)</label>
       <input id="customerId" placeholder="C-100" />
       <button id="newChat" class="ghost" type="button">New chat</button>
@@ -77,12 +96,33 @@
       <button id="refreshApprovals" class="ghost" type="button">Refresh approvals</button>
     </section>
   </main>
+  <main id="inboxLayout">
+    <section>
+      <strong>Escalated conversations</strong>
+      <p id="inboxStatus"></p>
+      <div id="inboxList"></div>
+      <button id="refreshInbox" class="ghost" type="button">Refresh inbox</button>
+    </section>
+    <section>
+      <div id="inboxMeta"></div>
+      <div id="inboxLog"></div>
+      <label for="inboxReply">Reply as the team</label>
+      <textarea id="inboxReply" rows="3"></textarea>
+      <div class="row">
+        <button id="inboxClaim" class="ghost" type="button">Claim</button>
+        <button id="inboxSend" type="button">Reply</button>
+        <button id="inboxReturn" class="ghost" type="button">Return to agent</button>
+        <button id="inboxClose" class="secondary" type="button">Close</button>
+      </div>
+    </section>
+  </main>
   <script>
     const apiKey = document.querySelector("#apiKey");
     const companyId = document.querySelector("#companyId");
     const companyName = document.querySelector("#companyName");
     const agent = document.querySelector("#agent");
     const userId = document.querySelector("#userId");
+    const accessKey = document.querySelector("#accessKey");
     const customerId = document.querySelector("#customerId");
     const sourceCatalog = [
       ["drive", "Google Drive"],
@@ -97,10 +137,16 @@
     const log = document.querySelector("#log");
     const threads = document.querySelector("#threads");
     let conversationId = null;
+    let inboxConversationId = null;
+    let handoffTimer = null;
     apiKey.value = sessionStorage.getItem("apiKey") || "";
 
     function headers() {
       return { "Content-Type": "application/json", "X-API-Key": apiKey.value };
+    }
+
+    function actorHeaders() {
+      return { "Content-Type": "application/json", "X-API-Key": accessKey.value };
     }
 
     function addBubble(css, text) {
@@ -146,10 +192,13 @@
         status.textContent = enabled.length ? "" : "This company has no agents yet.";
         const connections = await fetch(`/customers/${encodeURIComponent(id)}/connections`, { headers: headers() });
         if (connections.ok) {
-          const linked = (await connections.json())
+          const rows = await connections.json();
+          const linked = rows
             .filter((row) => row.connected)
             .map((row) => row.account_email ? `${row.platform} as ${row.account_email}` : row.platform);
+          const broken = rows.filter((row) => row.needs_reconnect).map((row) => row.platform);
           if (linked.length) status.textContent = (status.textContent ? status.textContent + " " : "") + "Connected: " + linked.join(", ");
+          if (broken.length) status.textContent = (status.textContent ? status.textContent + " " : "") + "Reconnect " + broken.join(", ") + ".";
         }
       }
       const enabledSet = new Set(enabled);
@@ -238,34 +287,80 @@
     async function loadThreads() {
       threads.innerHTML = "";
       if (!agent.value) return;
-      const response = await fetch(`/agents/${agent.value}/conversations?${companyQuery()}&user_id=${encodeURIComponent(userId.value)}`, { headers: headers() });
+      const response = await fetch(`/agents/${agent.value}/conversations?${companyQuery()}&user_id=${encodeURIComponent(userId.value)}`, { headers: actorHeaders() });
       if (!response.ok) return;
       const rows = await response.json();
       rows.forEach((row) => {
         const button = document.createElement("button");
         button.className = "ghost";
         button.type = "button";
-        button.textContent = row.title || row.id.slice(0, 8);
+        const state = row.handled_by === "human" ? " · with the team" : "";
+        button.textContent = (row.title || row.id.slice(0, 8)) + state;
         button.addEventListener("click", () => openThread(row.id));
         threads.appendChild(button);
       });
     }
 
-    async function openThread(id) {
-      conversationId = id;
-      log.innerHTML = "";
-      const response = await fetch(`/conversations/${id}/messages?include_internal=true`, { headers: headers() });
-      const rows = await response.json();
+    function renderRows(target, rows) {
+      target.innerHTML = "";
       rows.forEach((row) => {
-        if (row.type === "text" && row.role === "user") addBubble("user", row.content.text || "");
-        if (row.type === "text" && row.role === "model") addBubble("agent", row.content.text || "");
+        if (row.role === "staff" && row.type === "text") {
+          const name = (row.content && row.content.author_name) || "the team";
+          addBubbleInto(target, "team", "Team · " + name + ": " + (row.content.text || ""));
+          return;
+        }
+        if (row.role === "user" && row.type === "event") {
+          addBubbleInto(target, "event", row.content.text || "");
+          return;
+        }
+        if (row.type === "text" && row.role === "user") addBubbleInto(target, "user", row.content.text || "");
+        if (row.type === "text" && row.role === "model") addBubbleInto(target, "agent", row.content.text || "");
         if (row.type === "function_call") {
           const details = document.createElement("details");
           details.innerHTML = `<summary>Tool ${row.content.name}</summary><pre></pre>`;
           details.querySelector("pre").textContent = JSON.stringify(row.content.args, null, 2);
-          log.appendChild(details);
+          target.appendChild(details);
         }
       });
+    }
+
+    function addBubbleInto(target, css, text) {
+      const node = document.createElement("div");
+      node.className = "bubble " + css;
+      node.textContent = text;
+      target.appendChild(node);
+      return node;
+    }
+
+    function stopHandoffPoll() {
+      if (handoffTimer) {
+        clearInterval(handoffTimer);
+        handoffTimer = null;
+      }
+    }
+
+    function startHandoffPoll() {
+      stopHandoffPoll();
+      if (!conversationId) return;
+      handoffTimer = setInterval(() => refreshThread(), 3000);
+    }
+
+    async function refreshThread() {
+      if (!conversationId) return;
+      const response = await fetch(`/conversations/${conversationId}`, { headers: actorHeaders() });
+      if (!response.ok) return;
+      const body = await response.json();
+      renderRows(log, body.messages || []);
+      if (body.handled_by === "human") {
+        if (!handoffTimer) startHandoffPoll();
+      } else {
+        stopHandoffPoll();
+      }
+    }
+
+    async function openThread(id) {
+      conversationId = id;
+      await refreshThread();
     }
 
     async function send() {
@@ -280,13 +375,22 @@
       };
       if (conversationId) payload.conversation_id = conversationId;
       addBubble("user", payload.message);
-      const response = await fetch(`/agents/${agent.value}/chat`, { method: "POST", headers: headers(), body: JSON.stringify(payload) });
+      const response = await fetch(`/agents/${agent.value}/chat`, { method: "POST", headers: actorHeaders(), body: JSON.stringify(payload) });
       const body = await response.json();
       if (!response.ok) {
         addBubble("error", body.detail || "Request failed");
         return;
       }
       conversationId = body.conversation_id;
+      if (body.handled_by === "human" || body.status === "with_human") {
+        await refreshThread();
+        startHandoffPoll();
+        document.querySelector("#message").value = "";
+        await loadThreads();
+        await loadApprovals();
+        return;
+      }
+      stopHandoffPoll();
       const bubble = addBubble("agent", body.reply);
       if (body.steps && body.steps.length) {
         const details = document.createElement("details");
@@ -309,7 +413,7 @@
     async function loadApprovals() {
       const box = document.querySelector("#approvals");
       box.innerHTML = "";
-      const response = await fetch(`/approvals?status=pending&${companyQuery()}`, { headers: headers() });
+      const response = await fetch(`/approvals?status=pending&${companyQuery()}`, { headers: actorHeaders() });
       if (!response.ok) return;
       const rows = await response.json();
       if (!rows.length) {
@@ -330,7 +434,7 @@
     async function decide(id, action) {
       const response = await fetch(`/approvals/${id}/${action}`, {
         method: "POST",
-        headers: headers(),
+        headers: actorHeaders(),
         body: JSON.stringify({
           customer_id: companyId.value.trim(),
           decided_by: userId.value,
@@ -343,13 +447,17 @@
     }
 
     document.querySelector("#send").addEventListener("click", send);
-    document.querySelector("#newChat").addEventListener("click", () => { conversationId = null; log.innerHTML = ""; });
+    document.querySelector("#newChat").addEventListener("click", () => {
+      stopHandoffPoll();
+      conversationId = null;
+      log.innerHTML = "";
+    });
     document.querySelector("#refreshApprovals").addEventListener("click", loadApprovals);
     async function loadNotes() {
       const box = document.querySelector("#notes");
       box.innerHTML = "";
       if (!agent.value) return;
-      const response = await fetch(`/agents/${agent.value}/notes?${companyQuery()}`, { headers: headers() });
+      const response = await fetch(`/agents/${agent.value}/notes?${companyQuery()}`, { headers: actorHeaders() });
       if (!response.ok) return;
       const rows = await response.json();
       if (!rows.length) {
@@ -384,7 +492,7 @@
       if (!content || !agent.value) return;
       const response = await fetch(`/agents/${agent.value}/notes`, {
         method: "POST",
-        headers: headers(),
+        headers: actorHeaders(),
         body: JSON.stringify({ customer_id: companyId.value.trim(), content, created_by: userId.value })
       });
       if (!response.ok) {
@@ -398,7 +506,7 @@
     async function correctNote(id, content) {
       const response = await fetch(`/agents/${agent.value}/notes/${id}`, {
         method: "PATCH",
-        headers: headers(),
+        headers: actorHeaders(),
         body: JSON.stringify({ customer_id: companyId.value.trim(), content })
       });
       if (!response.ok) addBubble("error", "Could not correct the note.");
@@ -406,15 +514,156 @@
     }
 
     async function removeNote(id) {
-      const response = await fetch(`/notes/${id}?${companyQuery()}`, { method: "DELETE", headers: headers() });
+      const response = await fetch(`/notes/${id}?${companyQuery()}`, { method: "DELETE", headers: actorHeaders() });
       if (!response.ok) addBubble("error", "Could not delete the note.");
       await loadNotes();
     }
 
+    accessKey.value = sessionStorage.getItem("accessKey") || "";
+    accessKey.addEventListener("change", () => sessionStorage.setItem("accessKey", accessKey.value));
+
+    async function createAccessKey() {
+      const id = companyId.value.trim();
+      const status = document.querySelector("#companyStatus");
+      const response = await fetch(`/customers/${encodeURIComponent(id)}/keys`, {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ user_id: userId.value.trim() })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        status.textContent = typeof body.detail === "string" ? body.detail : "Could not create an access key.";
+        return;
+      }
+      accessKey.value = body.key;
+      sessionStorage.setItem("accessKey", body.key);
+      status.textContent = "Access key created for " + body.user_id + ". It is shown once.";
+      await loadThreads();
+      await loadNotes();
+      await loadApprovals();
+    }
+
+    async function uploadSelected() {
+      const input = document.querySelector("#uploadFile");
+      const status = document.querySelector("#companyStatus");
+      if (!input.files || !input.files[0]) return;
+      const data = new FormData();
+      data.append("file", input.files[0]);
+      const response = await fetch("/uploads", {
+        method: "POST",
+        headers: { "X-API-Key": accessKey.value },
+        body: data
+      });
+      const body = await response.json().catch(() => ({}));
+      status.textContent = response.ok
+        ? `Uploaded ${body.name}.`
+        : (typeof body.detail === "string" ? body.detail : "Upload failed.");
+    }
+
+    function showChat() {
+      document.querySelector("#chatLayout").classList.remove("hidden");
+      document.querySelector("#inboxLayout").classList.remove("visible");
+      document.querySelector("#showChat").classList.add("active");
+      document.querySelector("#showInbox").classList.remove("active");
+    }
+
+    function showInbox() {
+      document.querySelector("#chatLayout").classList.add("hidden");
+      document.querySelector("#inboxLayout").classList.add("visible");
+      document.querySelector("#showInbox").classList.add("active");
+      document.querySelector("#showChat").classList.remove("active");
+      loadInbox();
+    }
+
+    function waitingLabel(seconds) {
+      const minutes = Math.max(0, Math.floor((seconds || 0) / 60));
+      if (minutes < 1) return "just now";
+      return minutes + " min";
+    }
+
+    async function loadInbox() {
+      const list = document.querySelector("#inboxList");
+      const status = document.querySelector("#inboxStatus");
+      list.innerHTML = "";
+      const response = await fetch("/inbox", { headers: actorHeaders() });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        status.textContent = typeof body.detail === "string" ? body.detail : "Could not load the inbox.";
+        return;
+      }
+      status.textContent = body.length ? "" : "No escalated conversations.";
+      body.forEach((row) => {
+        const button = document.createElement("button");
+        button.className = "ghost";
+        button.type = "button";
+        const who = row.assigned_to ? " · " + row.assigned_to : " · unclaimed";
+        button.textContent = (row.title || row.id.slice(0, 8)) + who + " · " + waitingLabel(row.waiting_seconds);
+        button.addEventListener("click", () => openInbox(row.id));
+        list.appendChild(button);
+      });
+    }
+
+    async function openInbox(id) {
+      inboxConversationId = id;
+      const response = await fetch(`/conversations/${id}`, { headers: actorHeaders() });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        document.querySelector("#inboxMeta").textContent = typeof body.detail === "string" ? body.detail : "Could not open this conversation.";
+        return;
+      }
+      const reason = body.escalation_reason || "";
+      const summary = body.escalation_summary || "";
+      document.querySelector("#inboxMeta").textContent = [reason, summary].filter(Boolean).join(" — ");
+      renderRows(document.querySelector("#inboxLog"), body.messages || []);
+    }
+
+    async function inboxAction(path, options) {
+      if (!inboxConversationId) return;
+      const response = await fetch(`/conversations/${inboxConversationId}/${path}`, {
+        method: "POST",
+        headers: actorHeaders(),
+        ...options
+      });
+      const body = await response.json().catch(() => ({}));
+      const meta = document.querySelector("#inboxMeta");
+      if (!response.ok) {
+        meta.textContent = typeof body.detail === "string" ? body.detail : "Request failed.";
+        return;
+      }
+      await loadInbox();
+      await openInbox(inboxConversationId);
+    }
+
+    document.querySelector("#showChat").addEventListener("click", showChat);
+    document.querySelector("#showInbox").addEventListener("click", showInbox);
+    document.querySelector("#refreshInbox").addEventListener("click", loadInbox);
+    document.querySelector("#inboxClaim").addEventListener("click", () => inboxAction("claim"));
+    document.querySelector("#inboxReturn").addEventListener("click", () => inboxAction("return-to-agent"));
+    document.querySelector("#inboxClose").addEventListener("click", () => inboxAction("close"));
+    document.querySelector("#inboxSend").addEventListener("click", () => {
+      const text = document.querySelector("#inboxReply").value.trim();
+      if (!text) return;
+      document.querySelector("#inboxReply").value = "";
+      inboxAction("reply", { body: JSON.stringify({ text }) });
+    });
+
+    document.querySelector("#createAccessKey").addEventListener("click", createAccessKey);
+    document.querySelector("#uploadButton").addEventListener("click", uploadSelected);
     document.querySelector("#addNote").addEventListener("click", addNote);
     document.querySelector("#saveCompany").addEventListener("click", saveCompany);
-    agent.addEventListener("change", () => { conversationId = null; log.innerHTML = ""; loadThreads(); loadNotes(); });
-    companyId.addEventListener("change", () => { conversationId = null; log.innerHTML = ""; loadCompany(); });
+    agent.addEventListener("change", () => {
+      stopHandoffPoll();
+      conversationId = null;
+      log.innerHTML = "";
+      loadThreads();
+      loadNotes();
+    });
+    companyId.addEventListener("change", () => {
+      stopHandoffPoll();
+      conversationId = null;
+      log.innerHTML = "";
+      loadCompany();
+    });
     apiKey.addEventListener("change", () => { sessionStorage.setItem("apiKey", apiKey.value); loadCompany(); });
     if (apiKey.value) loadCompany();
   </script>

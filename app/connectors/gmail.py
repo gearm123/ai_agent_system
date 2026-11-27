@@ -7,7 +7,8 @@ from datetime import date, timedelta
 from typing import Any
 
 from app.config import Settings
-from app.connectors.google_workspace import GoogleNotConfigured, delegated_service
+from app.companies import company_service_account, connection_needs_reconnect, google_refresh
+from app.connectors.google_workspace import GoogleNotConfigured, delegated_service, user_service
 
 GMAIL_SCOPE = ["https://www.googleapis.com/auth/gmail.readonly"]
 
@@ -18,7 +19,12 @@ class GmailClient:
         self._service = None
 
     def configured(self) -> bool:
-        return self.settings.google_delegated
+        if google_refresh():
+            return True
+        raw, user = company_service_account()
+        if raw.strip() and user.strip():
+            return True
+        return connection_needs_reconnect("google")
 
     def search(
         self,
@@ -87,7 +93,13 @@ class GmailClient:
 
     def _api(self):
         if self._service is None:
-            self._service = delegated_service(self.settings, GMAIL_SCOPE, "gmail", "v1")
+            if connection_needs_reconnect("google") and not google_refresh():
+                raise GoogleNotConfigured("Google needs to be reconnected.")
+            token = google_refresh()
+            if token:
+                self._service = user_service(self.settings, token, GMAIL_SCOPE, "gmail", "v1")
+            else:
+                self._service = delegated_service(self.settings, GMAIL_SCOPE, "gmail", "v1")
         return self._service
 
 

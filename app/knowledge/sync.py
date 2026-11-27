@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from urllib.parse import urljoin, urlparse
 
@@ -11,8 +12,10 @@ import trafilatura
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.companies import current_company, load_company, overlay
+from app.companies.events import flush_connection_events
 from app.config import Settings
-from app.db.models import KnowledgeChunk, UploadedItem
+from app.db.models import IndexedItem, KnowledgeChunk, SourceSync, UploadedItem, utcnow
 from app.connectors.google_drive import GoogleDriveClient
 from app.connectors.imap_smtp import MailClient
 from app.db.repositories import customer_source_names
@@ -36,41 +39,75 @@ async def sync_customer(
     sources = await customer_source_names(session, customer_id)
     if sources is None:
         return {"error": "Company not found."}
+    company = await load_company(session, settings, customer_id)
+    bound = overlay(settings, company)
+    token = current_company.set(company)
     report: dict[str, dict] = {}
-    for source in sources:
-        try:
-            items = await _collect(settings, source, session, customer_id)
-        except Exception as exc:
-            report[source] = {"error": str(exc)}
+    try:
+        for source in sources:
+            report[source] = await _sync_source(session, bound, gemini, customer_id, source)
+    finally:
+        await flush_connection_events(session, bound)
+        current_company.reset(token)
+    return {"customer_id": customer_id, "sources": report}
+
+
+async def _sync_source(session, settings, gemini, customer_id: str, source: str) -> dict:
+    started = utcnow()
+    try:
+        items = await _collect(settings, source, session, customer_id)
+    except Exception as exc:
+        await _status(session, customer_id, source, "error", 0, 0, 0, str(exc), started)
+        return {"error": str(exc)}
+    existing = await _hashes(session, customer_id, source)
+    seen: set[str] = set()
+    chunks = 0
+    changed = 0
+    for item in items:
+        item_id = str(item["item_id"])
+        seen.add(item_id)
+        digest = hashlib.sha256((item.get("text") or "").encode()).hexdigest()
+        if existing.get(item_id) == digest:
             continue
+        pieces = []
+        for passage in split_chunks(item["text"]):
+            vector = await gemini.embed(passage, task_type=DOCUMENT_TASK)
+            pieces.append((passage, vector))
+        chunks += await replace_item_chunks(
+            session,
+            customer_id=customer_id,
+            source=source,
+            item_id=item_id,
+            item_name=item["name"],
+            folder=item.get("folder"),
+            owner_id=item.get("owner_id"),
+            item_date=item.get("item_date"),
+            item_type=item.get("item_type"),
+            author=item.get("author"),
+            pieces=pieces,
+        )
+        await _save_hash(session, customer_id, source, item_id, digest)
+        changed += 1
+    removed = [item_id for item_id in existing if item_id not in seen]
+    if removed:
         await session.execute(
             delete(KnowledgeChunk).where(
                 KnowledgeChunk.customer_id == customer_id,
                 KnowledgeChunk.source == source,
+                KnowledgeChunk.item_id.in_(removed),
+            )
+        )
+        await session.execute(
+            delete(IndexedItem).where(
+                IndexedItem.customer_id == customer_id,
+                IndexedItem.source == source,
+                IndexedItem.item_id.in_(removed),
             )
         )
         await session.commit()
-        chunks = 0
-        for item in items:
-            pieces = []
-            for passage in split_chunks(item["text"]):
-                vector = await gemini.embed(passage, task_type=DOCUMENT_TASK)
-                pieces.append((passage, vector))
-            chunks += await replace_item_chunks(
-                session,
-                customer_id=customer_id,
-                source=source,
-                item_id=item["item_id"],
-                item_name=item["name"],
-                folder=item.get("folder"),
-                owner_id=item.get("owner_id"),
-                item_date=item.get("item_date"),
-                item_type=item.get("item_type"),
-                author=item.get("author"),
-                pieces=pieces,
-            )
-        report[source] = {"items": len(items), "chunks": chunks}
-    return {"customer_id": customer_id, "sources": report}
+    result = {"items": len(items), "changed": changed, "chunks": chunks, "removed": len(removed)}
+    await _status(session, customer_id, source, "ok", len(items), chunks, len(removed), None, started)
+    return result
 
 
 async def _collect(settings: Settings, source: str, session: AsyncSession, customer_id: str) -> list[dict]:
@@ -314,3 +351,61 @@ def _file_text(name: str, mime: str, data: bytes) -> str:
         return extract_text_file(data)
     except Exception:
         return ""
+
+
+async def _hashes(session: AsyncSession, customer_id: str, source: str) -> dict[str, str]:
+    result = await session.execute(
+        select(IndexedItem).where(IndexedItem.customer_id == customer_id, IndexedItem.source == source)
+    )
+    return {row.item_id: row.content_hash for row in result.scalars().all()}
+
+
+async def _save_hash(session: AsyncSession, customer_id: str, source: str, item_id: str, digest: str) -> None:
+    row = await session.get(IndexedItem, (customer_id, source, item_id))
+    if row is None:
+        session.add(
+            IndexedItem(
+                customer_id=customer_id,
+                source=source,
+                item_id=item_id,
+                content_hash=digest,
+                updated_at=utcnow(),
+            )
+        )
+    else:
+        row.content_hash = digest
+        row.updated_at = utcnow()
+    await session.commit()
+
+
+async def _status(
+    session: AsyncSession,
+    customer_id: str,
+    source: str,
+    status: str,
+    items: int,
+    chunks: int,
+    removed: int,
+    error: str | None,
+    started,
+) -> None:
+    row = await session.get(SourceSync, (customer_id, source))
+    if row is None:
+        row = SourceSync(customer_id=customer_id, source=source, status=status, items=0, chunks=0, removed=0)
+        session.add(row)
+    row.status = status
+    row.items = items
+    row.chunks = chunks
+    row.removed = removed
+    row.error = error
+    row.started_at = started
+    row.finished_at = utcnow()
+    await session.commit()
+
+
+async def sync_all(session: AsyncSession, settings: Settings, gemini: GeminiClient) -> None:
+    from app.db.models import Customer
+
+    result = await session.execute(select(Customer.id))
+    for customer_id in result.scalars().all():
+        await sync_customer(session, settings, gemini, customer_id)

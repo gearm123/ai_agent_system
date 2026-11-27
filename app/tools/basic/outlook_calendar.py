@@ -52,8 +52,8 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         return NOT_CONFIGURED
     try:
         event = await asyncio.to_thread(client.read_event, item_id)
-    except GraphNotConfigured:
-        return NOT_CONFIGURED
+    except GraphNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Outlook calendar read failed: {exc}"}
     return {
@@ -73,8 +73,8 @@ async def _events(ctx, query, date_from, date_to, author, limit) -> dict:
         return NOT_CONFIGURED
     try:
         rows = await asyncio.to_thread(client.events, query, date_from, date_to, limit)
-    except GraphNotConfigured:
-        return NOT_CONFIGURED
+    except GraphNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Outlook calendar search failed: {exc}"}
     if author:

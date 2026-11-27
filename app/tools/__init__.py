@@ -10,6 +10,7 @@ from app.tools import (
     drive,
     email_tools,
     extraction,
+    handoff,
     memory_tools,
     reminders,
     source_access,
@@ -30,3 +31,4 @@ def register_all(registry: Registry) -> None:
     approvals_tools.register(registry)
     delegation.register(registry)
     reminders.register(registry)
+    handoff.register(registry)

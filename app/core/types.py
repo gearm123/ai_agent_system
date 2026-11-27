@@ -49,6 +49,8 @@ class ToolContext:
     registry: Any
     agents: dict[str, AgentConfig]
     data_sources: list[str] = field(default_factory=list)
+    parent_conversation_id: str | None = None
+    parent_run_id: str | None = None
 
 
 @dataclass
@@ -73,3 +75,6 @@ class RunResult:
     steps: list[StepSummary]
     pending_approvals: list[str]
     status: str
+    handled_by: str = "agent"
+    error: str | None = None
+    delegations: list[dict[str, Any]] = field(default_factory=list)

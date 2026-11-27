@@ -83,7 +83,46 @@ class CustomerConnection(Base):
     refresh_token: Mapped[str] = mapped_column(Text)
     scopes: Mapped[str] = mapped_column(Text, default="")
     account_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="active")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CustomerConfig(Base):
+    """Non-secret company settings. Passwords and tokens live in secrets_enc."""
+
+    __tablename__ = "customer_configs"
+
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), primary_key=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    website_url: Mapped[str] = mapped_column(Text, default="")
+    timezone: Mapped[str] = mapped_column(String(64), default="")
+    company_api_mode: Mapped[str] = mapped_column(String(20), default="mock")
+    company_api_base_url: Mapped[str] = mapped_column(Text, default="")
+    drive_folders_json: Mapped[str] = mapped_column(Text, default="{}")
+    google_delegated_user: Mapped[str] = mapped_column(String(320), default="")
+    imap_host: Mapped[str] = mapped_column(String(200), default="")
+    imap_user: Mapped[str] = mapped_column(String(320), default="")
+    smtp_host: Mapped[str] = mapped_column(String(200), default="")
+    smtp_port: Mapped[int] = mapped_column(Integer, default=587)
+    smtp_user: Mapped[str] = mapped_column(String(320), default="")
+    smtp_from: Mapped[str] = mapped_column(String(320), default="")
+    microsoft_tenant_id: Mapped[str] = mapped_column(String(100), default="")
+    microsoft_client_id: Mapped[str] = mapped_column(String(100), default="")
+    microsoft_user: Mapped[str] = mapped_column(String(320), default="")
+    secrets_enc: Mapped[str] = mapped_column(Text, default="")
+
+
+class CompanyKey(Base):
+    """A key that identifies one user at one company. The raw key is not stored."""
+
+    __tablename__ = "company_keys"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(200))
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    prefix: Mapped[str] = mapped_column(String(12))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class UserSource(Base):
@@ -110,7 +149,11 @@ class User(Base):
 
 class Conversation(Base):
     __tablename__ = "conversations"
-    __table_args__ = (Index("ix_conversations_agent_user", "agent_name", "user_id"),)
+    __table_args__ = (
+        Index("ix_conversations_agent_user", "agent_name", "user_id"),
+        Index("ix_conversations_handoff", "customer_id", "handled_by"),
+        Index("ix_conversations_parent", "parent_conversation_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
@@ -119,6 +162,16 @@ class Conversation(Base):
     title: Mapped[str | None] = mapped_column(String(200), nullable=True)
     trigger: Mapped[str] = mapped_column(String(20), default="chat")
     status: Mapped[str] = mapped_column(String(20), default="open")
+    channel: Mapped[str] = mapped_column(String(20), default="web")
+    channel_address: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    handled_by: Mapped[str] = mapped_column(String(20), default="agent")
+    assigned_to: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    escalation_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    parent_conversation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("conversations.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -132,6 +185,7 @@ class AgentRun(Base):
     conversation_id: Mapped[str] = mapped_column(
         ForeignKey("conversations.id"), index=True
     )
+    parent_run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"), nullable=True, index=True)
     trigger: Mapped[str] = mapped_column(String(20))
     status: Mapped[str] = mapped_column(String(32), default="running", index=True)
     steps: Mapped[int] = mapped_column(Integer, default=0)
@@ -155,6 +209,7 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(20))
     type: Mapped[str] = mapped_column(String(32))
     content: Mapped[dict] = mapped_column(JSON)
+    author_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -180,6 +235,9 @@ class Approval(Base):
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
     agent_name: Mapped[str] = mapped_column(ForeignKey("agents.name"), index=True)
     conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    parent_conversation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("conversations.id"), nullable=True, index=True
+    )
     run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"), nullable=True, index=True)
     action: Mapped[str] = mapped_column(String(100))
     payload: Mapped[dict] = mapped_column(JSON)
@@ -246,6 +304,109 @@ class SourcePassage(Base):
     passage: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class IndexedItem(Base):
+    """Hash of an item already embedded, so sync can skip unchanged text."""
+
+    __tablename__ = "indexed_items"
+
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(50), primary_key=True)
+    item_id: Mapped[str] = mapped_column(String(500), primary_key=True)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SourceSync(Base):
+    """Latest sync result for one company and one source."""
+
+    __tablename__ = "source_syncs"
+
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(50), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), default="idle")
+    items: Mapped[int] = mapped_column(Integer, default=0)
+    chunks: Mapped[int] = mapped_column(Integer, default=0)
+    removed: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ApprovalPolicy(Base):
+    """Which role may approve one action, and any extra conditions."""
+
+    __tablename__ = "approval_policies"
+    __table_args__ = (Index("ix_approval_policies_customer_action", "customer_id", "action"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    action: Mapped[str] = mapped_column(String(100))
+    approver_role: Mapped[str] = mapped_column(String(100))
+    conditions: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Schedule(Base):
+    """A cron schedule the worker owns. One row is either an agent run or a job kind."""
+
+    __tablename__ = "schedules"
+    __table_args__ = (Index("ix_schedules_due", "enabled", "next_run_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    agent_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    job_kind: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    cron: Mapped[str] = mapped_column(String(100))
+    timezone: Mapped[str] = mapped_column(String(64))
+    task: Mapped[str | None] = mapped_column(Text, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Job(Base):
+    """One unit of work for the background worker. The web process only inserts rows."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (Index("ix_jobs_status_run_after", "status", "run_after"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(40))
+    customer_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Notification(Base):
+    """One delivery attempt on one channel."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (Index("ix_notifications_user", "customer_id", "user_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(200))
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    template: Mapped[str] = mapped_column(String(80))
+    channel: Mapped[str] = mapped_column(String(20))
+    body: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Reminder(Base):

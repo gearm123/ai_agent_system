@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from app.companies import google_refresh
 from app.connectors.google_drive import DriveNotConfigured, GoogleDriveClient
 from app.core.permissions import allowed_folder_ids, folder_allowed
 from app.core.types import ToolContext
@@ -120,12 +121,14 @@ async def _query(
         folder_ids = [client.folder_id(parent)] if parent else list(allowed_folder_ids(ctx).values())
     except DriveNotConfigured as exc:
         return {"error": str(exc)}
-    if not folder_ids:
+    if not folder_ids and not google_refresh():
         return {"error": "This agent has no Drive folders."}
     mime = _mime(item_type)
     if item_type and mime is None:
         return {"items": []}
-    clauses = ["(" + " or ".join(f"'{item}' in parents" for item in folder_ids) + ")", "trashed = false"]
+    clauses = ["trashed = false"]
+    if folder_ids:
+        clauses.insert(0, "(" + " or ".join(f"'{item}' in parents" for item in folder_ids) + ")")
     if words:
         safe = words.replace("\\", "\\\\").replace("'", "\\'")
         clauses.append(f"(fullText contains '{safe}' or name contains '{safe}')")

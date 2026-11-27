@@ -9,13 +9,14 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 
-from app.api import approvals, connections, conversations, customers, health, jobs, notes, runs
+from app.api import approvals, connections, conversations, customers, health, inbox, jobs, notes, notifications, runs, schedules, uploads
 from app.api.agents import build_agent_router
 from app.api.conversations import register_conversation_lists
 from app.api.notes import register_note_routes
 from app.agents.loader import load_agents
 from app.config import Settings, get_settings
 from app.core.registry import Registry
+from app.companies import seed_local_from_server
 from app.db.repositories import sync_agents
 from app.db.session import make_engine, make_session_factory
 from app.llm.gemini_client import GeminiClient
@@ -41,6 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.gemini = GeminiClient(app.state.settings)
         async with app.state.session_factory() as session:
             await sync_agents(session)
+            await seed_local_from_server(session, app.state.settings)
         logger.info("Loaded %s agents", len(app.state.agents))
         yield
         await engine.dispose()
@@ -56,10 +58,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_note_routes(agent_router, list(agents))
     app.include_router(agent_router, prefix="/agents")
     app.include_router(customers.router)
+    app.include_router(schedules.router)
+    app.include_router(uploads.router)
     app.include_router(connections.router)
     app.include_router(conversations.router)
+    app.include_router(inbox.router)
     app.include_router(notes.router)
     app.include_router(approvals.router)
+    app.include_router(notifications.router)
     app.include_router(runs.router)
     app.include_router(jobs.router)
 

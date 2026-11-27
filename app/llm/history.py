@@ -11,22 +11,26 @@ from app.core.types import NeutralMessage
 
 
 def trim_history(messages: list[Any], limit: int) -> list[Any]:
-    """Keep the newest messages, and start the window on a user text message.
+    """Keep the newest messages, and start the window on a user turn.
 
-    A function call is never kept without the user turn that produced it, and
-    a function response is never kept without its call. Both sit after a user
-    text message, so dropping leading non-user rows preserves the pair.
+    A user turn is text the person wrote or a system event. A function call is
+    never kept without the turn that produced it, and a function response is
+    never kept without its call.
     """
     if limit <= 0:
         return []
     window = list(messages) if len(messages) <= limit else list(messages[-limit:])
-    while window and not _is_user_text(window[0]):
+    while window and not _is_user_turn(window[0]):
         window.pop(0)
     return window
 
 
-def _is_user_text(message: Any) -> bool:
-    return getattr(message, "role", None) == "user" and getattr(message, "type", None) == "text"
+def _is_user_turn(message: Any) -> bool:
+    role = getattr(message, "role", None)
+    kind = getattr(message, "type", None)
+    if role == "user" and kind in {"text", "event"}:
+        return True
+    return role == "staff" and kind == "text"
 
 
 def to_gemini_contents(messages: list[Any]) -> list[types.Content]:
@@ -70,6 +74,13 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
     content = message.content or {}
     if role == "user" and kind == "text":
         return "user", types.Part.from_text(text=str(content.get("text") or ""))
+    if role == "user" and kind == "event":
+        body = str(content.get("text") or "")
+        return "user", types.Part.from_text(text=f"[System event] {body}")
+    if role == "staff" and kind == "text":
+        name = str(content.get("author_name") or content.get("author_id") or "Team")
+        body = str(content.get("text") or "")
+        return "user", types.Part.from_text(text=f"[Team member {name}]: {body}")
     if role == "model" and kind == "text":
         return "model", types.Part.from_text(text=str(content.get("text") or ""))
     if role == "model" and kind == "function_call":

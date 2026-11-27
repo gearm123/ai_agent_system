@@ -93,6 +93,7 @@ async def save_connection(
             row.refresh_token = refresh_token
         row.scopes = scopes
         row.account_email = account_email
+        row.status = "active"
         row.updated_at = utcnow()
     await session.commit()
     await session.refresh(row)
@@ -171,6 +172,7 @@ async def create_conversation(
     user_id: str | None,
     trigger: str,
     title: str | None = None,
+    parent_conversation_id: str | None = None,
 ) -> Conversation:
     conversation = Conversation(
         customer_id=customer_id,
@@ -179,6 +181,7 @@ async def create_conversation(
         trigger=trigger,
         title=title,
         status="open",
+        parent_conversation_id=parent_conversation_id,
     )
     session.add(conversation)
     await session.commit()
@@ -207,6 +210,7 @@ async def list_conversations(
     )
     if user_id:
         stmt = stmt.where(Conversation.user_id == user_id)
+    stmt = stmt.where(Conversation.parent_conversation_id.is_(None))
     stmt = stmt.order_by(Conversation.updated_at.desc()).limit(limit)
     result = await session.execute(stmt)
     return list(result.scalars().all())
@@ -228,6 +232,7 @@ async def add_message(
     role: str,
     type: str,
     content: dict,
+    author_id: str | None = None,
 ) -> Message:
     message = Message(
         conversation_id=conversation_id,
@@ -236,6 +241,7 @@ async def add_message(
         role=role,
         type=type,
         content=content,
+        author_id=author_id,
     )
     session.add(message)
     conversation = await session.get(Conversation, conversation_id)
@@ -267,12 +273,14 @@ async def create_run(
     agent_name: str,
     conversation_id: str,
     trigger: str,
+    parent_run_id: str | None = None,
 ) -> AgentRun:
     run = AgentRun(
         customer_id=customer_id,
         agent_name=agent_name,
         conversation_id=conversation_id,
         trigger=trigger,
+        parent_run_id=parent_run_id,
         status="running",
         steps=0,
     )
@@ -386,11 +394,13 @@ async def create_approval(
     action: str,
     payload: dict,
     summary: str,
+    parent_conversation_id: str | None = None,
 ) -> Approval:
     approval = Approval(
         customer_id=customer_id,
         agent_name=agent_name,
         conversation_id=conversation_id,
+        parent_conversation_id=parent_conversation_id,
         run_id=run_id,
         action=action,
         payload=payload,

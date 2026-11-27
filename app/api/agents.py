@@ -9,12 +9,12 @@ from app.core.runner import run_agent
 from app.core.types import AgentConfig, RunResult
 from app.db.repositories import customer_agent_names
 from app.knowledge.access import effective_sources, visible_tools
-from app.deps import get_session, require_api_key
-from app.schemas import AgentDetail, AgentOut, ChatRequest, ChatResponse, StepOut, TaskRequest
+from app.deps import get_session, identify, require_actor, same_company
+from app.schemas import AgentDetail, AgentOut, ChatRequest, ChatResponse, DelegationOut, StepOut, TaskRequest
 
 
 def build_agent_router(agents: dict[str, AgentConfig]) -> APIRouter:
-    router = APIRouter(dependencies=[Depends(require_api_key)])
+    router = APIRouter(dependencies=[Depends(identify)])
 
     @router.get("", response_model=list[AgentOut])
     async def list_agents(
@@ -118,6 +118,12 @@ def _run(agent_name: str):
 
 
 async def _execute(request: Request, session: AsyncSession, agent_name: str, **kwargs) -> ChatResponse:
+    actor = require_actor(request.state.actor)
+    same_company(actor, kwargs["customer_id"])
+    if kwargs.get("user_id") and kwargs["user_id"] != actor.user_id:
+        raise HTTPException(status_code=403, detail="This key belongs to another user.")
+    kwargs["customer_id"] = actor.customer_id
+    kwargs["user_id"] = actor.user_id
     agent = _agent(request, agent_name)
     enabled = await customer_agent_names(session, kwargs["customer_id"])
     if enabled is None:
@@ -155,4 +161,15 @@ def _response(result: RunResult) -> ChatResponse:
         reply=result.reply,
         steps=[StepOut(name=step.name, args=step.args, result=step.result) for step in result.steps],
         pending_approvals=result.pending_approvals,
+        status=result.status,
+        handled_by=result.handled_by,
+        delegations=[
+            DelegationOut(
+                agent=str(item.get("agent") or ""),
+                status=str(item.get("status") or ""),
+                run_id=item.get("run_id"),
+                approval_ids=list(item.get("approval_ids") or []),
+            )
+            for item in result.delegations
+        ],
     )

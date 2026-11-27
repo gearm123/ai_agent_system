@@ -58,8 +58,8 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
             text = await asyncio.to_thread(client.attachment_text, message_id, attachment_id)
             return {"source": "outlook_mail", "item_id": item_id, "item_type": "attachment", "parent": message_id, "text": text[:limit]}
         message = await asyncio.to_thread(client.read_message, item_id)
-    except GraphNotConfigured:
-        return NOT_CONFIGURED
+    except GraphNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Outlook read failed: {exc}"}
     return {
@@ -81,8 +81,8 @@ async def _messages(ctx, query, date_from, date_to, author, limit, cursor) -> di
         rows, next_skip = await asyncio.to_thread(
             client.messages, query, author, date_from, date_to, limit, page_offset(cursor)
         )
-    except GraphNotConfigured:
-        return NOT_CONFIGURED
+    except GraphNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Outlook search failed: {exc}"}
     result = {
@@ -110,8 +110,8 @@ async def _attachments(ctx: ToolContext, message_id: str) -> dict:
         return NOT_CONFIGURED
     try:
         message = await asyncio.to_thread(client.read_message, message_id)
-    except GraphNotConfigured:
-        return NOT_CONFIGURED
+    except GraphNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Outlook read failed: {exc}"}
     return {

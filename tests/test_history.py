@@ -27,6 +27,30 @@ def test_trim_keeps_short_history():
     assert trim_history(rows, 40) == rows
 
 
+def test_staff_message_is_shown_as_a_team_member():
+    rows = [
+        message("model", "text", text="old"),
+        message("staff", "text", text="We'll look at the refund.", author_id="dana", author_name="Dana"),
+    ]
+    trimmed = trim_history(rows, limit=2)
+    assert trimmed[0].role == "staff"
+    contents = to_gemini_contents(trimmed)
+    assert contents[0].role == "user"
+    assert contents[0].parts[0].text == "[Team member Dana]: We'll look at the refund."
+
+
+def test_event_is_shown_as_a_system_notice():
+    rows = [
+        message("model", "text", text="old"),
+        message("user", "event", text="Reminder is due: invoice INV-1."),
+    ]
+    trimmed = trim_history(rows, limit=2)
+    assert trimmed[0].type == "event"
+    contents = to_gemini_contents(trimmed)
+    assert contents[0].role == "user"
+    assert contents[0].parts[0].text == "[System event] Reminder is due: invoice INV-1."
+
+
 def test_attached_document_is_part_of_the_user_turn():
     rows = [
         message(

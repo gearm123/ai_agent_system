@@ -5,11 +5,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.deps import get_session, require_api_key
+from app.core.handoff import staff_may_open, staff_member
+from app.deps import get_session, identify, require_actor
 from app.db.repositories import get_conversation, list_conversations, list_messages
 from app.schemas import ConversationOut, ConversationPatch, MessageOut
 
-router = APIRouter(dependencies=[Depends(require_api_key)])
+router = APIRouter(dependencies=[Depends(identify)])
 
 
 def register_conversation_lists(router: APIRouter, agent_names: list[str]) -> None:
@@ -29,11 +30,14 @@ def _list_for(agent_name: str):
         user_id: str | None = Query(default=None),
         session: AsyncSession = Depends(get_session),
     ) -> list[ConversationOut]:
+        actor = require_actor(request.state.actor)
+        if customer_id != actor.customer_id:
+            raise HTTPException(status_code=403, detail="This key belongs to another company.")
         if agent_name not in request.app.state.agents:
             raise HTTPException(status_code=404, detail="Agent not found.")
         rows = await list_conversations(
             session,
-            customer_id=customer_id,
+            customer_id=actor.customer_id,
             agent_name=agent_name,
             user_id=user_id,
         )
@@ -45,15 +49,20 @@ def _list_for(agent_name: str):
 @router.get("/conversations/{conversation_id}/messages", response_model=list[MessageOut])
 async def get_messages(
     conversation_id: str,
+    request: Request,
     include_internal: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
 ) -> list[MessageOut]:
-    conversation = await get_conversation(session, conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
-    rows = await list_messages(session, conversation_id)
+    actor = require_actor(request.state.actor)
+    conversation = await _readable(session, actor, conversation_id)
+    rows = await list_messages(session, conversation.id)
     if not include_internal:
-        rows = [row for row in rows if row.type == "text" and row.role in {"user", "model"}]
+        rows = [
+            row
+            for row in rows
+            if (row.role == "staff" and row.type == "text")
+            or (row.role in {"user", "model"} and row.type in {"text", "event"})
+        ]
     return [MessageOut.model_validate(row, from_attributes=True) for row in rows]
 
 
@@ -61,11 +70,11 @@ async def get_messages(
 async def patch_conversation(
     conversation_id: str,
     body: ConversationPatch,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ConversationOut:
-    conversation = await get_conversation(session, conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
+    actor = require_actor(request.state.actor)
+    conversation = await _readable(session, actor, conversation_id)
     if body.title is not None:
         conversation.title = body.title[:200]
     if body.status is not None:
@@ -75,3 +84,14 @@ async def patch_conversation(
     await session.commit()
     await session.refresh(conversation)
     return ConversationOut.model_validate(conversation, from_attributes=True)
+
+
+async def _readable(session, actor, conversation_id: str):
+    conversation = await get_conversation(session, conversation_id)
+    if conversation is None or conversation.customer_id != actor.customer_id:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    if conversation.user_id == actor.user_id:
+        return conversation
+    if await staff_member(session, actor.customer_id, actor.user_id) is not None and staff_may_open(conversation):
+        return conversation
+    raise HTTPException(status_code=404, detail="Conversation not found.")

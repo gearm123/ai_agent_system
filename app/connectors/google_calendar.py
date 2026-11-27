@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from app.config import Settings
-from app.connectors.google_workspace import delegated_service
+from app.companies import company_service_account, connection_needs_reconnect, google_refresh
+from app.connectors.google_workspace import GoogleNotConfigured, delegated_service, user_service
 
 CALENDAR_SCOPE = ["https://www.googleapis.com/auth/calendar.readonly"]
 
@@ -16,7 +17,12 @@ class CalendarClient:
         self._service = None
 
     def configured(self) -> bool:
-        return self.settings.google_delegated
+        if google_refresh():
+            return True
+        raw, user = company_service_account()
+        if raw.strip() and user.strip():
+            return True
+        return connection_needs_reconnect("google")
 
     def search(
         self,
@@ -50,7 +56,13 @@ class CalendarClient:
 
     def _api(self):
         if self._service is None:
-            self._service = delegated_service(self.settings, CALENDAR_SCOPE, "calendar", "v3")
+            if connection_needs_reconnect("google") and not google_refresh():
+                raise GoogleNotConfigured("Google needs to be reconnected.")
+            token = google_refresh()
+            if token:
+                self._service = user_service(self.settings, token, CALENDAR_SCOPE, "calendar", "v3")
+            else:
+                self._service = delegated_service(self.settings, CALENDAR_SCOPE, "calendar", "v3")
         return self._service
 
 

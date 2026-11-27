@@ -5,15 +5,25 @@ The dict is model, instructions, tools, and data_sources. The runner adds the fi
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import yaml
+
 from app.agents.configurations import AGENT_CONFIGS
 from app.core.registry import Registry
 from app.core.types import AgentConfig, AgentPermissions
 from app.knowledge.access import DATA_SOURCES
 
+_ORCHESTRATOR_FILE = Path(__file__).resolve().parents[2] / "agents" / "definitions" / "orchestrator.yaml"
+
 _DISPLAY = {
     "office-assistant": (
         "Office assistant",
-        "Answers staff questions about orders, customers, and documents, and delegates specialist work.",
+        "Answers staff questions about orders, customers, documents, uploads, and calendars.",
+    ),
+    "orchestrator": (
+        "Orchestrator",
+        "Decides which specialists are needed, delegates each task, and combines their answers.",
     ),
     "knowledge-base": (
         "Knowledge base",
@@ -56,27 +66,11 @@ _DISPLAY = {
 _LIMITS: dict[str, tuple[int, AgentPermissions]] = {
     "office-assistant": (
         8,
-        AgentPermissions(
-            drive_folders=["Knowledge", "Drafts", "Invoices", "Quotes", "Contracts"],
-            delegate_agents=[
-                "knowledge-base",
-                "invoice-clerk",
-                "collections",
-                "procurement-quotes",
-                "sales-quote-drafter",
-                "contract-assistant",
-                "email-triage",
-                "executive-briefing",
-                "customer-support",
-            ],
-        ),
+        AgentPermissions(drive_folders=["Knowledge", "Drafts", "Invoices", "Quotes", "Contracts"]),
     ),
     "knowledge-base": (6, AgentPermissions(drive_folders=["Knowledge"])),
     "executive-briefing": (8, AgentPermissions(drive_folders=["Drafts"])),
-    "email-triage": (
-        8,
-        AgentPermissions(delegate_agents=["invoice-clerk", "customer-support", "collections"]),
-    ),
+    "email-triage": (8, AgentPermissions()),
     "invoice-clerk": (8, AgentPermissions(drive_folders=["Invoices", "Drafts"])),
     "collections": (8, AgentPermissions()),
     "procurement-quotes": (8, AgentPermissions(drive_folders=["Quotes", "Drafts"])),
@@ -86,12 +80,32 @@ _LIMITS: dict[str, tuple[int, AgentPermissions]] = {
 }
 
 
+def _configs() -> dict[str, dict]:
+    """Python agent dicts plus the orchestrator file."""
+    configs = dict(AGENT_CONFIGS)
+    raw = yaml.safe_load(_ORCHESTRATOR_FILE.read_text(encoding="utf-8"))
+    configs["orchestrator"] = {
+        "model": str(raw["model"]),
+        "instructions": str(raw["instructions"]),
+        "tools": list(raw["tools"]),
+        "data_sources": list(raw.get("sources") or []),
+        "max_steps": int(raw["max_steps"]),
+    }
+    return configs
+
+
+def _limits(name: str, config: dict) -> tuple[int, AgentPermissions]:
+    if name == "orchestrator":
+        return int(config["max_steps"]), AgentPermissions(delegate_agents=list(AGENT_CONFIGS))
+    return _LIMITS[name]
+
+
 def agent_table_rows() -> list[dict]:
     """Rows for the shared agents table. The name is the id used in the API."""
     rows = []
-    for name, config in AGENT_CONFIGS.items():
+    for name, config in _configs().items():
         title, _description = _DISPLAY[name]
-        max_steps, _permissions = _LIMITS[name]
+        max_steps, _permissions = _limits(name, config)
         rows.append(
             {
                 "name": name,
@@ -108,7 +122,7 @@ def agent_table_rows() -> list[dict]:
 
 def load_agents(registry: Registry) -> dict[str, AgentConfig]:
     agents: dict[str, AgentConfig] = {}
-    for name, config in AGENT_CONFIGS.items():
+    for name, config in _configs().items():
         tools = list(config["tools"])
         data_sources = list(config.get("data_sources") or [])
         unknown = [tool for tool in tools if registry.get(tool) is None]
@@ -118,7 +132,7 @@ def load_agents(registry: Registry) -> dict[str, AgentConfig]:
         if unknown_sources:
             raise ValueError(f"Agent '{name}' uses unknown data sources: {', '.join(unknown_sources)}")
         title, description = _DISPLAY[name]
-        max_steps, permissions = _LIMITS[name]
+        max_steps, permissions = _limits(name, config)
         agents[name] = AgentConfig(
             name=name,
             title=title,

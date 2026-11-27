@@ -1,4 +1,4 @@
-"""Reminders stored in the database. Creating one does not send a message."""
+"""Reminders stored in the database. The worker sends them when they are due."""
 
 from __future__ import annotations
 

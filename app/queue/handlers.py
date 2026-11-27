@@ -1,0 +1,252 @@
+"""Work the web process must not do while an HTTP request is open."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.channels.adapters import ChannelNotConfigured, send_email, send_telegram, send_whatsapp
+from app.channels.deliver import send_to_conversation
+from app.companies import current_company, load_company, overlay
+from app.config import Settings
+from app.core.approvals import approval_conversation_ids, execute_approval, user_conversation_id
+from app.core.registry import Registry
+from app.core.types import AgentConfig
+from app.db.models import Conversation, Notification, Reminder, utcnow
+from app.llm.gemini_client import GeminiClient
+from app.notifications.service import notify
+from app.queue.jobs import DELIVER_MESSAGE, RESUME_RUN, enqueue
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class WorkerContext:
+    settings: Settings
+    registry: Registry
+    gemini: GeminiClient
+    agents: dict[str, AgentConfig]
+    worker_id: str
+    handoff_checked_at: datetime | None = None
+
+
+async def dispatch(session: AsyncSession, job, ctx: WorkerContext) -> None:
+    handler = HANDLERS.get(job.kind)
+    if handler is None:
+        raise RuntimeError(f"Unknown job kind '{job.kind}'.")
+    await handler(session, job.payload or {}, ctx)
+
+
+async def handle_execute_approval(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.db.models import Approval
+
+    approval = await session.get(Approval, payload.get("approval_id"))
+    if approval is None:
+        raise RuntimeError("Approval not found.")
+    if approval.status in {"executed", "rejected", "failed"}:
+        return
+    company = await load_company(session, ctx.settings, approval.customer_id)
+    bound = overlay(ctx.settings, company)
+    token = current_company.set(company)
+    try:
+        approval = await execute_approval(
+            session,
+            approval,
+            decided_by=payload.get("decided_by"),
+            registry=ctx.registry,
+            settings=bound,
+            gemini=ctx.gemini,
+            agents=ctx.agents,
+        )
+    finally:
+        current_company.reset(token)
+    text = f"{approval.summary} Status: {approval.status}."
+    for conversation_id in approval_conversation_ids(approval):
+        await enqueue(
+            session,
+            DELIVER_MESSAGE,
+            {"conversation_id": conversation_id, "text": text},
+            customer_id=approval.customer_id,
+            max_attempts=1,
+            commit=False,
+        )
+    user_id = (approval.payload or {}).get("_user_id") or ""
+    await notify(
+        session,
+        user_id,
+        "approval_finished",
+        {"summary": approval.summary, "status": approval.status, "text": text},
+        ["in_app"],
+        customer_id=approval.customer_id,
+        conversation_id=user_conversation_id(approval),
+        commit=False,
+    )
+    await session.commit()
+
+
+async def handle_notify(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    retry = False
+    for notification_id in payload.get("notification_ids") or []:
+        row = await session.get(Notification, notification_id)
+        if row is None or row.status in {"sent", "failed"}:
+            continue
+        company = await load_company(session, ctx.settings, row.customer_id)
+        bound = overlay(ctx.settings, company)
+        token = current_company.set(company)
+        row.attempts += 1
+        try:
+            await _send_channel(bound, row)
+            row.status = "sent"
+            row.error = None
+            row.sent_at = utcnow()
+        except ChannelNotConfigured as exc:
+            row.status = "failed"
+            row.error = str(exc)
+        except Exception as exc:
+            logger.info("Notification %s failed: %s", row.id, type(exc).__name__)
+            row.error = str(exc)[:2000]
+            if row.attempts >= 3:
+                row.status = "failed"
+            else:
+                row.status = "queued"
+                retry = True
+        finally:
+            current_company.reset(token)
+    await session.commit()
+    if retry:
+        raise RuntimeError("A notification will be retried.")
+
+
+async def handle_deliver(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    conversation = await session.get(Conversation, payload.get("conversation_id"))
+    if conversation is None:
+        raise RuntimeError("Conversation not found.")
+    company = await load_company(session, ctx.settings, conversation.customer_id)
+    bound = overlay(ctx.settings, company)
+    token = current_company.set(company)
+    try:
+        await send_to_conversation(conversation, str(payload.get("text") or ""), session=session, settings=bound)
+    finally:
+        current_company.reset(token)
+
+
+async def handle_fire_reminder(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    reminder = await session.get(Reminder, payload.get("reminder_id"))
+    if reminder is None or reminder.status == "sent":
+        return
+    conversation = await _open_conversation(session, reminder)
+    await notify(
+        session,
+        reminder.user_id or "",
+        "reminder_due",
+        {"text": reminder.text, "summary": reminder.text},
+        ["in_app"],
+        customer_id=reminder.customer_id,
+        conversation_id=conversation.id if conversation else None,
+        commit=False,
+    )
+    await enqueue(
+        session,
+        RESUME_RUN,
+        {
+            "customer_id": reminder.customer_id,
+            "agent_name": reminder.agent_name,
+            "conversation_id": conversation.id if conversation else None,
+            "user_id": reminder.user_id,
+            "message": f"Reminder is due: {reminder.text}",
+        },
+        customer_id=reminder.customer_id,
+        max_attempts=1,
+        commit=False,
+    )
+    reminder.status = "sent"
+    await session.commit()
+
+
+async def handle_resume(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.deliver import push_external
+    from app.core.runner import run_agent
+
+    agent_name = str(payload.get("agent_name") or "")
+    agent = ctx.agents.get(agent_name)
+    if agent is None:
+        raise RuntimeError(f"Agent '{agent_name}' is not loaded.")
+    text = str(payload.get("message") or "")
+    conversation = None
+    if payload.get("conversation_id"):
+        conversation = await session.get(Conversation, payload.get("conversation_id"))
+    if conversation is not None and (conversation.channel or "web") != "web":
+        company = await load_company(session, ctx.settings, conversation.customer_id)
+        bound = overlay(ctx.settings, company)
+        token = current_company.set(company)
+        try:
+            await push_external(conversation, text, settings=bound)
+        finally:
+            current_company.reset(token)
+    await run_agent(
+        session=session,
+        agent=agent,
+        settings=ctx.settings,
+        registry=ctx.registry,
+        gemini=ctx.gemini,
+        agents=ctx.agents,
+        customer_id=str(payload.get("customer_id") or ""),
+        conversation_id=payload.get("conversation_id"),
+        user_id=payload.get("user_id"),
+        message=text,
+        task=None,
+        context={"source": "resume"},
+        trigger="event",
+    )
+
+
+async def handle_sync(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.knowledge.sync import sync_customer
+
+    customer_id = str(payload.get("customer_id") or "")
+    if not customer_id:
+        raise RuntimeError("Knowledge sync needs a company.")
+    await sync_customer(session, ctx.settings, ctx.gemini, customer_id)
+
+
+async def _send_channel(settings: Settings, row: Notification) -> None:
+    data = row.data or {}
+    if row.channel == "in_app":
+        return
+    if row.channel == "email":
+        await send_email(settings, str(data.get("to") or data.get("email") or ""), row.body, data)
+        return
+    if row.channel == "whatsapp":
+        await send_whatsapp(settings, str(data.get("phone") or ""), row.body)
+        return
+    if row.channel == "telegram":
+        await send_telegram(settings, str(data.get("telegram_chat_id") or ""), row.body)
+        return
+    raise ChannelNotConfigured(f"Channel '{row.channel}' is not supported.")
+
+
+async def _open_conversation(session: AsyncSession, reminder: Reminder) -> Conversation | None:
+    stmt = select(Conversation).where(
+        Conversation.customer_id == reminder.customer_id,
+        Conversation.agent_name == reminder.agent_name,
+        Conversation.status == "open",
+    )
+    if reminder.user_id:
+        stmt = stmt.where(Conversation.user_id == reminder.user_id)
+    stmt = stmt.order_by(Conversation.updated_at.desc()).limit(1)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+HANDLERS = {
+    "execute_approval": handle_execute_approval,
+    "notify": handle_notify,
+    "deliver_message": handle_deliver,
+    "fire_reminder": handle_fire_reminder,
+    "resume_run": handle_resume,
+    "sync_knowledge": handle_sync,
+}

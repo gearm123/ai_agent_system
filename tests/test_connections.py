@@ -104,4 +104,7 @@ async def test_callback_stores_the_refresh_token_and_enables_the_source(api, mon
     assert "drive" in company.json()["sources"]
     async with application.state.session_factory() as session:
         stored = await session.get(CustomerConnection, ("plant", "google"))
-        assert stored.refresh_token == "refresh-1"
+        from app.security.crypto import decrypt_text
+
+        assert decrypt_text(application.state.settings, stored.refresh_token) == "refresh-1"
+        assert stored.refresh_token != "refresh-1"

@@ -14,7 +14,7 @@ def main() -> None:
     agent = sys.argv[1]
     task = sys.argv[2]
     base = os.environ["APP_BASE_URL"].rstrip("/")
-    key = os.environ["API_KEY"]
+    key = os.environ["API_KEY"]  # company access key, not the server admin key
     customer_id = os.environ["CUSTOMER_ID"]
     response = httpx.post(
         f"{base}/jobs/{agent}",

@@ -24,6 +24,22 @@ services:
         value: gemini-2.5-flash
       - key: API_KEY
         generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_ID
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: MICROSOFT_OAUTH_CLIENT_ID
+        sync: false
+      - key: MICROSOFT_OAUTH_CLIENT_SECRET
+        sync: false
       - key: TIMEZONE
         value: Asia/Jerusalem
       - key: COMPANY_NAME
@@ -63,21 +79,77 @@ services:
       - key: TOOL_RESULT_MAX_CHARS
         value: "15000"
 
-  - type: cron
-    name: executive-briefing-morning
+  - type: worker
+    name: bot-system-worker
     runtime: docker
     region: frankfurt
-    plan: free
-    schedule: "0 4 * * 1-5"
+    plan: starter
     dockerfilePath: ./Dockerfile
-    dockerCommand: python scripts/run_job.py executive-briefing "Prepare the weekday morning executive briefing."
+    dockerCommand: python -m app.worker
     envVars:
-      - key: APP_BASE_URL
-        sync: false
-      - key: CUSTOMER_ID
-        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: bot-system-db
+          property: connectionString
+      - key: GEMINI_API_KEY
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: GEMINI_API_KEY
+      - key: GEMINI_MODEL
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: GEMINI_MODEL
       - key: API_KEY
         fromService:
           name: bot-system
           type: web
           envVarKey: API_KEY
+      - key: ENCRYPTION_KEY
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: ENCRYPTION_KEY
+      - key: TIMEZONE
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: TIMEZONE
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: GOOGLE_OAUTH_CLIENT_ID
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: GOOGLE_OAUTH_CLIENT_SECRET
+      - key: MICROSOFT_OAUTH_CLIENT_ID
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: MICROSOFT_OAUTH_CLIENT_ID
+      - key: MICROSOFT_OAUTH_CLIENT_SECRET
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: MICROSOFT_OAUTH_CLIENT_SECRET
+      - key: WHATSAPP_TOKEN
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: WHATSAPP_TOKEN
+      - key: WHATSAPP_PHONE_ID
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: WHATSAPP_PHONE_ID
+      - key: TELEGRAM_BOT_TOKEN
+        fromService:
+          name: bot-system
+          type: web
+          envVarKey: TELEGRAM_BOT_TOKEN
+      - key: WORKER_POLL_SECONDS
+        value: "2"

@@ -49,8 +49,8 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         return NOT_CONFIGURED
     try:
         event = await asyncio.to_thread(client.read, item_id, "primary")
-    except GoogleNotConfigured:
-        return NOT_CONFIGURED
+    except GoogleNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Calendar read failed: {exc}"}
     event["text"] = (event.get("text") or "")[: max_chars or 15000]
@@ -68,8 +68,8 @@ async def _events(ctx, query, date_from, date_to, parent, author, limit, cursor)
         rows, token = await asyncio.to_thread(
             client.search, query, date_from, date_to, parent or "primary", limit, cursor
         )
-    except GoogleNotConfigured:
-        return NOT_CONFIGURED
+    except GoogleNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Calendar search failed: {exc}"}
     if author:

@@ -17,6 +17,8 @@ from app.db.repositories import (
     save_connection,
 )
 from app.deps import get_session, require_api_key
+from app.companies import seal_token
+from app.security.crypto import decrypt_text
 from app.oauth.flow import (
     PLATFORM_SOURCES,
     GrantedLogin,
@@ -43,6 +45,7 @@ class ConnectionStartOut(BaseModel):
 class ConnectionOut(BaseModel):
     platform: str
     connected: bool
+    needs_reconnect: bool = False
     account_email: str | None = None
     sources: list[str]
 
@@ -59,10 +62,12 @@ async def list_connections(customer_id: str, session: AsyncSession = Depends(get
     listed = []
     for platform, catalog in PLATFORM_SOURCES.items():
         row = stored.get(platform)
+        needs_reconnect = row is not None and row.status == "needs_reconnect"
         listed.append(
             ConnectionOut(
                 platform=platform,
-                connected=row is not None and bool(row.refresh_token),
+                connected=row is not None and bool(row.refresh_token) and not needs_reconnect,
+                needs_reconnect=needs_reconnect,
                 account_email=row.account_email if row else None,
                 sources=[source for source in catalog if source in enabled],
             )
@@ -126,7 +131,11 @@ async def connection_callback(
         stored = {row.platform: row for row in await connection_rows(session, customer_id)}
         previous = stored.get(platform)
         if previous and previous.refresh_token:
-            granted = GrantedLogin(previous.refresh_token, granted.scopes or previous.scopes, granted.account_email)
+            granted = GrantedLogin(
+                decrypt_text(settings, previous.refresh_token),
+                granted.scopes or previous.scopes,
+                granted.account_email,
+            )
         else:
             return RedirectResponse(
                 f"/ui?connection_error={quote('The consent screen did not return a refresh token.')}&customer_id={quote(customer_id)}",
@@ -136,7 +145,7 @@ async def connection_callback(
         session,
         customer_id=customer_id,
         platform=platform,
-        refresh_token=granted.refresh_token,
+        refresh_token=seal_token(settings, granted.refresh_token),
         scopes=granted.scopes,
         account_email=granted.account_email,
     )

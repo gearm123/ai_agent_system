@@ -17,6 +17,7 @@ def make_settings(**overrides) -> Settings:
     values = {
         "database_url": "sqlite+aiosqlite:///:memory:",
         "api_key": "test-key",
+        "knowledge_sync_minutes": 0,
         "company_api_mode": "mock",
         "gemini_api_key": "",
         "google_service_account_json": "",

@@ -6,6 +6,12 @@ import io
 import json
 from typing import Any
 
+from app.companies import (
+    company_drive_folders,
+    company_service_account,
+    connection_needs_reconnect,
+    google_refresh,
+)
 from app.config import Settings
 
 DRIVE_SCOPE = ["https://www.googleapis.com/auth/drive"]
@@ -30,10 +36,15 @@ class GoogleDriveClient:
         self._service = None
 
     def configured(self) -> bool:
-        return self.settings.drive_configured
+        if google_refresh():
+            return True
+        raw, _user = company_service_account()
+        if raw.strip() and company_drive_folders():
+            return True
+        return connection_needs_reconnect("google")
 
     def folder_id(self, folder_key: str) -> str:
-        folders = self.settings.drive_folders
+        folders = company_drive_folders()
         if folder_key not in folders:
             raise DriveNotConfigured(f"Drive folder '{folder_key}' is not configured.")
         return folders[folder_key]
@@ -167,13 +178,22 @@ class GoogleDriveClient:
         return list(response.get("files") or [])
 
     def _api(self):
-        if not self.settings.google_service_account_json.strip():
-            raise DriveNotConfigured("Drive is not configured")
         if self._service is None:
-            from google.oauth2 import service_account
-            from googleapiclient.discovery import build
+            if connection_needs_reconnect("google") and not google_refresh():
+                raise DriveNotConfigured("Google needs to be reconnected.")
+            token = google_refresh()
+            if token:
+                from app.connectors.google_workspace import user_service
 
-            info = json.loads(self.settings.google_service_account_json)
-            credentials = service_account.Credentials.from_service_account_info(info, scopes=DRIVE_SCOPE)
-            self._service = build("drive", "v3", credentials=credentials, cache_discovery=False)
+                self._service = user_service(self.settings, token, DRIVE_SCOPE, "drive", "v3")
+            else:
+                raw, _user = company_service_account()
+                if not raw.strip():
+                    raise DriveNotConfigured("Drive is not configured")
+                from google.oauth2 import service_account
+                from googleapiclient.discovery import build
+
+                info = json.loads(raw)
+                credentials = service_account.Credentials.from_service_account_info(info, scopes=DRIVE_SCOPE)
+                self._service = build("drive", "v3", credentials=credentials, cache_discovery=False)
         return self._service

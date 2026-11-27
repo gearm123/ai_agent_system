@@ -8,6 +8,13 @@ from urllib.parse import quote
 
 import httpx
 
+from app.companies import (
+    company_microsoft_app,
+    connection_needs_reconnect,
+    microsoft_refresh,
+    note_reconnect,
+    note_rotated_refresh,
+)
 from app.config import Settings
 
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -23,7 +30,12 @@ class GraphClient:
         self._token = ""
 
     def configured(self) -> bool:
-        return self.settings.microsoft_configured
+        if connection_needs_reconnect("microsoft"):
+            return True
+        if microsoft_refresh() and self.settings.microsoft_oauth_configured:
+            return True
+        tenant, client_id, secret, user = company_microsoft_app()
+        return bool(tenant.strip() and client_id.strip() and secret.strip() and user.strip())
 
     def messages(
         self,
@@ -41,7 +53,7 @@ class GraphClient:
             terms.append(f"received>={date_from}")
         if date_to:
             terms.append(f"received<={date_to}")
-        user = quote(self.settings.microsoft_user.strip())
+        user = self._principal()
         if terms:
             response = self._get(
                 f"/users/{user}/messages",
@@ -59,7 +71,7 @@ class GraphClient:
         return [_mail(item) for item in rows], next_skip
 
     def read_message(self, message_id: str) -> dict[str, Any]:
-        user = quote(self.settings.microsoft_user.strip())
+        user = self._principal()
         item = self._get(f"/users/{user}/messages/{message_id}")
         attachments = self._get(f"/users/{user}/messages/{message_id}/attachments").get("value") or []
         presented = _mail(item)
@@ -71,7 +83,7 @@ class GraphClient:
         return presented
 
     def attachment_text(self, message_id: str, attachment_id: str) -> str:
-        user = quote(self.settings.microsoft_user.strip())
+        user = self._principal()
         item = self._get(f"/users/{user}/messages/{message_id}/attachments/{attachment_id}")
         content = item.get("contentBytes") or ""
         if not content:
@@ -88,7 +100,7 @@ class GraphClient:
         limit: int,
     ) -> list[dict[str, Any]]:
         start, end = _window(date_from, date_to)
-        user = quote(self.settings.microsoft_user.strip())
+        user = self._principal()
         response = self._get(
             f"/users/{user}/calendarView",
             {"startDateTime": start, "endDateTime": end, "$top": str(limit)},
@@ -100,7 +112,7 @@ class GraphClient:
         return rows
 
     def read_event(self, event_id: str) -> dict[str, Any]:
-        user = quote(self.settings.microsoft_user.strip())
+        user = self._principal()
         return _event(self._get(f"/users/{user}/events/{event_id}"))
 
     def _get(self, path: str, params: dict | None = None, search: bool = False) -> dict[str, Any]:
@@ -116,15 +128,54 @@ class GraphClient:
             return {}
         return response.json()
 
+    def _principal(self) -> str:
+        if microsoft_refresh():
+            return "me"
+        _tenant, _client_id, _secret, user = company_microsoft_app()
+        if not user.strip():
+            raise GraphNotConfigured("Outlook is not configured for this company.")
+        return quote(user.strip())
+
     def _access_token(self) -> str:
         if self._token:
             return self._token
-        tenant = self.settings.microsoft_tenant_id.strip()
+        if connection_needs_reconnect("microsoft"):
+            raise GraphNotConfigured("Microsoft needs to be reconnected.")
+        refresh = microsoft_refresh()
+        if refresh:
+            tenant = (self.settings.microsoft_oauth_tenant or "common").strip() or "common"
+            response = httpx.post(
+                f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
+                data={
+                    "client_id": self.settings.microsoft_oauth_client_id.strip(),
+                    "client_secret": self.settings.microsoft_oauth_client_secret,
+                    "refresh_token": refresh,
+                    "grant_type": "refresh_token",
+                    "scope": "offline_access User.Read Mail.Read Calendars.Read",
+                },
+                timeout=30,
+            )
+            payload = response.json() if response.content else {}
+            if response.status_code >= 400:
+                if payload.get("error") == "invalid_grant":
+                    note_reconnect("microsoft")
+                    raise GraphNotConfigured("Microsoft needs to be reconnected.")
+                raise RuntimeError(f"Microsoft sign-in returned {response.status_code}")
+            rotated = str(payload.get("refresh_token") or "")
+            if rotated:
+                note_rotated_refresh("microsoft", rotated)
+            self._token = payload.get("access_token") or ""
+            if not self._token:
+                raise RuntimeError("Microsoft sign-in did not return a token.")
+            return self._token
+        tenant, client_id, secret, _user = company_microsoft_app()
+        if not (tenant.strip() and client_id.strip() and secret.strip()):
+            raise GraphNotConfigured("Outlook is not configured for this company.")
         response = httpx.post(
-            f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
+            f"https://login.microsoftonline.com/{tenant.strip()}/oauth2/v2.0/token",
             data={
-                "client_id": self.settings.microsoft_client_id.strip(),
-                "client_secret": self.settings.microsoft_client_secret,
+                "client_id": client_id.strip(),
+                "client_secret": secret,
                 "scope": "https://graph.microsoft.com/.default",
                 "grant_type": "client_credentials",
             },

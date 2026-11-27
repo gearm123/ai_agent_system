@@ -30,6 +30,7 @@ async def request_approval(ctx: ToolContext, summary: str, action: str, payload:
         customer_id=ctx.customer_id,
         agent_name=ctx.agent_name,
         conversation_id=ctx.conversation_id,
+        parent_conversation_id=ctx.parent_conversation_id,
         run_id=ctx.run_id,
         action=action,
         args=payload,

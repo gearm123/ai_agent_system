@@ -6,10 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.agents import _execute
-from app.deps import get_session, require_api_key
+from app.deps import get_session, identify
 from app.schemas import ChatResponse, TaskRequest
 
-router = APIRouter(prefix="/jobs", dependencies=[Depends(require_api_key)])
+router = APIRouter(prefix="/jobs", dependencies=[Depends(identify)])
 
 
 @router.post("/{agent_name}", response_model=ChatResponse)

@@ -1,0 +1,304 @@
+"""Per-company settings and secrets. Server settings never fill a company's login."""
+
+from __future__ import annotations
+
+import json
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
+from app.db.models import Customer, CustomerConfig, CustomerConnection
+from app.security.crypto import decrypt_secrets, decrypt_text, encrypt_secrets, encrypt_text
+
+current_company: ContextVar["CompanyCredentials | None"] = ContextVar("current_company", default=None)
+
+SECRET_FIELDS = (
+    "company_api_token",
+    "google_service_account_json",
+    "imap_password",
+    "smtp_password",
+    "microsoft_client_secret",
+)
+
+
+@dataclass
+class CompanyCredentials:
+    customer_id: str
+    name: str = ""
+    description: str = ""
+    website_url: str = ""
+    company_api_mode: str = "mock"
+    company_api_base_url: str = ""
+    company_api_token: str = ""
+    drive_folders: dict[str, str] = field(default_factory=dict)
+    google_service_account_json: str = ""
+    google_delegated_user: str = ""
+    google_refresh_token: str = ""
+    imap_host: str = ""
+    imap_user: str = ""
+    imap_password: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    microsoft_tenant_id: str = ""
+    microsoft_client_id: str = ""
+    microsoft_client_secret: str = ""
+    microsoft_user: str = ""
+    microsoft_refresh_token: str = ""
+    google_connection_status: str = "active"
+    microsoft_connection_status: str = "active"
+    pending_rotations: dict[str, str] = field(default_factory=dict)
+    pending_reconnects: set[str] = field(default_factory=set)
+    timezone: str = ""
+
+    def secret_flags(self) -> dict[str, bool]:
+        return {
+            "company_api_token": bool(self.company_api_token),
+            "google_service_account_json": bool(self.google_service_account_json),
+            "imap_password": bool(self.imap_password),
+            "smtp_password": bool(self.smtp_password),
+            "microsoft_client_secret": bool(self.microsoft_client_secret),
+            "google_refresh_token": bool(self.google_refresh_token),
+            "microsoft_refresh_token": bool(self.microsoft_refresh_token),
+        }
+
+
+def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
+    """A settings copy whose company fields come only from this company."""
+    return settings.model_copy(
+        update={
+            "company_name": company.name,
+            "company_description": company.description,
+            "company_website_url": company.website_url,
+            "company_api_mode": company.company_api_mode or "mock",
+            "company_api_base_url": company.company_api_base_url,
+            "company_api_token": company.company_api_token,
+            "google_service_account_json": company.google_service_account_json,
+            "google_delegated_user": company.google_delegated_user,
+            "drive_folders_json": json.dumps(company.drive_folders),
+            "imap_host": company.imap_host,
+            "imap_user": company.imap_user,
+            "imap_password": company.imap_password,
+            "smtp_host": company.smtp_host,
+            "smtp_port": company.smtp_port or 587,
+            "smtp_user": company.smtp_user,
+            "smtp_password": company.smtp_password,
+            "smtp_from": company.smtp_from,
+            "microsoft_tenant_id": company.microsoft_tenant_id,
+            "microsoft_client_id": company.microsoft_client_id,
+            "microsoft_client_secret": company.microsoft_client_secret,
+            "microsoft_user": company.microsoft_user,
+            **({"timezone": company.timezone} if company.timezone else {}),
+        }
+    )
+
+
+async def load_company(session: AsyncSession, settings: Settings, customer_id: str) -> CompanyCredentials:
+    customer = await session.get(Customer, customer_id)
+    config = await session.get(CustomerConfig, customer_id)
+    secrets = decrypt_secrets(settings, config.secrets_enc) if config and config.secrets_enc else {}
+    google = await session.get(CustomerConnection, (customer_id, "google"))
+    microsoft = await session.get(CustomerConnection, (customer_id, "microsoft"))
+    folders: dict[str, str] = {}
+    if config and config.drive_folders_json:
+        try:
+            loaded = json.loads(config.drive_folders_json)
+        except json.JSONDecodeError:
+            loaded = {}
+        if isinstance(loaded, dict):
+            folders = {str(key): str(value) for key, value in loaded.items() if value}
+    return CompanyCredentials(
+        customer_id=customer_id,
+        name=customer.name if customer else "",
+        description=(config.description if config else "") or "",
+        website_url=(config.website_url if config else "") or "",
+        company_api_mode=(config.company_api_mode if config else "") or "mock",
+        company_api_base_url=(config.company_api_base_url if config else "") or "",
+        company_api_token=secrets.get("company_api_token", ""),
+        drive_folders=folders,
+        google_service_account_json=secrets.get("google_service_account_json", ""),
+        google_delegated_user=(config.google_delegated_user if config else "") or "",
+        google_refresh_token=_token(settings, google.refresh_token if google else ""),
+        google_connection_status=(google.status if google else "") or "active",
+        imap_host=(config.imap_host if config else "") or "",
+        imap_user=(config.imap_user if config else "") or "",
+        imap_password=secrets.get("imap_password", ""),
+        smtp_host=(config.smtp_host if config else "") or "",
+        smtp_port=(config.smtp_port if config else None) or 587,
+        smtp_user=(config.smtp_user if config else "") or "",
+        smtp_password=secrets.get("smtp_password", ""),
+        smtp_from=(config.smtp_from if config else "") or "",
+        microsoft_tenant_id=(config.microsoft_tenant_id if config else "") or "",
+        microsoft_client_id=(config.microsoft_client_id if config else "") or "",
+        microsoft_client_secret=secrets.get("microsoft_client_secret", ""),
+        microsoft_user=(config.microsoft_user if config else "") or "",
+        microsoft_refresh_token=_token(settings, microsoft.refresh_token if microsoft else ""),
+        microsoft_connection_status=(microsoft.status if microsoft else "") or "active",
+        timezone=(config.timezone if config else "") or "",
+    )
+
+
+def google_refresh() -> str:
+    company = current_company.get()
+    if company is None or company.google_connection_status == "needs_reconnect":
+        return ""
+    return company.google_refresh_token or ""
+
+
+def microsoft_refresh() -> str:
+    company = current_company.get()
+    if company is None or company.microsoft_connection_status == "needs_reconnect":
+        return ""
+    return company.microsoft_refresh_token or ""
+
+
+def connection_needs_reconnect(platform: str) -> bool:
+    company = current_company.get()
+    if company is None:
+        return False
+    if platform == "google":
+        return company.google_connection_status == "needs_reconnect"
+    if platform == "microsoft":
+        return company.microsoft_connection_status == "needs_reconnect"
+    return False
+
+
+def company_service_account() -> tuple[str, str]:
+    """This company's service account and delegated user. Server settings are not a fallback."""
+    company = current_company.get()
+    if company is None:
+        return "", ""
+    return company.google_service_account_json or "", company.google_delegated_user or ""
+
+
+def company_drive_folders() -> dict[str, str]:
+    company = current_company.get()
+    if company is None:
+        return {}
+    return dict(company.drive_folders)
+
+
+def company_microsoft_app() -> tuple[str, str, str, str]:
+    """Tenant, client id, client secret, and mailbox for this company only."""
+    company = current_company.get()
+    if company is None:
+        return "", "", "", ""
+    return (
+        company.microsoft_tenant_id or "",
+        company.microsoft_client_id or "",
+        company.microsoft_client_secret or "",
+        company.microsoft_user or "",
+    )
+
+
+def note_rotated_refresh(platform: str, token: str) -> None:
+    company = current_company.get()
+    fresh = (token or "").strip()
+    if company is None or not fresh:
+        return
+    if platform == "microsoft":
+        if fresh == company.microsoft_refresh_token:
+            return
+        company.microsoft_refresh_token = fresh
+        company.microsoft_connection_status = "active"
+    elif platform == "google":
+        if fresh == company.google_refresh_token:
+            return
+        company.google_refresh_token = fresh
+        company.google_connection_status = "active"
+    else:
+        return
+    company.pending_rotations[platform] = fresh
+
+
+def note_reconnect(platform: str) -> None:
+    company = current_company.get()
+    if company is None or platform not in {"google", "microsoft"}:
+        return
+    if platform == "microsoft":
+        if company.microsoft_connection_status == "needs_reconnect":
+            return
+        company.microsoft_connection_status = "needs_reconnect"
+        company.microsoft_refresh_token = ""
+    else:
+        if company.google_connection_status == "needs_reconnect":
+            return
+        company.google_connection_status = "needs_reconnect"
+        company.google_refresh_token = ""
+    company.pending_reconnects.add(platform)
+
+
+def seal_token(settings: Settings, token: str) -> str:
+    return encrypt_text(settings, token) if token else ""
+
+
+async def save_company_config(
+    session: AsyncSession,
+    settings: Settings,
+    customer_id: str,
+    values: dict,
+    secrets: dict[str, str],
+) -> CustomerConfig:
+    row = await session.get(CustomerConfig, customer_id)
+    if row is None:
+        row = CustomerConfig(customer_id=customer_id)
+        session.add(row)
+    for key, value in values.items():
+        if value is not None and hasattr(row, key):
+            setattr(row, key, value)
+    current = decrypt_secrets(settings, row.secrets_enc) if row.secrets_enc else {}
+    for key, value in secrets.items():
+        if value:
+            current[key] = value
+    row.secrets_enc = encrypt_secrets(settings, current)
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+async def seed_local_from_server(session: AsyncSession, settings: Settings) -> None:
+    """Copy this server's single-tenant settings onto company 'local' once."""
+    customer = await session.get(Customer, "local")
+    if customer is None:
+        return
+    existing = await session.get(CustomerConfig, "local")
+    if existing is not None:
+        return
+    await save_company_config(
+        session,
+        settings,
+        "local",
+        {
+            "description": settings.company_description,
+            "website_url": settings.company_website_url,
+            "company_api_mode": settings.company_api_mode or "mock",
+            "company_api_base_url": settings.company_api_base_url,
+            "drive_folders_json": settings.drive_folders_json or "{}",
+            "google_delegated_user": settings.google_delegated_user,
+            "imap_host": settings.imap_host,
+            "imap_user": settings.imap_user,
+            "smtp_host": settings.smtp_host,
+            "smtp_port": settings.smtp_port,
+            "smtp_user": settings.smtp_user,
+            "smtp_from": settings.smtp_from,
+            "microsoft_tenant_id": settings.microsoft_tenant_id,
+            "microsoft_client_id": settings.microsoft_client_id,
+            "microsoft_user": settings.microsoft_user,
+            "timezone": settings.timezone,
+        },
+        {
+            "company_api_token": settings.company_api_token,
+            "google_service_account_json": settings.google_service_account_json,
+            "imap_password": settings.imap_password,
+            "smtp_password": settings.smtp_password,
+            "microsoft_client_secret": settings.microsoft_client_secret,
+        },
+    )
+
+
+def _token(settings: Settings, stored: str) -> str:
+    return decrypt_text(settings, stored) if stored else ""

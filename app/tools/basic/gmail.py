@@ -56,8 +56,8 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
             text = await asyncio.to_thread(client.attachment_text, message_id, attachment_id)
             return {"source": "gmail", "item_id": item_id, "name": attachment_id, "item_type": "attachment", "parent": message_id, "text": text[:limit]}
         message = await asyncio.to_thread(client.read, item_id)
-    except GoogleNotConfigured:
-        return NOT_CONFIGURED
+    except GoogleNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Gmail read failed: {exc}"}
     extra = []
@@ -92,8 +92,8 @@ async def _messages(ctx, query, date_from, date_to, parent, author, limit, curso
         rows, token = await asyncio.to_thread(
             client.search, query, author, date_from, date_to, label, limit, cursor
         )
-    except GoogleNotConfigured:
-        return NOT_CONFIGURED
+    except GoogleNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Gmail search failed: {exc}"}
     result = {
@@ -122,8 +122,8 @@ async def _attachments(ctx: ToolContext, message_id: str) -> dict:
         return NOT_CONFIGURED
     try:
         message = await asyncio.to_thread(client.read, message_id)
-    except GoogleNotConfigured:
-        return NOT_CONFIGURED
+    except GoogleNotConfigured as exc:
+        return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Gmail read failed: {exc}"}
     return {

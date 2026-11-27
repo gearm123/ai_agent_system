@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 768
     database_url: str = "sqlite+aiosqlite:///./bot_system.db"
     api_key: str = ""
+    encryption_key: str = ""
+    knowledge_sync_minutes: int = 60
+    worker_poll_seconds: float = 2
+    worker_stale_seconds: int = 900
+    whatsapp_token: str = ""
+    whatsapp_phone_id: str = ""
+    telegram_bot_token: str = ""
     timezone: str = "Asia/Jerusalem"
     company_name: str = "Demo Manufacturing Ltd"
     company_description: str = "A manufacturer of industrial products"

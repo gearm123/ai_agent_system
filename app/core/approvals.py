@@ -11,6 +11,7 @@ from app.core.registry import Registry
 from app.core.types import AgentConfig, ToolContext
 from app.db.models import Approval, utcnow
 from app.db.repositories import create_approval
+from app.notifications import notify
 
 
 def summarize_action(action: str, args: dict[str, Any]) -> str:
@@ -42,22 +43,46 @@ async def queue_approval(
     summary: str | None,
     context: dict[str, Any],
     user_id: str | None,
+    parent_conversation_id: str | None = None,
 ) -> Approval:
     payload = {
         "args": args,
         "_context": context or {},
         "_user_id": user_id,
     }
-    return await create_approval(
+    approval = await create_approval(
         session,
         customer_id=customer_id,
         agent_name=agent_name,
         conversation_id=conversation_id,
+        parent_conversation_id=parent_conversation_id,
         run_id=run_id,
         action=action,
         payload=payload,
         summary=summary or summarize_action(action, args),
     )
+    await notify(
+        session,
+        user_id or "",
+        "approval_requested",
+        {"summary": approval.summary, "text": approval.summary},
+        ["in_app"],
+        customer_id=customer_id,
+        conversation_id=user_conversation_id(approval),
+    )
+    return approval
+
+
+def approval_conversation_ids(approval: Approval) -> list[str]:
+    found: list[str] = []
+    for value in (approval.conversation_id, approval.parent_conversation_id):
+        if value and value not in found:
+            found.append(value)
+    return found
+
+
+def user_conversation_id(approval: Approval) -> str:
+    return approval.parent_conversation_id or approval.conversation_id
 
 
 async def execute_approval(

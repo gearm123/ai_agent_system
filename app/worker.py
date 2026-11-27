@@ -1,0 +1,142 @@
+"""Background worker. Run with: python -m app.worker
+
+On Render this is a Background Worker service. It polls the jobs table.
+Approval execution, notifications, reminder delivery, and resumed agent
+runs happen here, not inside an HTTP request.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.agents.loader import load_agents
+from app.config import Settings, get_settings
+from app.core.handoff import remind_unclaimed_handoffs
+from app.core.registry import Registry
+from app.db.models import Reminder, utcnow
+from app.db.session import make_engine, make_session_factory
+from app.llm.gemini_client import GeminiClient
+from app.logging_config import setup_logging
+from app.queue.handlers import WorkerContext, dispatch
+from app.queue.jobs import claim_job, fail_job, finish_job, release_stale
+from app.queue.schedules import enqueue_due_schedules, ensure_sync_schedules
+from app.tools import register_all
+
+logger = logging.getLogger(__name__)
+
+
+def build_context(settings: Settings) -> WorkerContext:
+    registry = Registry()
+    register_all(registry)
+    agents = load_agents(registry)
+    worker_id = os.environ.get("WORKER_ID") or f"worker-{os.getpid()}"
+    return WorkerContext(
+        settings=settings,
+        registry=registry,
+        gemini=GeminiClient(settings),
+        agents=agents,
+        worker_id=worker_id,
+    )
+
+
+async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> bool:
+    async with factory() as session:
+        await release_stale(session, ctx.settings.worker_stale_seconds)
+        await enqueue_due_reminders(session)
+        await ensure_sync_schedules(session, ctx.settings)
+        await enqueue_due_schedules(session)
+        await maybe_nudge_handoffs(session, ctx)
+        job = await claim_job(session, ctx.worker_id)
+    if job is None:
+        return False
+    try:
+        async with factory() as session:
+            await dispatch(session, job, ctx)
+        async with factory() as session:
+            await finish_job(session, job.id)
+        logger.info("Job finished kind=%s id=%s", job.kind, job.id)
+    except Exception as exc:
+        logger.exception("Job failed kind=%s id=%s", job.kind, job.id)
+        async with factory() as session:
+            await fail_job(session, job.id, str(exc))
+    return True
+
+
+async def process_available(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext, *, limit: int = 50) -> int:
+    """Run queued jobs until the queue is empty. Tests and a manual drain use this."""
+    count = 0
+    while count < limit and await run_once(factory, ctx):
+        count += 1
+    return count
+
+
+async def maybe_nudge_handoffs(session: AsyncSession, ctx: WorkerContext) -> None:
+    """Check unclaimed handoffs about once a minute. Each threshold notifies once."""
+    from datetime import timezone
+
+    now = utcnow()
+    previous = ctx.handoff_checked_at
+    if previous is not None:
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        if (now - previous).total_seconds() < 60:
+            return
+    ctx.handoff_checked_at = now
+    await remind_unclaimed_handoffs(session, ctx.settings)
+
+
+async def enqueue_due_reminders(session: AsyncSession) -> None:
+    from app.queue.jobs import FIRE_REMINDER, enqueue
+
+    now = utcnow()
+    result = await session.execute(select(Reminder).where(Reminder.status == "pending"))
+    due = []
+    for reminder in result.scalars():
+        due_at = reminder.due_at
+        if due_at.tzinfo is None:
+            from datetime import timezone
+
+            due_at = due_at.replace(tzinfo=timezone.utc)
+        if due_at <= now:
+            due.append(reminder)
+    if not due:
+        return
+    for reminder in due:
+        reminder.status = "queued"
+        await enqueue(
+            session,
+            FIRE_REMINDER,
+            {"reminder_id": reminder.id},
+            customer_id=reminder.customer_id,
+            max_attempts=3,
+            commit=False,
+        )
+    await session.commit()
+
+
+async def serve(settings: Settings) -> None:
+    setup_logging()
+    ctx = build_context(settings)
+    engine = make_engine(settings)
+    factory = make_session_factory(engine)
+    logger.info("Worker started id=%s", ctx.worker_id)
+    try:
+        while True:
+            worked = await run_once(factory, ctx)
+            if not worked:
+                await asyncio.sleep(max(0.2, settings.worker_poll_seconds))
+    finally:
+        await engine.dispose()
+
+
+def main() -> None:
+    asyncio.run(serve(get_settings()))
+
+
+if __name__ == "__main__":
+    main()

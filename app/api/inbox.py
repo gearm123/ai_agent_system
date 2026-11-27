@@ -1,0 +1,163 @@
+"""Inbox for support and managers. A company key only sees its own company."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.conversations import _readable
+from app.core.handoff import STAFF_ROLES, record_event, staff_member, waiting_seconds
+from app.db.models import Conversation, utcnow
+from app.db.repositories import add_message, list_messages
+from app.deps import get_session, identify, require_actor
+from app.schemas import ConversationDetail, ConversationOut, InboxItem, MessageOut, StaffReply
+
+router = APIRouter(dependencies=[Depends(identify)])
+
+
+async def _staff(session: AsyncSession, actor):
+    user = await staff_member(session, actor.customer_id, actor.user_id)
+    if user is None or user.role not in STAFF_ROLES:
+        raise HTTPException(status_code=403, detail="Support or manager role is required.")
+    return user
+
+
+@router.get("/inbox", response_model=list[InboxItem])
+async def inbox(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> list[InboxItem]:
+    actor = require_actor(request.state.actor)
+    await _staff(session, actor)
+    result = await session.execute(
+        select(Conversation)
+        .where(
+            Conversation.customer_id == actor.customer_id,
+            Conversation.handled_by == "human",
+        )
+        .order_by(Conversation.escalated_at.asc())
+    )
+    rows = []
+    for conversation in result.scalars():
+        rows.append(
+            InboxItem(
+                id=conversation.id,
+                agent_name=conversation.agent_name,
+                user_id=conversation.user_id,
+                title=conversation.title,
+                escalation_reason=conversation.escalation_reason,
+                escalation_summary=conversation.escalation_summary,
+                escalated_at=conversation.escalated_at,
+                waiting_seconds=waiting_seconds(conversation.escalated_at),
+                assigned_to=conversation.assigned_to,
+                handled_by=conversation.handled_by,
+            )
+        )
+    return rows
+
+
+@router.get("/conversations/{conversation_id}", response_model=ConversationDetail)
+async def get_conversation_detail(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> ConversationDetail:
+    actor = require_actor(request.state.actor)
+    conversation = await _readable(session, actor, conversation_id)
+    messages = await list_messages(session, conversation.id)
+    base = ConversationOut.model_validate(conversation, from_attributes=True)
+    return ConversationDetail(
+        **base.model_dump(),
+        messages=[MessageOut.model_validate(row, from_attributes=True) for row in messages],
+    )
+
+
+@router.post("/conversations/{conversation_id}/claim", response_model=ConversationOut)
+async def claim(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> ConversationOut:
+    actor = require_actor(request.state.actor)
+    user = await _staff(session, actor)
+    conversation = await _team_conversation(session, actor, conversation_id)
+    if conversation.assigned_to == actor.user_id:
+        return ConversationOut.model_validate(conversation, from_attributes=True)
+    result = await session.execute(
+        update(Conversation)
+        .where(
+            Conversation.id == conversation.id,
+            Conversation.customer_id == actor.customer_id,
+            Conversation.handled_by == "human",
+            Conversation.assigned_to.is_(None),
+        )
+        .values(assigned_to=actor.user_id, updated_at=utcnow())
+    )
+    await session.commit()
+    if result.rowcount != 1:
+        raise HTTPException(status_code=409, detail="Someone else already claimed this conversation.")
+    conversation.assigned_to = actor.user_id
+    await record_event(session, conversation, f"Claimed by {user.name}.")
+    await session.refresh(conversation)
+    return ConversationOut.model_validate(conversation, from_attributes=True)
+
+
+@router.post("/conversations/{conversation_id}/reply", response_model=MessageOut)
+async def reply(
+    conversation_id: str,
+    body: StaffReply,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> MessageOut:
+    actor = require_actor(request.state.actor)
+    user = await _staff(session, actor)
+    conversation = await _team_conversation(session, actor, conversation_id)
+    message = await add_message(
+        session,
+        conversation_id=conversation.id,
+        run_id=None,
+        role="staff",
+        type="text",
+        content={"text": body.text, "author_id": user.id, "author_name": user.name},
+        author_id=user.id,
+    )
+    return MessageOut.model_validate(message, from_attributes=True)
+
+
+@router.post("/conversations/{conversation_id}/return-to-agent", response_model=ConversationOut)
+async def return_to_agent(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> ConversationOut:
+    actor = require_actor(request.state.actor)
+    await _staff(session, actor)
+    conversation = await _team_conversation(session, actor, conversation_id)
+    conversation.handled_by = "agent"
+    conversation.assigned_to = None
+    await record_event(session, conversation, "Returned to the agent.")
+    await session.refresh(conversation)
+    return ConversationOut.model_validate(conversation, from_attributes=True)
+
+
+@router.post("/conversations/{conversation_id}/close", response_model=ConversationOut)
+async def close_conversation(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> ConversationOut:
+    actor = require_actor(request.state.actor)
+    await _staff(session, actor)
+    conversation = await _team_conversation(session, actor, conversation_id)
+    conversation.handled_by = "closed"
+    await record_event(session, conversation, "Closed by the team.")
+    await session.refresh(conversation)
+    return ConversationOut.model_validate(conversation, from_attributes=True)
+
+
+async def _team_conversation(session: AsyncSession, actor, conversation_id: str) -> Conversation:
+    conversation = await _readable(session, actor, conversation_id)
+    if conversation.handled_by != "human":
+        raise HTTPException(status_code=409, detail="This conversation is not with the team.")
+    return conversation

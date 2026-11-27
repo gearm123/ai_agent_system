@@ -142,8 +142,9 @@ async def test_runner_stops_at_max_steps(session):
         context=None,
         trigger="chat",
     )
-    assert result.status == "max_steps_exceeded"
-    assert "maximum number of steps" in result.reply
+    assert result.status == "with_human"
+    assert result.handled_by == "human"
+    assert result.reply == "I've passed this to our team. Someone will reply here shortly."
     assert len(gemini.calls) == 2
 
 

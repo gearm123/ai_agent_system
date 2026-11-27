@@ -16,6 +16,16 @@ async def _company(client, headers, customer_id: str, agents: list[str]) -> None
     assert saved.status_code == 200
 
 
+async def _key(client, customer_id: str, user_id: str) -> dict:
+    created = await client.post(
+        f"/customers/{customer_id}/keys",
+        headers={"X-API-Key": "test-key"},
+        json={"user_id": user_id},
+    )
+    assert created.status_code == 200
+    return {"X-API-Key": created.json()["key"]}
+
+
 @pytest.mark.asyncio
 async def test_health_is_open_and_agents_require_the_key(api):
     client, _application = api
@@ -27,7 +37,8 @@ async def test_health_is_open_and_agents_require_the_key(api):
     listed = await client.get("/agents", headers={"X-API-Key": "test-key"})
     assert listed.status_code == 200
     names = {row["name"] for row in listed.json()}
-    assert len(names) == 10
+    assert len(names) == 11
+    assert "orchestrator" in names
     assert "invoice-clerk" in names
     assert "customer-support" in names
     async with _application.state.session_factory() as session:
@@ -47,27 +58,34 @@ async def test_chat_notes_and_messages(api):
     headers = {"X-API-Key": "test-key"}
     application.state.gemini = FakeGemini([text_response("Order ORD-2401 is shipped.")])
     await _company(client, headers, "plant", ["office-assistant", "collections"])
-    response = await client.post(
+    dana = await _key(client, "plant", "dana")
+    refused = await client.post(
         "/agents/office-assistant/chat",
         headers=headers,
+        json={"customer_id": "plant", "user_id": "dana", "message": "Where is the Haifa order?"},
+    )
+    assert refused.status_code == 403
+    response = await client.post(
+        "/agents/office-assistant/chat",
+        headers=dana,
         json={"customer_id": "plant", "user_id": "dana", "message": "Where is the Haifa order?"},
     )
     assert response.status_code == 200
     body = response.json()
     assert "ORD-2401" in body["reply"]
-    messages = await client.get(f"/conversations/{body['conversation_id']}/messages", headers=headers)
+    messages = await client.get(f"/conversations/{body['conversation_id']}/messages", headers=dana)
     assert messages.status_code == 200
     assert messages.json()[0]["content"]["text"] == "Where is the Haifa order?"
     created = await client.post(
         "/agents/office-assistant/notes",
-        headers=headers,
+        headers=dana,
         json={"customer_id": "plant", "content": "Haifa Metals prefers morning deliveries.", "user_id": "dana"},
     )
     assert created.status_code == 200
     note_id = created.json()["id"]
     corrected = await client.patch(
         f"/agents/office-assistant/notes/{note_id}",
-        headers=headers,
+        headers=dana,
         json={"customer_id": "plant", "content": "Haifa Metals prefers afternoon deliveries."},
     )
     assert corrected.status_code == 200
@@ -75,24 +93,24 @@ async def test_chat_notes_and_messages(api):
     assert corrected.json()["agent_name"] == "office-assistant"
     wrong_agent = await client.patch(
         f"/agents/collections/notes/{note_id}",
-        headers=headers,
+        headers=dana,
         json={"customer_id": "plant", "content": "This note belongs to another agent."},
     )
     assert wrong_agent.status_code == 404
     await _company(client, headers, "other-plant", ["office-assistant"])
     hidden = await client.get(
         "/agents/office-assistant/notes?customer_id=other-plant",
-        headers=headers,
+        headers=dana,
     )
-    assert hidden.status_code == 200
-    assert hidden.json() == []
+    assert hidden.status_code == 403
+    other = await _key(client, "other-plant", "dana")
     blocked = await client.post(
         "/agents/collections/chat",
-        headers=headers,
+        headers=other,
         json={"customer_id": "other-plant", "user_id": "dana", "message": "Send a reminder."},
     )
     assert blocked.status_code == 404
-    deleted = await client.delete(f"/notes/{note_id}?customer_id=plant", headers=headers)
+    deleted = await client.delete(f"/notes/{note_id}?customer_id=plant", headers=dana)
     assert deleted.status_code == 204
 
 
@@ -107,6 +125,16 @@ async def test_chat_approval_can_be_approved(api):
         return {"status": "sent", "to": to}
 
     await _company(client, headers, "plant", ["collections"])
+    await client.put("/customers/plant/users/dana", headers=headers, json={"name": "Dana", "role": "staff"})
+    await client.put("/customers/plant/users/mina", headers=headers, json={"name": "Mina", "role": "manager"})
+    policy = await client.post(
+        "/customers/plant/approval-policies",
+        headers=headers,
+        json={"action": "email_send", "approver_role": "manager", "conditions": {"sensitive": True}},
+    )
+    assert policy.status_code == 200
+    dana = await _key(client, "plant", "dana")
+    mina = await _key(client, "plant", "mina")
     application.state.registry.get("email_send").implementation = send
     from tests.fakes import call_response
 
@@ -122,22 +150,59 @@ async def test_chat_approval_can_be_approved(api):
     )
     response = await client.post(
         "/agents/collections/chat",
-        headers=headers,
+        headers=dana,
         json={"customer_id": "plant", "user_id": "dana", "message": "Send a reminder to the buyer."},
     )
     assert response.status_code == 200
     approval_id = response.json()["pending_approvals"][0]
     assert called["n"] == 0
-    approved = await client.post(
+    denied = await client.post(
         f"/approvals/{approval_id}/approve",
-        headers=headers,
+        headers=dana,
         json={"customer_id": "plant", "decided_by": "dana"},
     )
+    assert denied.status_code == 403
+    promoted = await client.put(
+        "/customers/plant/users/dana",
+        headers=headers,
+        json={"name": "Dana", "role": "manager"},
+    )
+    assert promoted.status_code == 200
+    own = await client.post(
+        f"/approvals/{approval_id}/approve",
+        headers=dana,
+        json={"customer_id": "plant"},
+    )
+    assert own.status_code == 403
+    assert "own request" in own.json()["detail"]
+    approved = await client.post(
+        f"/approvals/{approval_id}/approve",
+        headers=mina,
+        json={"customer_id": "plant"},
+    )
     assert approved.status_code == 200
-    assert approved.json()["status"] == "executed"
+    assert approved.json()["status"] == "approved"
+    assert called["n"] == 0
+    from app.queue.handlers import WorkerContext
+    from app.worker import process_available
+
+    await process_available(
+        application.state.session_factory,
+        WorkerContext(
+            settings=application.state.settings,
+            registry=application.state.registry,
+            gemini=application.state.gemini,
+            agents=application.state.agents,
+            worker_id="test",
+        ),
+    )
+    finished = await client.get(f"/approvals/{approval_id}", headers=dana)
+    assert finished.status_code == 200
+    assert finished.json()["status"] == "executed"
+    assert finished.json()["decided_by"] == "mina"
     assert called["n"] == 1
     run_id = response.json()["run_id"]
-    run = await client.get(f"/runs/{run_id}", headers=headers)
+    run = await client.get(f"/runs/{run_id}", headers=dana)
     assert run.status_code == 200
     assert run.json()["step_log"][0]["name"] == "email_send"
 
@@ -152,7 +217,7 @@ async def test_live_office_assistant_smoke(api):
     await _company(client, {"X-API-Key": "test-key"}, "plant", ["office-assistant"])
     response = await client.post(
         "/agents/office-assistant/chat",
-        headers={"X-API-Key": "test-key"},
+        headers=await _key(client, "plant", "smoke"),
         json={
             "customer_id": "plant",
             "user_id": "smoke",

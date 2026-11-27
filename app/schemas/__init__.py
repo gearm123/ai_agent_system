@@ -37,12 +37,22 @@ class StepOut(BaseModel):
     result: str
 
 
+class DelegationOut(BaseModel):
+    agent: str
+    status: str
+    run_id: str | None = None
+    approval_ids: list[str] = Field(default_factory=list)
+
+
 class ChatResponse(BaseModel):
     conversation_id: str
     run_id: str
     reply: str
     steps: list[StepOut]
     pending_approvals: list[str]
+    status: str = "completed"
+    handled_by: str = "agent"
+    delegations: list[DelegationOut] = Field(default_factory=list)
 
 
 class AgentOut(BaseModel):
@@ -68,8 +78,30 @@ class ConversationOut(BaseModel):
     title: str | None
     trigger: str
     status: str
+    handled_by: str = "agent"
+    assigned_to: str | None = None
+    escalation_reason: str | None = None
+    escalation_summary: str | None = None
+    escalated_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class InboxItem(BaseModel):
+    id: str
+    agent_name: str
+    user_id: str | None
+    title: str | None
+    escalation_reason: str | None
+    escalation_summary: str | None
+    escalated_at: datetime | None
+    waiting_seconds: int
+    assigned_to: str | None
+    handled_by: str
+
+
+class StaffReply(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
 
 
 class ConversationPatch(BaseModel):
@@ -84,7 +116,12 @@ class MessageOut(BaseModel):
     role: str
     type: str
     content: dict[str, Any]
+    author_id: str | None = None
     created_at: datetime
+
+
+class ConversationDetail(ConversationOut):
+    messages: list[MessageOut]
 
 
 class NoteIn(BaseModel):
@@ -146,10 +183,21 @@ class CustomerOut(BaseModel):
     sources: list[str]
 
 
+class ChildRunOut(BaseModel):
+    id: str
+    agent_name: str
+    status: str
+    steps: int
+    input_tokens: int | None
+    output_tokens: int | None
+    error: str | None
+
+
 class RunOut(BaseModel):
     id: str
     agent_name: str
     conversation_id: str
+    parent_run_id: str | None = None
     trigger: str
     status: str
     steps: int
@@ -159,3 +207,4 @@ class RunOut(BaseModel):
     started_at: datetime
     finished_at: datetime | None
     step_log: list[StepOut]
+    children: list[ChildRunOut] = Field(default_factory=list)
