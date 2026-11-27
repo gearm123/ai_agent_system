@@ -6,10 +6,15 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+import json
+import secrets
+from base64 import urlsafe_b64decode
 
-from app.api import approvals, connections, conversations, customers, health, inbox, jobs, notes, notifications, runs, schedules, uploads
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api import approvals, auth_staff, connections, conversations, customers, health, inbox, jobs, notes, notifications, public_chat, runs, schedules, staff_app, uploads, widgets
 from app.api.agents import build_agent_router
 from app.api.conversations import register_conversation_lists
 from app.api.notes import register_note_routes
@@ -17,6 +22,8 @@ from app.agents.loader import load_agents
 from app.config import Settings, get_settings
 from app.core.registry import Registry
 from app.companies import seed_local_from_server
+from app.deps import get_session
+from app.staff.access import ensure_platform_admins
 from app.db.repositories import sync_agents
 from app.db.session import make_engine, make_session_factory
 from app.llm.gemini_client import GeminiClient
@@ -25,6 +32,8 @@ from app.tools import register_all
 
 logger = logging.getLogger(__name__)
 UI_FILE = Path(__file__).resolve().parents[1] / "static" / "ui" / "index.html"
+APP_DIR = Path(__file__).resolve().parents[1] / "static" / "app"
+CSRF_EXEMPT = ("/auth/email", "/auth/consume", "/auth/choose", "/auth/embed", "/public/")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -43,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with app.state.session_factory() as session:
             await sync_agents(session)
             await seed_local_from_server(session, app.state.settings)
+            await ensure_platform_admins(session, app.state.settings)
         logger.info("Loaded %s agents", len(app.state.agents))
         yield
         await engine.dispose()
@@ -68,12 +78,134 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(notifications.router)
     app.include_router(runs.router)
     app.include_router(jobs.router)
+    app.include_router(widgets.router)
+    app.include_router(public_chat.router)
+    app.include_router(auth_staff.router)
+    app.include_router(staff_app.router)
+
+    @app.middleware("http")
+    async def add_public_cors(request: Request, call_next):
+        if request.method == "OPTIONS" and request.url.path.startswith("/public"):
+            origin = request.headers.get("origin") or "*"
+            return Response(
+                status_code=204,
+                headers={
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Headers": "Content-Type, X-Widget-Key, X-Session-Token",
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                    "Access-Control-Max-Age": "600",
+                    "Vary": "Origin",
+                },
+            )
+        if request.method == "OPTIONS" and _staff_origin_ok(request):
+            return Response(status_code=204, headers=_staff_cors_headers(request))
+        if _csrf_rejected(request):
+            response = JSONResponse({"detail": "The security token is missing."}, status_code=403)
+            return _apply_staff_cors(request, response)
+        response = await call_next(request)
+        response = public_chat.public_cors(request, response)
+        return _apply_staff_cors(request, response)
 
     @app.get("/ui", include_in_schema=False)
     async def ui() -> FileResponse:
         return FileResponse(UI_FILE)
 
+    @app.get("/app", include_in_schema=False)
+    @app.get("/app/{rest:path}", include_in_schema=False)
+    async def staff_page(
+        request: Request,
+        rest: str = "",
+        session: AsyncSession = Depends(get_session),
+    ):
+        if rest:
+            candidate = (APP_DIR / rest).resolve()
+            if candidate.is_file() and APP_DIR.resolve() in candidate.parents:
+                return FileResponse(candidate)
+        index = APP_DIR / "index.html"
+        if not index.is_file():
+            return HTMLResponse("<p>The staff app has not been built.</p>", status_code=503)
+        headers = {}
+        if rest.startswith("embed"):
+            headers["Content-Security-Policy"] = await _embed_policy(session, request)
+        return FileResponse(index, headers=headers)
+
     return app
+
+
+def _staff_origin_ok(request: Request) -> bool:
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if not origin:
+        return False
+    host = origin.split("://", 1)[-1]
+    if host == request.url.netloc:
+        return True
+    settings = request.app.state.settings
+    allowed = {item.strip().rstrip("/") for item in (settings.app_origins or "").split(",") if item.strip()}
+    allowed.add((settings.public_base_url or "").rstrip("/"))
+    return origin in allowed
+
+
+def _staff_cors_headers(request: Request) -> dict:
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    return {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Credentials": "true",
+        "Access-Control-Allow-Headers": "Content-Type, X-CSRF-Token, X-API-Key",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "Access-Control-Max-Age": "600",
+        "Vary": "Origin",
+    }
+
+
+def _apply_staff_cors(request: Request, response: Response) -> Response:
+    if _staff_origin_ok(request):
+        for key, value in _staff_cors_headers(request).items():
+            response.headers[key] = value
+    return response
+
+
+def _csrf_rejected(request: Request) -> bool:
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return False
+    if not request.cookies.get("staff_session") or request.headers.get("x-api-key"):
+        return False
+    path = request.url.path
+    if any(path.startswith(prefix) for prefix in CSRF_EXEMPT):
+        return False
+    cookie = request.cookies.get("staff_csrf") or ""
+    header = request.headers.get("x-csrf-token") or ""
+    if not cookie or not header or len(cookie) != len(header):
+        return True
+    return not secrets.compare_digest(cookie, header)
+
+
+async def _embed_policy(session: AsyncSession, request: Request) -> str:
+    from app.db.models import CustomerConfig
+    from app.security.crypto import decrypt_text
+    from app.staff.branding import company_for_host
+    from app.staff.login import read_employee
+    from app.widgets import frame_ancestors
+
+    config = None
+    token = request.query_params.get("token") or ""
+    if "." in token:
+        try:
+            body = token.split(".", 1)[0]
+            preview = json.loads(urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+            config = await session.get(CustomerConfig, str(preview.get("company_id") or ""))
+            if config is None or not config.embed_secret_enc:
+                config = None
+            else:
+                read_employee(decrypt_text(request.app.state.settings, config.embed_secret_enc), token)
+        except Exception:
+            config = None
+    if config is None:
+        found = await company_for_host(session, request.url.netloc)
+        config = found[1] if found else None
+    origins = list(config.embed_origins or []) if config is not None else []
+    if not origins:
+        return "frame-ancestors 'self'"
+    return frame_ancestors(origins)
 
 
 app = create_app()

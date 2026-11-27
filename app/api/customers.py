@@ -10,7 +10,7 @@ from app.companies.keys import issue_key
 from app.db.models import ApprovalPolicy, Customer, SourceSync, User
 from app.db.repositories import customer_agent_names, customer_source_names, list_customers, save_customer
 from app.deps import get_session, require_api_key
-from app.queue.jobs import SYNC_KNOWLEDGE, enqueue
+from app.knowledge.trigger import request_sync
 from app.schemas import CustomerIn, CustomerOut
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -168,8 +168,10 @@ async def get_sync(customer_id: str, session: AsyncSession = Depends(get_session
     return [
         {
             "source": row.source,
-            "status": row.status,
+            "status": {"ok": "ready", "error": "failed"}.get(row.status, row.status),
             "items": row.items,
+            "processed": row.processed,
+            "failed": row.failed,
             "chunks": row.chunks,
             "removed": row.removed,
             "error": row.error,
@@ -249,5 +251,5 @@ async def list_policies(customer_id: str, session: AsyncSession = Depends(get_se
 async def run_sync(customer_id: str, session: AsyncSession = Depends(get_session)) -> dict:
     if await session.get(Customer, customer_id) is None:
         raise HTTPException(status_code=404, detail="Customer not found.")
-    job = await enqueue(session, SYNC_KNOWLEDGE, {"customer_id": customer_id}, customer_id=customer_id)
-    return {"status": "queued", "job_id": job.id, "customer_id": customer_id}
+    jobs = await request_sync(session, customer_id)
+    return {"status": "queued", "job_id": jobs[-1].id if jobs else None, "customer_id": customer_id}

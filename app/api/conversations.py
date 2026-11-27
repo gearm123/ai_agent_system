@@ -90,7 +90,7 @@ async def _readable(session, actor, conversation_id: str):
     conversation = await get_conversation(session, conversation_id)
     if conversation is None or conversation.customer_id != actor.customer_id:
         raise HTTPException(status_code=404, detail="Conversation not found.")
-    if conversation.user_id == actor.user_id:
+    if getattr(actor, "platform_admin", False) or conversation.user_id == actor.user_id:
         return conversation
     if await staff_member(session, actor.customer_id, actor.user_id) is not None and staff_may_open(conversation):
         return conversation

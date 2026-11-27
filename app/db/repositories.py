@@ -105,10 +105,16 @@ async def enable_customer_sources(session: AsyncSession, customer_id: str, sourc
         select(CustomerSource.source).where(CustomerSource.customer_id == customer_id)
     )
     already = set(existing.scalars().all())
+    added = []
     for source in dict.fromkeys(sources):
         if source not in already:
             session.add(CustomerSource(customer_id=customer_id, source=source))
+            added.append(source)
     await session.commit()
+    if added:
+        from app.knowledge.trigger import request_sync
+
+        await request_sync(session, customer_id, added)
 
 
 async def save_customer(
@@ -139,19 +145,26 @@ async def save_customer(
         await session.execute(delete(CustomerAgent).where(CustomerAgent.customer_id == customer_id))
     for agent_name in dict.fromkeys(agents):
         session.add(CustomerAgent(customer_id=customer_id, agent_name=agent_name))
+    existing = await session.execute(
+        select(CustomerSource.source).where(CustomerSource.customer_id == customer_id)
+    )
+    previous = set(existing.scalars().all())
     chosen = sources
-    if chosen is None:
-        existing = await session.execute(
-            select(CustomerSource.source).where(CustomerSource.customer_id == customer_id)
-        )
-        if not list(existing.scalars().all()):
-            chosen = list(DATA_SOURCES)
+    if chosen is None and not previous:
+        chosen = list(DATA_SOURCES)
+    added: list[str] = []
     if chosen is not None:
         await session.execute(delete(CustomerSource).where(CustomerSource.customer_id == customer_id))
         for source in dict.fromkeys(chosen):
             session.add(CustomerSource(customer_id=customer_id, source=source))
+            if source not in previous:
+                added.append(source)
     await session.commit()
     await session.refresh(customer)
+    if added:
+        from app.knowledge.trigger import request_sync
+
+        await request_sync(session, customer_id, added)
     return customer
 
 

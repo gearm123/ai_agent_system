@@ -1,0 +1,40 @@
+const base = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+
+export function csrfToken(): string {
+  const match = document.cookie.match(/(?:^|; )staff_csrf=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  const method = (options.method || "GET").toUpperCase();
+  if (!(options.body instanceof FormData) && !headers.has("Content-Type") && options.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) headers.set("X-CSRF-Token", csrfToken());
+  const response = await fetch(base + path, { ...options, headers, credentials: "include" });
+  if (response.status === 204) return undefined as T;
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = typeof body.detail === "string" ? body.detail : "Request failed";
+    throw new ApiError(response.status, detail);
+  }
+  return body as T;
+}
+
+export interface Me {
+  user: { id: string; name: string; email: string; role: string };
+  company: { id: string; name: string; logo: string; colors: Record<string, string> } | null;
+  platform_admin: boolean;
+  companies: { id: string; name: string }[];
+  sections: string[];
+  branding: { name: string; logo: string; colors: Record<string, string> };
+}

@@ -9,6 +9,8 @@ from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies.keys import find_key
+from app.db.models import User
+from app.staff.sessions import SESSION_COOKIE, session_from_token
 
 
 @dataclass
@@ -16,6 +18,8 @@ class Actor:
     customer_id: str
     user_id: str
     admin: bool = False
+    platform_admin: bool = False
+    via: str = "key"
 
 
 async def get_session(request: Request):
@@ -32,16 +36,32 @@ async def identify(
 ) -> Actor:
     expected = request.app.state.settings.api_key
     if expected and x_api_key and secrets.compare_digest(x_api_key, expected):
-        actor = Actor(customer_id="", user_id="", admin=True)
+        actor = Actor(customer_id="", user_id="", admin=True, via="key")
         request.state.actor = actor
+        request.state.staff_session = None
         return actor
-    if not x_api_key:
+    if x_api_key:
+        row = await find_key(session, x_api_key)
+        if row is None:
+            raise HTTPException(status_code=401, detail="Invalid API key.")
+        actor = Actor(customer_id=row.customer_id, user_id=row.user_id, via="key")
+        request.state.actor = actor
+        request.state.staff_session = None
+        return actor
+    staff = await session_from_token(session, request.cookies.get(SESSION_COOKIE))
+    if staff is None:
         raise HTTPException(status_code=401, detail="Invalid API key.")
-    row = await find_key(session, x_api_key)
-    if row is None:
+    user = await session.get(User, staff.user_id)
+    if user is None or not user.active:
         raise HTTPException(status_code=401, detail="Invalid API key.")
-    actor = Actor(customer_id=row.customer_id, user_id=row.user_id, admin=False)
+    actor = Actor(
+        customer_id=staff.customer_id or "",
+        user_id=user.id,
+        platform_admin=bool(staff.platform_admin),
+        via="session",
+    )
     request.state.actor = actor
+    request.state.staff_session = staff
     return actor
 
 

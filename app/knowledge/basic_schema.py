@@ -32,6 +32,24 @@ DESCRIPTIONS = {
 }
 
 
+def describe_parameters(sources: list[str]) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "source": {
+                "type": "string",
+                "enum": list(sources),
+                "description": "Which data source to describe",
+            },
+            "path": {
+                "type": "string",
+                "description": "Optional folder path. Leave empty for the whole source.",
+            },
+        },
+        "required": ["source"],
+    }
+
+
 def tool_name(operation: str, source: str) -> str:
     return f"{operation}_{source}"
 

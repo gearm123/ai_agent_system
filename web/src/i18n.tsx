@@ -1,0 +1,65 @@
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+
+const strings = {
+  en: {
+    chat: "Chat", approvals: "Approvals", inbox: "Inbox", reports: "Reports", admin: "Admin",
+    signIn: "Sign in", email: "Email", sendLink: "Email me a sign-in link",
+    linkSent: "Check your email for a sign-in link.", choose: "Choose a company",
+    signOut: "Sign out", language: "עברית", newChat: "New chat", send: "Send",
+    search: "Search chats", placeholder: "Write a message", steps: "What the agent did",
+    banner: "A team member has this conversation.", you: "You", agent: "Assistant", team: "Team",
+    approve: "Approve", reject: "Reject", reason: "Reason", pending: "Pending", history: "History",
+    unassigned: "Unassigned", mine: "Mine", all: "All", claim: "Claim", release: "Release",
+    reply: "Reply", note: "Internal note", suggest: "Suggest a reply", returnAgent: "Return to the agent",
+    close: "Close", waiting: "Waiting", users: "Users", agents: "Agents", sources: "Sources",
+    policies: "Policies", schedules: "Schedules", widgets: "Widgets", settings: "Settings",
+    companies: "Companies", invite: "Invite", role: "Role", save: "Save", connect: "Connect",
+    sync: "Sync now", usage: "Usage", activity: "Activity", briefings: "Briefings",
+    google: "Sign in with Google", microsoft: "Sign in with Microsoft",
+    notifications: "Notifications", noAccess: "This section is not available for your role.",
+  },
+  he: {
+    chat: "צ׳אט", approvals: "אישורים", inbox: "פניות", reports: "דוחות", admin: "ניהול",
+    signIn: "התחברות", email: "דוא״ל", sendLink: "שלחו לי קישור התחברות",
+    linkSent: "קישור ההתחברות נשלח לדוא״ל.", choose: "בחרו חברה",
+    signOut: "יציאה", language: "English", newChat: "שיחה חדשה", send: "שליחה",
+    search: "חיפוש שיחות", placeholder: "כתבו הודעה", steps: "מה העוזר עשה",
+    banner: "מישהו מהצוות מטפל בשיחה הזו.", you: "אני", agent: "העוזר", team: "צוות",
+    approve: "אישור", reject: "דחייה", reason: "סיבה", pending: "ממתינים", history: "היסטוריה",
+    unassigned: "לא משויך", mine: "שלי", all: "הכל", claim: "לקחת", release: "לשחרר",
+    reply: "תשובה", note: "הערה פנימית", suggest: "הצעת תשובה", returnAgent: "החזרה לעוזר",
+    close: "סגירה", waiting: "המתנה", users: "משתמשים", agents: "עוזרים", sources: "מקורות",
+    policies: "מדיניות", schedules: "לוחות זמנים", widgets: "ווידג׳טים", settings: "הגדרות",
+    companies: "חברות", invite: "הזמנה", role: "תפקיד", save: "שמירה", connect: "חיבור",
+    sync: "סנכרון עכשיו", usage: "שימוש", activity: "פעילות", briefings: "תדרוכים",
+    google: "התחברות עם Google", microsoft: "התחברות עם Microsoft",
+    notifications: "התראות", noAccess: "האזור הזה לא זמין לתפקיד שלך.",
+  },
+} as const;
+
+export type Lang = keyof typeof strings;
+type Key = keyof (typeof strings)["en"];
+
+const Ctx = createContext<{ lang: Lang; t: (key: Key) => string; toggle: () => void }>({
+  lang: "en",
+  t: (key) => strings.en[key],
+  toggle: () => undefined,
+});
+
+export function I18n({ children }: { children: ReactNode }) {
+  const [lang, setLang] = useState<Lang>((localStorage.getItem("staff-lang") as Lang) || "en");
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "he" ? "rtl" : "ltr";
+    localStorage.setItem("staff-lang", lang);
+  }, [lang]);
+  return (
+    <Ctx.Provider value={{ lang, t: (key) => strings[lang][key], toggle: () => setLang(lang === "en" ? "he" : "en") }}>
+      {children}
+    </Ctx.Provider>
+  );
+}
+
+export function useI18n() {
+  return useContext(Ctx);
+}

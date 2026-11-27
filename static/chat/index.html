@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat</title>
+  <style>
+    :root {
+      --primary: #1f6b4a;
+      --background: #f6f4ef;
+      --text: #1c2430;
+      --paper: #ffffff;
+      --line: #e4dfd4;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: "Segoe UI", Arial, sans-serif;
+      color: var(--text);
+      background: var(--background);
+    }
+    body.compact { background: var(--paper); }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 16px;
+      background: var(--primary);
+      color: white;
+    }
+    body.compact header { display: none; }
+    header img { width: 36px; height: 36px; border-radius: 8px; object-fit: cover; background: white; }
+    header h1 { font-size: 18px; margin: 0; font-weight: 650; }
+    #layout { flex: 1; display: flex; min-height: 0; }
+    #list {
+      width: 260px;
+      border-inline-end: 1px solid var(--line);
+      background: var(--paper);
+      display: none;
+      flex-direction: column;
+    }
+    body.signed #list { display: flex; }
+    #list header, .list-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px;
+      border-bottom: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--text);
+    }
+    #threads { overflow: auto; }
+    .thread {
+      width: 100%;
+      text-align: start;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      background: transparent;
+      padding: 12px;
+      cursor: pointer;
+      color: inherit;
+    }
+    .thread strong { display: block; }
+    .thread span { color: #667; font-size: 12px; }
+    .thread.active { background: color-mix(in srgb, var(--primary) 12%, white); }
+    #thread { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    #banner {
+      display: none;
+      padding: 8px 14px;
+      background: #fff4d6;
+      color: #6a4b00;
+      font-size: 14px;
+    }
+    #messages { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+    .bubble { max-width: min(78%, 520px); padding: 10px 12px; border-radius: 14px; white-space: pre-wrap; line-height: 1.4; }
+    .bubble.customer { align-self: flex-end; background: var(--primary); color: white; }
+    .bubble.agent, .bubble.event { align-self: flex-start; background: var(--paper); border: 1px solid var(--line); }
+    .bubble.team { align-self: flex-start; background: #eef6f1; border: 1px solid #cfe3d8; }
+    .who { display: block; font-size: 12px; opacity: 0.75; margin-bottom: 4px; }
+    .files { font-size: 12px; margin-top: 6px; }
+    #composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); background: var(--paper); }
+    textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: inherit; color: inherit; }
+    button { font: inherit; border: 0; border-radius: 10px; padding: 10px 14px; cursor: pointer; background: var(--primary); color: white; }
+    button.ghost { background: transparent; color: var(--primary); }
+    #signin {
+      display: none;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 12px;
+      border-top: 1px solid var(--line);
+      background: var(--paper);
+      align-items: center;
+    }
+    #signHint { flex-basis: 100%; font-size: 13px; }
+    #signin input { flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; }
+    #status { font-size: 13px; color: #8a3b2d; padding: 0 12px 8px; }
+    @media (max-width: 720px) {
+      body.signed #layout { flex-direction: column; }
+      body.signed #list { width: auto; max-height: 34%; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <img id="logo" alt="" hidden>
+      <h1 id="title">Chat</h1>
+    </header>
+    <div id="layout">
+      <aside id="list">
+        <div class="list-head">
+          <strong id="chatsLabel">Chats</strong>
+          <button id="newChat" type="button">New chat</button>
+        </div>
+        <div id="threads"></div>
+      </aside>
+      <section id="thread">
+        <div id="banner"></div>
+        <div id="messages"></div>
+        <div id="status"></div>
+        <form id="signin">
+          <span id="signHint"></span>
+          <input id="email" type="email" autocomplete="email">
+          <input id="code" inputmode="numeric" autocomplete="one-time-code" hidden>
+          <button id="signButton" type="submit"></button>
+          <button id="cancelSign" class="ghost" type="button" hidden></button>
+        </form>
+        <form id="composer">
+          <input id="file" type="file" hidden>
+          <button id="attach" class="ghost" type="button">+</button>
+          <textarea id="box" rows="2"></textarea>
+          <button id="send" type="submit"></button>
+        </form>
+      </section>
+    </div>
+  </div>
+  <script>
+    const key = location.pathname.split("/").filter(Boolean).pop();
+    const params = new URLSearchParams(location.search);
+    const mode = params.get("mode") || "hosted";
+    const pageContext = readContext(params.get("context"));
+    const identity = params.get("identity") || "";
+    const storageKey = "chat-session:" + key;
+    let token = localStorage.getItem(storageKey) || "";
+    let contact = null;
+    let config = null;
+    let conversationId = "";
+    let lastStamp = "";
+    let poll = 0;
+    let codeSent = false;
+    const copy = {
+      en: {
+        chats: "Chats", newChat: "New chat", signIn: "Sign in to see your past chats",
+        send: "Send", email: "Email", code: "Code", continue: "Email me a code", verify: "Sign in",
+        cancel: "Cancel", banner: "A team member has this conversation.", you: "You", team: "Team",
+        agent: "Assistant", placeholder: "Write a message", codeSent: "Enter the code from your email.",
+        empty: "No chats yet.", guest: "Guest"
+      },
+      he: {
+        chats: "שיחות", newChat: "שיחה חדשה", signIn: "התחברו כדי לראות שיחות קודמות",
+        send: "שליחה", email: "דוא״ל", code: "קוד", continue: "שלחו לי קוד", verify: "התחברות",
+        cancel: "ביטול", banner: "מישהו מהצוות מטפל בשיחה הזו.", you: "אני", team: "צוות",
+        agent: "העוזר", placeholder: "כתבו הודעה", codeSent: "הזינו את הקוד מהדוא״ל.",
+        empty: "אין שיחות עדיין.", guest: "אורח"
+      }
+    };
+    let text = copy.en;
+
+    function readContext(raw) {
+      if (!raw) return {};
+      try { return JSON.parse(raw); } catch (error) { return {}; }
+    }
+
+    function applyBranding() {
+      const branding = config.branding || {};
+      const colors = branding.colors || {};
+      if (colors.primary) document.documentElement.style.setProperty("--primary", colors.primary);
+      if (colors.background) document.documentElement.style.setProperty("--background", colors.background);
+      if (colors.text) document.documentElement.style.setProperty("--text", colors.text);
+      const name = branding.name || config.greeting || "Chat";
+      document.querySelector("#title").textContent = name;
+      document.title = name;
+      const logo = document.querySelector("#logo");
+      if (branding.logo) { logo.src = branding.logo; logo.hidden = false; }
+      const language = (config.language || "en").toLowerCase();
+      const rtl = language.startsWith("he") || language.startsWith("ar");
+      document.documentElement.lang = language.slice(0, 2);
+      document.documentElement.dir = rtl ? "rtl" : "ltr";
+      text = rtl && copy.he ? copy.he : copy.en;
+      document.querySelector("#chatsLabel").textContent = text.chats;
+      document.querySelector("#newChat").textContent = text.newChat;
+      document.querySelector("#send").textContent = text.send;
+      document.querySelector("#box").placeholder = text.placeholder;
+      document.querySelector("#banner").textContent = text.banner;
+      document.querySelector("#email").placeholder = text.email;
+      document.querySelector("#code").placeholder = text.code;
+      document.querySelector("#signHint").textContent = text.signIn;
+      paintSignButton();
+    }
+
+    function paintSignButton() {
+      const button = document.querySelector("#signButton");
+      const cancel = document.querySelector("#cancelSign");
+      if (!contact || contact.is_guest) {
+        document.querySelector("#signin").style.display = "flex";
+        button.textContent = codeSent ? text.verify : text.continue;
+        cancel.hidden = !codeSent;
+        cancel.textContent = text.cancel;
+        document.querySelector("#code").hidden = !codeSent;
+      } else {
+        document.querySelector("#signin").style.display = "none";
+      }
+      document.body.classList.toggle("signed", Boolean(contact && !contact.is_guest));
+      document.body.classList.toggle("compact", mode === "embed" || mode === "bubble");
+      document.querySelector("#composer").style.display = token ? "flex" : "none";
+    }
+
+    async function api(path, options) {
+      const headers = Object.assign({ "Content-Type": "application/json", "X-Widget-Key": key }, (options && options.headers) || {});
+      if (token) headers["X-Session-Token"] = token;
+      const response = await fetch(path, Object.assign({}, options, { headers }));
+      const body = await response.json().catch(function () { return {}; });
+      if (!response.ok) {
+        const error = new Error(typeof body.detail === "string" ? body.detail : "Request failed");
+        error.status = response.status;
+        throw error;
+      }
+      return body;
+    }
+
+    function remember(next) {
+      token = next || "";
+      if (token) localStorage.setItem(storageKey, token);
+      else localStorage.removeItem(storageKey);
+    }
+
+    async function boot() {
+      config = await api("/public/widgets/" + encodeURIComponent(key) + "/config");
+      applyBranding();
+      if (identity) {
+        const started = await api("/public/widgets/" + encodeURIComponent(key) + "/session", {
+          method: "POST",
+          body: JSON.stringify({ identity: identity })
+        });
+        remember(started.token);
+        contact = started.contact;
+        params.delete("identity");
+        history.replaceState({}, "", location.pathname + (params.toString() ? "?" + params.toString() : ""));
+      } else if (token) {
+        try {
+          const listed = await api("/public/conversations");
+          contact = listed.contact;
+          renderList(listed.conversations);
+          return;
+        } catch (error) {
+          if (error.status !== 401) throw error;
+          remember("");
+        }
+      }
+      if (!contact) {
+        if (!config.allow_guests) { paintSignButton(); return; }
+        const started = await api("/public/widgets/" + encodeURIComponent(key) + "/session", {
+          method: "POST",
+          body: JSON.stringify({})
+        });
+        remember(started.token);
+        contact = started.contact;
+      }
+      const listed = await api("/public/conversations");
+      contact = listed.contact;
+      renderList(listed.conversations);
+    }
+
+    function renderList(rows) {
+      paintSignButton();
+      const box = document.querySelector("#threads");
+      box.innerHTML = "";
+      if (!rows.length) box.innerHTML = "<p style='padding:12px'>" + text.empty + "</p>";
+      rows.forEach(function (row) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "thread" + (row.id === conversationId ? " active" : "");
+        const when = row.updated_at ? new Date(row.updated_at).toLocaleString() : "";
+        button.innerHTML = "<strong></strong><span></span>";
+        button.querySelector("strong").textContent = row.title || text.newChat;
+        button.querySelector("span").textContent = when + (row.handled_by === "human" ? " · " + text.team : "");
+        button.addEventListener("click", function () { openConversation(row.id); });
+        box.appendChild(button);
+      });
+      if (!conversationId && rows[0]) openConversation(rows[0].id);
+      else if (!rows.length) showGreeting();
+    }
+
+    function showGreeting() {
+      const box = document.querySelector("#messages");
+      box.innerHTML = "";
+      if (config.greeting) addBubble("agent", config.greeting, text.agent);
+      document.querySelector("#banner").style.display = "none";
+    }
+
+    async function openConversation(id) {
+      conversationId = id;
+      lastStamp = "";
+      document.querySelectorAll(".thread").forEach(function (node) {
+        node.classList.toggle("active", node.textContent && node.dataset.id === id);
+      });
+      await loadMessages();
+      clearInterval(poll);
+      poll = setInterval(loadMessages, 3000);
+    }
+
+    async function loadMessages() {
+      if (!conversationId) return;
+      const query = lastStamp ? "?since=" + encodeURIComponent(lastStamp) : "";
+      const body = await api("/public/conversations/" + encodeURIComponent(conversationId) + "/messages" + query);
+      document.querySelector("#banner").style.display = body.handled_by === "human" ? "block" : "none";
+      if (!lastStamp) document.querySelector("#messages").innerHTML = "";
+      body.messages.forEach(function (message) {
+        const who = message.role === "customer" ? text.you : message.role === "team" ? (text.team + (message.author_name ? " · " + message.author_name : "")) : message.role === "event" ? "" : text.agent;
+        addBubble(message.role, message.text, who, message.documents);
+        if (message.created_at) lastStamp = message.created_at;
+      });
+      if (!lastStamp && config.greeting && !body.messages.length) addBubble("agent", config.greeting, text.agent);
+    }
+
+    function addBubble(role, value, who, documents) {
+      const node = document.createElement("div");
+      node.className = "bubble " + role;
+      node.dir = "auto";
+      if (who) {
+        const label = document.createElement("span");
+        label.className = "who";
+        label.textContent = who;
+        node.appendChild(label);
+      }
+      node.appendChild(document.createTextNode(value || ""));
+      if (documents && documents.length) {
+        const files = document.createElement("div");
+        files.className = "files";
+        files.textContent = documents.map(function (item) { return item.name; }).join(", ");
+        node.appendChild(files);
+      }
+      const box = document.querySelector("#messages");
+      box.appendChild(node);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function ensureConversation() {
+      if (conversationId) return;
+      const created = await api("/public/conversations", { method: "POST", body: JSON.stringify({ context: pageContext }) });
+      conversationId = created.id;
+    }
+
+    document.querySelector("#composer").addEventListener("submit", async function (event) {
+      event.preventDefault();
+      const box = document.querySelector("#box");
+      const value = box.value.trim();
+      const file = document.querySelector("#file").files[0];
+      if (!value && !file) return;
+      document.querySelector("#status").textContent = "";
+      try {
+        await ensureConversation();
+        const documents = [];
+        if (file) documents.push(await readFile(file));
+        box.value = "";
+        document.querySelector("#file").value = "";
+        addBubble("customer", value, text.you, documents.map(function (item) { return { name: item.name }; }));
+        const sent = await api("/public/conversations/" + encodeURIComponent(conversationId) + "/messages", {
+          method: "POST",
+          body: JSON.stringify({ text: value || file.name, documents: documents, context: pageContext })
+        });
+        document.querySelector("#banner").style.display = sent.handled_by === "human" ? "block" : "none";
+        if (sent.id) conversationId = sent.id;
+        lastStamp = "";
+        await loadMessages();
+        if (contact && !contact.is_guest) {
+          const listed = await api("/public/conversations");
+          renderList(listed.conversations);
+        }
+      } catch (error) {
+        document.querySelector("#status").textContent = error.message;
+      }
+    });
+
+    function readFile(file) {
+      return new Promise(function (resolve, reject) {
+        const reader = new FileReader();
+        reader.onload = function () {
+          const data = String(reader.result || "");
+          const comma = data.indexOf(",");
+          resolve({ name: file.name, mime_type: file.type || "application/octet-stream", data_base64: comma >= 0 ? data.slice(comma + 1) : data });
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    document.querySelector("#attach").addEventListener("click", function () { document.querySelector("#file").click(); });
+    document.querySelector("#newChat").addEventListener("click", function () {
+      conversationId = "";
+      lastStamp = "";
+      clearInterval(poll);
+      showGreeting();
+    });
+    document.querySelector("#signin").addEventListener("submit", async function (event) {
+      event.preventDefault();
+      const email = document.querySelector("#email").value.trim();
+      document.querySelector("#status").textContent = "";
+      try {
+        if (!codeSent) {
+          await api("/public/widgets/" + encodeURIComponent(key) + "/email-code", { method: "POST", body: JSON.stringify({ email: email }) });
+          codeSent = true;
+          paintSignButton();
+          document.querySelector("#status").textContent = text.codeSent;
+          return;
+        }
+        const verified = await api("/public/widgets/" + encodeURIComponent(key) + "/email-verify", {
+          method: "POST",
+          body: JSON.stringify({ email: email, code: document.querySelector("#code").value.trim() })
+        });
+        remember(verified.token);
+        contact = verified.contact;
+        codeSent = false;
+        const listed = await api("/public/conversations");
+        contact = listed.contact;
+        renderList(listed.conversations);
+        if (listed.conversations[0]) openConversation(listed.conversations[0].id);
+      } catch (error) {
+        document.querySelector("#status").textContent = error.message;
+      }
+    });
+    document.querySelector("#cancelSign").addEventListener("click", function () {
+      codeSent = false;
+      paintSignButton();
+    });
+    if (mode === "bubble") {
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "ghost";
+      close.textContent = "×";
+      close.style.position = "absolute";
+      close.style.top = "8px";
+      close.style.insetInlineEnd = "8px";
+      close.addEventListener("click", function () { parent.postMessage({ type: "widget-close" }, "*"); });
+      document.body.appendChild(close);
+    }
+    boot().catch(function (error) { document.querySelector("#status").textContent = error.message; });
+  </script>
+</body>
+</html>

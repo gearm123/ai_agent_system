@@ -6,8 +6,9 @@ from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.knowledge.access import DATA_SOURCES
 from app.tools.basic import drive, email, gmail, google_calendar, outlook_calendar, outlook_mail, uploads, website
-from app.tools.basic.common import read_items, search_knowledge
-from app.knowledge.basic_schema import DESCRIPTIONS, parameters, tool_name
+from app.tools.basic.common import attach_catalog, merge_catalog_search, read_items, search_knowledge
+from app.tools.basic.describe import describe_source
+from app.knowledge.basic_schema import DESCRIPTIONS, describe_parameters, parameters, tool_name
 
 _SEARCH = {
     "drive": drive.search_items,
@@ -73,6 +74,16 @@ def register(registry: Registry) -> None:
             parameters=parameters("read_items", [source]),
             implementation=_reads(source),
         ))
+    registry.register(ToolSpec(
+        name="describe_source",
+        description=(
+            "Describe what a data source or one of its folders contains: subfolders, file counts, "
+            "short descriptions, the most common entities, and recent items. Use this for a broad question "
+            "before searching. File summaries are generated; read the file before relying on details."
+        ),
+        parameters=describe_parameters(list(DATA_SOURCES)),
+        implementation=describe_source,
+    ))
 
 
 def _knowledge(bound: str):
@@ -106,7 +117,8 @@ def _search(bound: str):
         refused = _refuse(bound, source)
         if refused:
             return refused
-        return await _SEARCH[bound](ctx, query=query, **kwargs)
+        found = await _SEARCH[bound](ctx, query=query, **kwargs)
+        return await merge_catalog_search(ctx, bound, query, found)
 
     return run
 
@@ -116,7 +128,8 @@ def _list(bound: str):
         refused = _refuse(bound, source)
         if refused:
             return refused
-        return await _LIST[bound](ctx, **kwargs)
+        found = await _LIST[bound](ctx, **kwargs)
+        return await attach_catalog(ctx, bound, found)
 
     return run
 

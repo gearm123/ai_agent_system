@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from sqlalchemy import select
+
 from app.core.permissions import scoped_customer_id
 from app.core.types import ToolContext
+from app.db.models import SourceItem
 from app.knowledge.index import QUERY_TASK, search_chunks
 from app.llm.gemini_client import GeminiNotConfigured
 
@@ -111,10 +114,105 @@ async def search_knowledge(
         )
         if len(passages) >= limit:
             break
+    summaries = await _summaries(ctx.session, ctx.customer_id, source, [item["item_id"] for item in passages])
+    for passage in passages:
+        passage["summary"] = summaries.get(str(passage["item_id"]), "")
     result: dict = {"passages": passages}
     if not passages:
         result["note"] = NOT_BUILT
     return result
+
+
+async def attach_catalog(ctx: ToolContext, source: str, result: dict) -> dict:
+    """Add the catalog summary, doc type, and dates onto listed items."""
+    if not isinstance(result, dict):
+        return result
+    items = result.get("items")
+    if not isinstance(items, list) or not items:
+        return result
+    rows = await _rows_by_id(ctx.session, ctx.customer_id, source, [item.get("item_id") for item in items])
+    for item in items:
+        _paint(item, rows.get(str(item.get("item_id") or "")))
+    return result
+
+
+async def merge_catalog_search(ctx: ToolContext, source: str, query: str, result: dict) -> dict:
+    """Keep the source's own hits, and add catalog hits on name, path, summary, and entities."""
+    result = await attach_catalog(ctx, source, result)
+    if not isinstance(result, dict) or result.get("error") or not (query or "").strip():
+        return result
+    items = list(result.get("items") or [])
+    seen = {str(item.get("item_id") or "") for item in items}
+    needle = query.strip().lower()
+    for row in await _catalog_rows(ctx.session, ctx.customer_id, source):
+        if row.item_id in seen or not _catalog_visible(ctx, source, row):
+            continue
+        blob = " ".join(
+            [
+                row.name or "",
+                row.path or "",
+                row.summary or "",
+                " ".join(str(value) for values in (row.entities or {}).values() if isinstance(values, list) for value in values),
+            ]
+        ).lower()
+        if needle not in blob:
+            continue
+        items.append(_paint({}, row))
+        seen.add(row.item_id)
+        if len(items) >= 50:
+            break
+    result["items"] = items
+    return result
+
+
+def _paint(item: dict, row: SourceItem | None) -> dict:
+    item["summary"] = row.summary if row else ""
+    item["doc_type"] = row.doc_type if row else ""
+    item["key_dates"] = row.key_dates or {} if row else {}
+    if row and not item.get("item_id"):
+        item["item_id"] = row.item_id
+        item["name"] = row.name
+        item["date"] = row.item_date
+        item["parent"] = row.path
+    return item
+
+
+def _catalog_visible(ctx: ToolContext, source: str, row: SourceItem) -> bool:
+    if source == "drive":
+        folder = (row.path or "").split("/")[0]
+        return bool(folder) and folder in set(ctx.permissions.drive_folders)
+    if source == "uploads" and ctx.permissions.enforce_customer_scope:
+        buyer, error = scoped_customer_id(ctx, None)
+        if error or not buyer:
+            return False
+        return (row.owner_id or "") == buyer
+    return True
+
+
+async def _catalog_rows(session, customer_id: str, source: str) -> list[SourceItem]:
+    result = await session.execute(
+        select(SourceItem).where(SourceItem.customer_id == customer_id, SourceItem.source == source)
+    )
+    return list(result.scalars().all())
+
+
+async def _rows_by_id(session, customer_id: str, source: str, item_ids: list) -> dict[str, SourceItem]:
+    ids = [str(item_id) for item_id in item_ids if item_id]
+    if not ids:
+        return {}
+    result = await session.execute(
+        select(SourceItem).where(
+            SourceItem.customer_id == customer_id,
+            SourceItem.source == source,
+            SourceItem.item_id.in_(ids),
+        )
+    )
+    return {row.item_id: row for row in result.scalars().all()}
+
+
+async def _summaries(session, customer_id: str, source: str, item_ids: list) -> dict[str, str]:
+    rows = await _rows_by_id(session, customer_id, source, item_ids)
+    return {item_id: row.summary or "" for item_id, row in rows.items()}
 
 
 def _passage_allowed(ctx: ToolContext, row: dict) -> bool:

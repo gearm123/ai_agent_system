@@ -10,7 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.registry import Registry, ToolSpec
 from app.core.types import AgentConfig
 from app.db.models import CustomerSource, UserSource
-from app.knowledge.basic_schema import OPERATIONS, operation_of, parameters, source_of, tool_name
+from app.knowledge.basic_schema import (
+    OPERATIONS,
+    describe_parameters,
+    operation_of,
+    parameters,
+    source_of,
+    tool_name,
+)
 
 DATA_SOURCES = (
     "drive",
@@ -42,6 +49,8 @@ def visible_tools(agent: AgentConfig, sources: list[str]) -> list[str]:
     for source in sources:
         for operation in OPERATIONS:
             names.append(tool_name(operation, source))
+    if sources and "describe_source" not in names:
+        names.append("describe_source")
     return names
 
 
@@ -52,6 +61,11 @@ def declarations_for(registry: Registry, names: list[str], sources: list[str]) -
     for name in names:
         spec = registry.get(name)
         if spec is None:
+            continue
+        if name == "describe_source":
+            if not allowed:
+                continue
+            specs.append(replace(spec, parameters=describe_parameters(allowed)))
             continue
         operation = operation_of(name)
         bound = source_of(name)

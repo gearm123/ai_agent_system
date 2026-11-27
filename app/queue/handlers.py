@@ -210,7 +210,8 @@ async def handle_sync(session: AsyncSession, payload: dict, ctx: WorkerContext) 
     customer_id = str(payload.get("customer_id") or "")
     if not customer_id:
         raise RuntimeError("Knowledge sync needs a company.")
-    await sync_customer(session, ctx.settings, ctx.gemini, customer_id)
+    source = payload.get("source") or None
+    await sync_customer(session, ctx.settings, ctx.gemini, customer_id, source)
 
 
 async def _send_channel(settings: Settings, row: Notification) -> None:

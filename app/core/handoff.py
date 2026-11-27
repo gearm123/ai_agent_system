@@ -15,7 +15,7 @@ from app.notifications.service import notify
 HANDOFF_REPLY = "I've passed this to our team. Someone will reply here shortly."
 SUPPORT_ROLE = "support"
 MANAGER_ROLE = "manager"
-STAFF_ROLES = {SUPPORT_ROLE, MANAGER_ROLE}
+STAFF_ROLES = {SUPPORT_ROLE, MANAGER_ROLE, "admin"}
 
 UNCLAIMED_SUPPORT_AFTER = timedelta(minutes=15)
 UNCLAIMED_MANAGER_AFTER = timedelta(minutes=30)

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.approvals import queue_approval, summarize_action
-from app.core.context_builder import build_system_instruction, load_notes
+from app.core.context_builder import build_system_instruction, insert_data_sources, load_notes
 from app.core.handoff import (
     HANDOFF_REPLY,
     message_asks_for_a_person,
@@ -23,6 +23,7 @@ from app.core.registry import Registry
 from app.companies import current_company, load_company, overlay
 from app.companies.events import flush_connection_events
 from app.knowledge.access import declarations_for, effective_sources, visible_tools
+from app.knowledge.catalog import sources_section
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
@@ -166,7 +167,16 @@ async def run_agent(
                     message=text,
                     limit=settings.memory_note_limit,
                 )
-                system_instruction = build_system_instruction(agent, bound, notes)
+                system_instruction = insert_data_sources(
+                    build_system_instruction(agent, bound, notes),
+                    await sources_section(
+                        session,
+                        agent=agent,
+                        customer_id=customer_id,
+                        sources=sources,
+                        context=context or {},
+                    ),
+                )
                 contents = to_gemini_contents(trimmed)
                 declarations = await prepare_delegate_declarations(
                     session,

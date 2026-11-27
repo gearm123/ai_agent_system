@@ -112,7 +112,7 @@ async def connection_callback(
     if platform not in PLATFORM_SOURCES:
         raise HTTPException(status_code=404, detail="Unknown platform.")
     if error:
-        return RedirectResponse(f"/ui?connection_error={quote(error)}", status_code=302)
+        return RedirectResponse(f"/app/admin/sources?connection_error={quote(error)}", status_code=302)
     if not code or not state:
         raise HTTPException(status_code=400, detail="The consent screen did not return a code.")
     settings = request.app.state.settings
@@ -126,7 +126,7 @@ async def connection_callback(
     try:
         granted = await exchange_code(settings, platform, code)
     except RuntimeError as exc:
-        return RedirectResponse(f"/ui?connection_error={quote(str(exc))}&customer_id={quote(customer_id)}", status_code=302)
+        return RedirectResponse(f"/app/admin/sources?connection_error={quote(str(exc))}", status_code=302)
     if not granted.refresh_token:
         stored = {row.platform: row for row in await connection_rows(session, customer_id)}
         previous = stored.get(platform)
@@ -138,7 +138,7 @@ async def connection_callback(
             )
         else:
             return RedirectResponse(
-                f"/ui?connection_error={quote('The consent screen did not return a refresh token.')}&customer_id={quote(customer_id)}",
+                f"/app/admin/sources?connection_error={quote('The consent screen did not return a refresh token.')}",
                 status_code=302,
             )
     await save_connection(
@@ -151,7 +151,7 @@ async def connection_callback(
     )
     await enable_customer_sources(session, customer_id, sources)
     return RedirectResponse(
-        f"/ui?connected={quote(platform)}&customer_id={quote(customer_id)}",
+        f"/app/admin/sources?connected={quote(platform)}",
         status_code=302,
     )
 

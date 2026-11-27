@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.conversations import _readable
 from app.core.handoff import STAFF_ROLES, record_event, staff_member, waiting_seconds
-from app.db.models import Conversation, utcnow
+from app.db.models import Conversation, User, utcnow
 from app.db.repositories import add_message, list_messages
 from app.deps import get_session, identify, require_actor
 from app.schemas import ConversationDetail, ConversationOut, InboxItem, MessageOut, StaffReply
@@ -17,6 +17,10 @@ router = APIRouter(dependencies=[Depends(identify)])
 
 
 async def _staff(session: AsyncSession, actor):
+    if getattr(actor, "platform_admin", False):
+        user = await session.get(User, actor.user_id)
+        if user is not None and user.active:
+            return user
     user = await staff_member(session, actor.customer_id, actor.user_id)
     if user is None or user.role not in STAFF_ROLES:
         raise HTTPException(status_code=403, detail="Support or manager role is required.")
@@ -154,6 +158,88 @@ async def close_conversation(
     await record_event(session, conversation, "Closed by the team.")
     await session.refresh(conversation)
     return ConversationOut.model_validate(conversation, from_attributes=True)
+
+
+@router.post("/conversations/{conversation_id}/release", response_model=ConversationOut)
+async def release(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> ConversationOut:
+    actor = require_actor(request.state.actor)
+    user = await _staff(session, actor)
+    conversation = await _team_conversation(session, actor, conversation_id)
+    if conversation.assigned_to not in {None, actor.user_id} and user.role not in {"manager", "admin", "platform_admin"}:
+        raise HTTPException(status_code=403, detail="Only the assignee can release this conversation.")
+    conversation.assigned_to = None
+    await record_event(session, conversation, f"Released by {user.name}.")
+    await session.refresh(conversation)
+    return ConversationOut.model_validate(conversation, from_attributes=True)
+
+
+@router.post("/conversations/{conversation_id}/note", response_model=MessageOut)
+async def add_note(
+    conversation_id: str,
+    body: StaffReply,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> MessageOut:
+    actor = require_actor(request.state.actor)
+    user = await _staff(session, actor)
+    conversation = await _team_conversation(session, actor, conversation_id)
+    message = await add_message(
+        session,
+        conversation_id=conversation.id,
+        run_id=None,
+        role="staff",
+        type="note",
+        content={"text": body.text, "author_id": user.id, "author_name": user.name},
+        author_id=user.id,
+    )
+    return MessageOut.model_validate(message, from_attributes=True)
+
+
+@router.post("/conversations/{conversation_id}/suggest-reply")
+async def suggest_reply(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.core.runner import run_agent
+
+    actor = require_actor(request.state.actor)
+    await _staff(session, actor)
+    conversation = await _team_conversation(session, actor, conversation_id)
+    agent = request.app.state.agents.get(conversation.agent_name)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="This chat is not available.")
+    lines = []
+    if conversation.escalation_summary:
+        lines.append(conversation.escalation_summary)
+    for message in await list_messages(session, conversation.id):
+        if message.role in {"user", "model", "staff"} and message.type == "text":
+            lines.append(str((message.content or {}).get("text") or ""))
+    task = "Draft a short reply to the customer. Return only the reply.\n\n" + "\n".join(lines[-8:])
+    try:
+        result = await run_agent(
+            session=session,
+            agent=agent,
+            settings=request.app.state.settings,
+            registry=request.app.state.registry,
+            gemini=request.app.state.gemini,
+            agents=request.app.state.agents,
+            customer_id=actor.customer_id,
+            conversation_id=None,
+            user_id=actor.user_id,
+            message=None,
+            task=task,
+            context={},
+            trigger="task",
+            parent_conversation_id=conversation.id,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="A suggestion could not be drafted.") from exc
+    return {"text": result.reply}
 
 
 async def _team_conversation(session: AsyncSession, actor, conversation_id: str) -> Conversation:

@@ -25,7 +25,7 @@ async def authorize_approval(session: AsyncSession, actor: Actor, approval: Appr
     user = await _role_user(session, actor, approval.customer_id)
     policies = await _policies(session, approval)
     matched = [row for row in policies if _conditions_match(row, approval)]
-    if not any(row.approver_role == user.role for row in matched):
+    if user.role != "platform_admin" and not any(row.approver_role == user.role for row in matched):
         raise HTTPException(status_code=403, detail="Your role cannot approve this action.")
     requester = str((approval.payload or {}).get("_user_id") or "")
     sensitive = approval.action in SENSITIVE_ACTIONS or any(_marked_sensitive(row) for row in matched)
@@ -43,7 +43,11 @@ async def authorize_reject(session: AsyncSession, actor: Actor, approval: Approv
 
 async def _role_user(session: AsyncSession, actor: Actor, customer_id: str) -> User:
     user = await session.get(User, actor.user_id)
-    if user is None or user.customer_id != customer_id or not (user.role or "").strip():
+    if user is None or not (user.role or "").strip():
+        raise HTTPException(status_code=403, detail="This user has no role at this company.")
+    if actor.platform_admin and user.role == "platform_admin":
+        return user
+    if user.customer_id != customer_id:
         raise HTTPException(status_code=403, detail="This user has no role at this company.")
     return user
 

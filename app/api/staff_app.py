@@ -1,0 +1,1217 @@
+"""Private API for the staff web app. The company comes from the session."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
+
+from app.api.widgets import _branding, _origins, _public, _require_agent
+from app.companies import load_company, overlay, save_company_config
+from app.core.approvals import approval_conversation_ids, reject_approval, user_conversation_id
+from app.core.approval_auth import authorize_approval, authorize_reject
+from app.core.runner import run_agent
+from app.db.models import (
+    AgentRun,
+    Approval,
+    ApprovalPolicy,
+    Conversation,
+    Customer,
+    CustomerAgent,
+    CustomerConfig,
+    CustomerSource,
+    Message,
+    Notification,
+    Schedule,
+    SourceSync,
+    User,
+    Widget,
+    new_id,
+    utcnow,
+)
+from app.db.repositories import (
+    connection_rows,
+    create_conversation,
+    customer_agent_names,
+    customer_source_names,
+    list_approvals,
+    list_messages,
+    save_customer,
+)
+from app.deps import get_session, identify, require_actor
+from app.knowledge.access import DATA_SOURCES, SOURCE_LABELS
+from app.notifications import notify
+from app.oauth.flow import PLATFORM_SOURCES, consent_url, sign_state, sources_for
+from app.queue.jobs import DELIVER_MESSAGE, EXECUTE_APPROVAL, enqueue
+from app.queue.schedules import next_cron
+from app.schemas import InputDocument
+from app.staff.access import COMPANY_ROLES, PLATFORM_ROLE, require_section, sections_for
+from app.staff.login import INVITE_DAYS, ensure_embed_secret, issue_token
+from app.staff.sessions import request_is_https, revoke_user_sessions
+from app.widgets import frame_ancestors, new_identity_secret, new_public_key, seal_secret
+
+router = APIRouter(dependencies=[Depends(identify)])
+
+INPUT_PER_MILLION = 0.15
+OUTPUT_PER_MILLION = 0.60
+
+
+class NewChat(BaseModel):
+    agent_name: str = Field(min_length=1)
+
+
+class ChatIn(BaseModel):
+    agent_name: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+    conversation_id: str | None = None
+    documents: list[InputDocument] = Field(default_factory=list)
+    context: dict | None = None
+
+
+class ApprovalEdit(BaseModel):
+    edits: dict = Field(default_factory=dict)
+    reason: str | None = None
+
+
+class RejectIn(BaseModel):
+    reason: str | None = None
+
+
+class ReadIn(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+
+
+class InviteIn(BaseModel):
+    email: str = Field(min_length=3)
+    role: str = Field(min_length=1)
+    name: str = ""
+
+
+class UserPatch(BaseModel):
+    role: str | None = None
+    active: bool | None = None
+    allowed_agents: list[str] | None = None
+
+
+class AgentToggle(BaseModel):
+    enabled: bool
+
+
+class PolicyIn(BaseModel):
+    action: str = Field(min_length=1)
+    approver_role: str = Field(min_length=1)
+    conditions: dict = Field(default_factory=dict)
+
+
+class ScheduleIn(BaseModel):
+    agent_name: str | None = None
+    job_kind: str | None = None
+    cron: str = Field(min_length=1)
+    timezone: str | None = None
+    task: str | None = None
+    enabled: bool = True
+
+
+class CompanyIn(BaseModel):
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    agents: list[str] = Field(default_factory=list)
+
+
+class SwitchIn(BaseModel):
+    company_id: str = Field(min_length=1)
+
+
+class SettingsIn(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    timezone: str | None = None
+    business_hours: dict | None = None
+    branding: dict | None = None
+    custom_domains: list[str] | None = None
+    embed_origins: list[str] | None = None
+
+
+class FoldersIn(BaseModel):
+    drive_folders: dict[str, str] = Field(default_factory=dict)
+
+
+class WidgetIn(BaseModel):
+    agent_name: str = Field(min_length=1)
+    allowed_origins: list[str] = Field(default_factory=list)
+    branding: dict = Field(default_factory=dict)
+    greeting: str = ""
+    language: str = "en"
+    allow_guests: bool = True
+    active: bool = True
+
+
+class WidgetPatch(BaseModel):
+    agent_name: str | None = None
+    allowed_origins: list[str] | None = None
+    branding: dict | None = None
+    greeting: str | None = None
+    language: str | None = None
+    allow_guests: bool | None = None
+    active: bool | None = None
+    rotate_identity_secret: bool = False
+
+
+def _origin(request: Request) -> str:
+    scheme = "https" if request_is_https(request) else request.url.scheme
+    return f"{scheme}://{request.url.netloc}"
+
+
+async def _ready(request: Request, session: AsyncSession, section: str) -> tuple:
+    actor = require_actor(request.state.actor)
+    if section != "admin" and not actor.customer_id:
+        raise HTTPException(status_code=400, detail="Choose a company.")
+    user = await session.get(User, actor.user_id)
+    if user is None or not user.active:
+        raise HTTPException(status_code=401, detail="Sign in again.")
+    allowed = await sections_for(session, user, actor.customer_id or None)
+    if actor.platform_admin and not actor.customer_id and section == "admin":
+        return actor, user
+    require_section(allowed, section)
+    return actor, user
+
+
+def _allowed_agent(user: User, name: str, enabled: list[str]) -> bool:
+    if name not in enabled:
+        return False
+    extra = [item for item in (user.allowed_agents or []) if item]
+    return not extra or name in extra
+
+
+@router.get("/me")
+async def me(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    from app.api.auth_staff import profile
+
+    actor = require_actor(request.state.actor)
+    if not actor.user_id:
+        raise HTTPException(status_code=401, detail="Sign in again.")
+    return await profile(session, request)
+
+
+@router.post("/auth/switch")
+async def switch_company(
+    body: SwitchIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.api.auth_staff import profile
+
+    actor = require_actor(request.state.actor)
+    if not actor.platform_admin:
+        raise HTTPException(status_code=403, detail="Platform admin role is required.")
+    company = await session.get(Customer, body.company_id.strip())
+    if company is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    staff = request.state.staff_session
+    if staff is None:
+        raise HTTPException(status_code=400, detail="Choose a company from the staff app.")
+    staff.customer_id = company.id
+    actor.customer_id = company.id
+    await session.commit()
+    return await profile(session, request)
+
+
+@router.get("/staff/agents")
+async def staff_agents(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor, user = await _ready(request, session, "chat")
+    enabled = await customer_agent_names(session, actor.customer_id) or []
+    listed = []
+    for name in enabled:
+        if not _allowed_agent(user, name, enabled):
+            continue
+        agent = request.app.state.agents.get(name)
+        if agent is None:
+            continue
+        listed.append({"name": agent.name, "title": agent.title, "description": agent.description})
+    listed.sort(key=lambda item: (item["name"] != "orchestrator", item["title"]))
+    return listed
+
+
+@router.get("/staff/conversations")
+async def staff_conversations(
+    request: Request,
+    q: str = Query(default=""),
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    actor, _user = await _ready(request, session, "chat")
+    result = await session.execute(
+        select(Conversation)
+        .where(
+            Conversation.customer_id == actor.customer_id,
+            Conversation.user_id == actor.user_id,
+            Conversation.parent_conversation_id.is_(None),
+        )
+        .order_by(Conversation.updated_at.desc())
+        .limit(50)
+    )
+    needle = q.strip().lower()
+    rows = []
+    for item in result.scalars():
+        title = item.title or item.agent_name
+        if needle and needle not in title.lower() and needle not in item.agent_name.lower():
+            continue
+        rows.append(
+            {
+                "id": item.id,
+                "agent_name": item.agent_name,
+                "title": item.title or "",
+                "status": item.status,
+                "handled_by": item.handled_by,
+                "updated_at": item.updated_at.isoformat() if item.updated_at else "",
+            }
+        )
+    return rows
+
+
+@router.post("/staff/conversations")
+async def staff_new_conversation(
+    body: NewChat,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, user = await _ready(request, session, "chat")
+    enabled = await customer_agent_names(session, actor.customer_id) or []
+    if not _allowed_agent(user, body.agent_name, enabled):
+        raise HTTPException(status_code=404, detail="This customer does not have this agent.")
+    conversation = await create_conversation(
+        session,
+        customer_id=actor.customer_id,
+        agent_name=body.agent_name,
+        user_id=actor.user_id,
+        trigger="chat",
+        title=None,
+    )
+    return {"id": conversation.id}
+
+
+@router.get("/staff/conversations/{conversation_id}/messages")
+async def staff_messages(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.api.conversations import _readable
+
+    actor, _user = await _ready(request, session, "chat")
+    conversation = await _readable(session, actor, conversation_id)
+    messages = []
+    for row in await list_messages(session, conversation.id):
+        messages.append(
+            {
+                "id": row.id,
+                "seq": row.seq,
+                "role": row.role,
+                "type": row.type,
+                "content": row.content or {},
+                "created_at": row.created_at.isoformat() if row.created_at else "",
+            }
+        )
+    approvals = await list_approvals(session, customer_id=actor.customer_id, status=None, limit=100)
+    badges = [
+        {"id": row.id, "action": row.action, "status": row.status, "summary": row.summary}
+        for row in approvals
+        if row.conversation_id == conversation.id or row.parent_conversation_id == conversation.id
+    ]
+    return {
+        "id": conversation.id,
+        "title": conversation.title or "",
+        "handled_by": conversation.handled_by,
+        "status": conversation.status,
+        "messages": messages,
+        "approvals": badges,
+    }
+
+
+@router.post("/staff/conversations/{conversation_id}/messages")
+async def staff_send(
+    conversation_id: str,
+    body: ChatIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, user = await _ready(request, session, "chat")
+    enabled = await customer_agent_names(session, actor.customer_id) or []
+    if not _allowed_agent(user, body.agent_name, enabled):
+        raise HTTPException(status_code=404, detail="This customer does not have this agent.")
+    if len(body.documents) > 5:
+        raise HTTPException(status_code=400, detail="Attach up to 5 files.")
+    agent = request.app.state.agents.get(body.agent_name)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    staff = request.state.staff_session
+    context = dict((staff.page_context if staff else None) or {})
+    context.update(body.context or {})
+    context.pop("customer_id", None)
+    context.pop("buyer_id", None)
+    try:
+        result = await run_agent(
+            session=session,
+            agent=agent,
+            settings=request.app.state.settings,
+            registry=request.app.state.registry,
+            gemini=request.app.state.gemini,
+            agents=request.app.state.agents,
+            customer_id=actor.customer_id,
+            conversation_id=conversation_id or body.conversation_id,
+            user_id=actor.user_id,
+            message=body.message,
+            task=None,
+            documents=[item.model_dump() for item in body.documents],
+            context=context,
+            trigger="chat",
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Conversation not found.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "id": result.conversation_id,
+        "reply": result.reply,
+        "status": result.status,
+        "handled_by": result.handled_by,
+        "pending_approvals": result.pending_approvals,
+        "steps": [{"name": step.name, "args": step.args, "result": step.result} for step in result.steps],
+        "delegations": result.delegations,
+    }
+
+
+def _approval_visible(row: Approval, role: str, policies: list[ApprovalPolicy]) -> bool:
+    if role == PLATFORM_ROLE:
+        return True
+    matched = [item for item in policies if item.action in {row.action, "*"}]
+    exact = [item for item in matched if item.action == row.action] or matched
+    return any(item.approver_role == role for item in exact)
+
+
+@router.get("/staff/approvals")
+async def staff_approvals(
+    request: Request,
+    scope: str = Query(default="pending"),
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    actor, user = await _ready(request, session, "approvals")
+    status = "pending" if scope == "pending" else None
+    rows = await list_approvals(session, customer_id=actor.customer_id, status=status, limit=100)
+    result = await session.execute(select(ApprovalPolicy).where(ApprovalPolicy.customer_id == actor.customer_id))
+    policies = list(result.scalars())
+    visible = [row for row in rows if _approval_visible(row, user.role, policies)]
+    if scope == "history":
+        visible = [row for row in visible if row.status != "pending"]
+    return [_approval_out(row) for row in visible]
+
+
+def _approval_out(row: Approval) -> dict:
+    return {
+        "id": row.id,
+        "agent_name": row.agent_name,
+        "conversation_id": row.parent_conversation_id or row.conversation_id,
+        "action": row.action,
+        "payload": row.payload or {},
+        "summary": row.summary,
+        "status": row.status,
+        "decided_by": row.decided_by,
+        "created_at": row.created_at.isoformat() if row.created_at else "",
+        "decided_at": row.decided_at.isoformat() if row.decided_at else "",
+    }
+
+
+async def _pending(session: AsyncSession, actor, approval_id: str) -> Approval:
+    row = await session.get(Approval, approval_id)
+    if row is None or row.customer_id != actor.customer_id:
+        raise HTTPException(status_code=404, detail="Approval not found.")
+    if row.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Approval is already {row.status}.")
+    return row
+
+
+@router.post("/staff/approvals/{approval_id}/approve")
+async def staff_approve(
+    approval_id: str,
+    body: ApprovalEdit,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "approvals")
+    row = await _pending(session, actor, approval_id)
+    await authorize_approval(session, actor, row)
+    args = dict((row.payload or {}).get("args") or {})
+    for key, value in (body.edits or {}).items():
+        if str(key).startswith("_"):
+            continue
+        if key in args and isinstance(args[key], str) and isinstance(value, str):
+            args[key] = value
+    payload = dict(row.payload or {})
+    payload["args"] = args
+    row.payload = payload
+    flag_modified(row, "payload")
+    row.status = "approved"
+    row.decided_by = actor.user_id
+    row.decided_at = utcnow()
+    await enqueue(
+        session,
+        EXECUTE_APPROVAL,
+        {"approval_id": row.id, "decided_by": actor.user_id},
+        customer_id=row.customer_id,
+        max_attempts=1,
+    )
+    return _approval_out(row)
+
+
+@router.post("/staff/approvals/{approval_id}/reject")
+async def staff_reject(
+    approval_id: str,
+    body: RejectIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "approvals")
+    row = await _pending(session, actor, approval_id)
+    await authorize_reject(session, actor, row)
+    updated = await reject_approval(session, row, decided_by=actor.user_id, reason=body.reason)
+    text = f"Rejected: {updated.summary} {body.reason or ''}".strip()
+    for conversation_id in approval_conversation_ids(updated):
+        await enqueue(
+            session,
+            DELIVER_MESSAGE,
+            {"conversation_id": conversation_id, "text": text},
+            customer_id=updated.customer_id,
+        )
+    requester = str((updated.payload or {}).get("_user_id") or "")
+    target = requester or actor.user_id
+    await notify(
+        session,
+        target,
+        "approval_rejected",
+        {"summary": updated.summary, "reason": body.reason or "", "text": text},
+        ["in_app"],
+        customer_id=updated.customer_id,
+        conversation_id=user_conversation_id(updated),
+        commit=False,
+    )
+    return _approval_out(updated)
+
+
+@router.get("/staff/notifications")
+async def staff_notifications(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor = require_actor(request.state.actor)
+    result = await session.execute(
+        select(Notification)
+        .where(
+            Notification.customer_id == actor.customer_id,
+            Notification.user_id == actor.user_id,
+            Notification.channel == "in_app",
+        )
+        .order_by(Notification.created_at.desc())
+        .limit(50)
+    )
+    rows = list(result.scalars())
+    return {
+        "unread": sum(1 for row in rows if row.status != "read"),
+        "notifications": [
+            {
+                "id": row.id,
+                "template": row.template,
+                "body": row.body,
+                "status": row.status,
+                "conversation_id": row.conversation_id,
+                "created_at": row.created_at.isoformat() if row.created_at else "",
+            }
+            for row in rows
+        ],
+    }
+
+
+@router.post("/staff/notifications/read")
+async def staff_read(
+    body: ReadIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor = require_actor(request.state.actor)
+    result = await session.execute(
+        select(Notification).where(
+            Notification.customer_id == actor.customer_id,
+            Notification.user_id == actor.user_id,
+            Notification.channel == "in_app",
+        )
+    )
+    wanted = set(body.ids)
+    for row in result.scalars():
+        if not wanted or row.id in wanted:
+            row.status = "read"
+    await session.commit()
+    return {"status": "read"}
+
+
+@router.get("/staff/reports/outputs")
+async def report_outputs(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor, _user = await _ready(request, session, "reports")
+    result = await session.execute(
+        select(Conversation)
+        .where(Conversation.customer_id == actor.customer_id, Conversation.trigger == "event")
+        .order_by(Conversation.created_at.desc())
+        .limit(40)
+    )
+    listed = []
+    for conversation in result.scalars():
+        snippet = ""
+        for message in reversed(await list_messages(session, conversation.id)):
+            if message.role == "model" and message.type == "text":
+                snippet = str((message.content or {}).get("text") or "")[:500]
+                break
+        listed.append(
+            {
+                "id": conversation.id,
+                "agent_name": conversation.agent_name,
+                "title": conversation.title or conversation.agent_name,
+                "created_at": conversation.created_at.isoformat() if conversation.created_at else "",
+                "snippet": snippet,
+            }
+        )
+    return listed
+
+
+@router.get("/staff/reports/runs")
+async def report_runs(
+    request: Request,
+    agent: str = Query(default=""),
+    user_id: str = Query(default=""),
+    status: str = Query(default=""),
+    date_from: str = Query(default=""),
+    date_to: str = Query(default=""),
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    actor, _user = await _ready(request, session, "reports")
+    stmt = select(AgentRun, Conversation.user_id).join(Conversation, Conversation.id == AgentRun.conversation_id)
+    stmt = stmt.where(AgentRun.customer_id == actor.customer_id)
+    if agent:
+        stmt = stmt.where(AgentRun.agent_name == agent)
+    if status:
+        stmt = stmt.where(AgentRun.status == status)
+    if user_id:
+        stmt = stmt.where(Conversation.user_id == user_id)
+    start = _parse_day(date_from)
+    end = _parse_day(date_to, end=True)
+    if start:
+        stmt = stmt.where(AgentRun.started_at >= start)
+    if end:
+        stmt = stmt.where(AgentRun.started_at <= end)
+    stmt = stmt.order_by(AgentRun.started_at.desc()).limit(100)
+    rows = []
+    for run, owner in (await session.execute(stmt)).all():
+        rows.append(
+            {
+                "id": run.id,
+                "agent_name": run.agent_name,
+                "user_id": owner,
+                "status": run.status,
+                "trigger": run.trigger,
+                "steps": run.steps,
+                "input_tokens": run.input_tokens or 0,
+                "output_tokens": run.output_tokens or 0,
+                "error": run.error or "",
+                "started_at": run.started_at.isoformat() if run.started_at else "",
+            }
+        )
+    return rows
+
+
+def _parse_day(value: str, end: bool = False) -> datetime | None:
+    if not value:
+        return None
+    try:
+        day = datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    if end and len(value) <= 10:
+        day = day.replace(hour=23, minute=59, second=59)
+    return day
+
+
+@router.get("/staff/reports/usage")
+async def report_usage(
+    request: Request,
+    month: str = Query(default=""),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "reports")
+    start, end = _month_bounds(month)
+    stmt = (
+        select(
+            AgentRun.agent_name,
+            func.coalesce(func.sum(AgentRun.input_tokens), 0),
+            func.coalesce(func.sum(AgentRun.output_tokens), 0),
+            func.count(AgentRun.id),
+        )
+        .where(
+            AgentRun.customer_id == actor.customer_id,
+            AgentRun.started_at >= start,
+            AgentRun.started_at < end,
+        )
+        .group_by(AgentRun.agent_name)
+    )
+    agents = []
+    input_total = 0
+    output_total = 0
+    for name, inputs, outputs, count in (await session.execute(stmt)).all():
+        inputs = int(inputs or 0)
+        outputs = int(outputs or 0)
+        input_total += inputs
+        output_total += outputs
+        cost = inputs / 1_000_000 * INPUT_PER_MILLION + outputs / 1_000_000 * OUTPUT_PER_MILLION
+        agents.append(
+            {
+                "agent_name": name,
+                "runs": int(count or 0),
+                "input_tokens": inputs,
+                "output_tokens": outputs,
+                "estimated_cost": round(cost, 4),
+            }
+        )
+    total = input_total / 1_000_000 * INPUT_PER_MILLION + output_total / 1_000_000 * OUTPUT_PER_MILLION
+    return {"month": start.strftime("%Y-%m"), "agents": agents, "estimated_cost": round(total, 4)}
+
+
+def _month_bounds(month: str) -> tuple[datetime, datetime]:
+    now = datetime.now(timezone.utc)
+    if month:
+        try:
+            year, mon = [int(part) for part in month.split("-", 1)]
+            start = datetime(year, mon, 1, tzinfo=timezone.utc)
+        except ValueError:
+            start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    else:
+        start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    if start.month == 12:
+        end = datetime(start.year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        end = datetime(start.year, start.month + 1, 1, tzinfo=timezone.utc)
+    return start, end
+
+
+@router.get("/staff/users")
+async def staff_users(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    if not actor.customer_id:
+        result = await session.execute(select(Customer).order_by(Customer.name))
+        return {"users": [], "roles": list(COMPANY_ROLES), "companies": [{"id": row.id, "name": row.name} for row in result.scalars()]}
+    result = await session.execute(select(User).where(User.customer_id == actor.customer_id))
+    policies = await session.execute(select(ApprovalPolicy.approver_role).where(ApprovalPolicy.customer_id == actor.customer_id))
+    roles = list(COMPANY_ROLES)
+    for role in policies.scalars():
+        if role not in roles and role != PLATFORM_ROLE:
+            roles.append(role)
+    return {
+        "users": [
+            {
+                "id": row.id,
+                "name": row.name,
+                "email": row.email or "",
+                "role": row.role,
+                "active": row.active,
+                "allowed_agents": row.allowed_agents or [],
+            }
+            for row in result.scalars()
+            if row.role != PLATFORM_ROLE
+        ],
+        "roles": roles,
+    }
+
+
+@router.post("/staff/users/invite")
+async def staff_invite(body: InviteIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    if not actor.customer_id:
+        raise HTTPException(status_code=400, detail="Choose a company.")
+    email = body.email.strip().lower()
+    role = body.role.strip()
+    if "@" not in email or role == PLATFORM_ROLE:
+        raise HTTPException(status_code=400, detail="Enter an email and a company role.")
+    result = await session.execute(select(User).where(User.customer_id == actor.customer_id))
+    for existing in result.scalars():
+        if (existing.email or "").lower() == email:
+            raise HTTPException(status_code=409, detail="That email is already at this company.")
+    user = User(
+        id=new_id(),
+        customer_id=actor.customer_id,
+        name=(body.name or email.split("@", 1)[0])[:200],
+        role=role,
+        email=email,
+        active=False,
+        allowed_agents=[],
+    )
+    session.add(user)
+    await session.commit()
+    raw = await issue_token(
+        session,
+        purpose="invite",
+        email=email,
+        minutes=INVITE_DAYS * 24 * 60,
+        customer_id=actor.customer_id,
+        user_id=user.id,
+        role=role,
+        name=user.name,
+    )
+    return {"status": "invited", "link": _origin(request) + "/app/sign-in?token=" + raw}
+
+
+@router.patch("/staff/users/{user_id}")
+async def staff_user_patch(
+    user_id: str,
+    body: UserPatch,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    row = await session.get(User, user_id)
+    if row is None or row.customer_id != actor.customer_id or row.role == PLATFORM_ROLE:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if body.role is not None and body.role != PLATFORM_ROLE:
+        row.role = body.role.strip()
+    if body.allowed_agents is not None:
+        row.allowed_agents = body.allowed_agents
+    if body.active is not None:
+        row.active = body.active
+        if not body.active:
+            await revoke_user_sessions(session, row.id)
+    await session.commit()
+    return {"id": row.id, "role": row.role, "active": row.active}
+
+
+@router.post("/staff/companies")
+async def staff_create_company(
+    body: CompanyIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor = require_actor(request.state.actor)
+    if not actor.platform_admin:
+        raise HTTPException(status_code=403, detail="Platform admin role is required.")
+    try:
+        customer = await save_customer(
+            session,
+            customer_id=body.id.strip(),
+            name=body.name.strip(),
+            agents=body.agents,
+            sources=[],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"id": customer.id, "name": customer.name}
+
+
+@router.get("/staff/agents/admin")
+async def staff_agent_admin(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor, _user = await _ready(request, session, "admin")
+    enabled = set(await customer_agent_names(session, actor.customer_id) or [])
+    listed = []
+    for agent in request.app.state.agents.values():
+        listed.append(
+            {
+                "name": agent.name,
+                "title": agent.title,
+                "description": agent.description,
+                "enabled": agent.name in enabled,
+                "model": agent.model,
+                "max_steps": agent.max_steps,
+                "tools": agent.tools,
+                "instructions": agent.instructions,
+            }
+        )
+    return listed
+
+
+@router.put("/staff/agents/{agent_name}")
+async def staff_agent_toggle(
+    agent_name: str,
+    body: AgentToggle,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    if agent_name not in request.app.state.agents:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    existing = await session.get(CustomerAgent, {"customer_id": actor.customer_id, "agent_name": agent_name})
+    if body.enabled and existing is None:
+        session.add(CustomerAgent(customer_id=actor.customer_id, agent_name=agent_name))
+    if not body.enabled and existing is not None:
+        await session.delete(existing)
+    await session.commit()
+    return {"name": agent_name, "enabled": body.enabled}
+
+
+@router.get("/staff/sources")
+async def staff_sources(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    enabled = set(await customer_source_names(session, actor.customer_id) or [])
+    stored = {row.platform: row for row in await connection_rows(session, actor.customer_id)}
+    syncs = {
+        row.source: row
+        for row in (
+            await session.execute(select(SourceSync).where(SourceSync.customer_id == actor.customer_id))
+        ).scalars()
+    }
+    company = await load_company(session, request.app.state.settings, actor.customer_id)
+    sources = []
+    for name in DATA_SOURCES:
+        sync = syncs.get(name)
+        sources.append(
+            {
+                "source": name,
+                "label": SOURCE_LABELS.get(name, name),
+                "enabled": name in enabled,
+                "status": {"ok": "ready", "error": "failed"}.get(sync.status, sync.status) if sync else "idle",
+                "items": sync.items if sync else 0,
+                "processed": sync.processed if sync else 0,
+                "failed": sync.failed if sync else 0,
+                "error": sync.error if sync else "",
+                "finished_at": sync.finished_at.isoformat() if sync and sync.finished_at else "",
+            }
+        )
+    connections = []
+    for platform in ("google", "microsoft"):
+        row = stored.get(platform)
+        needs = row is not None and row.status == "needs_reconnect"
+        connections.append(
+            {
+                "platform": platform,
+                "connected": bool(row and row.refresh_token and not needs),
+                "needs_reconnect": needs,
+                "account_email": row.account_email if row else "",
+            }
+        )
+    return {"sources": sources, "connections": connections, "drive_folders": company.drive_folders}
+
+
+@router.post("/staff/sources/{platform}/connect")
+async def staff_connect(
+    platform: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    try:
+        sources = sources_for(platform, list(PLATFORM_SOURCES[platform]))
+        state = sign_state(request.app.state.settings.api_key, customer_id=actor.customer_id, platform=platform, sources=sources)
+        url = consent_url(request.app.state.settings, platform, sources, state, "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"url": url}
+
+
+@router.post("/staff/sources/sync")
+async def staff_sync(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    from app.knowledge.trigger import request_sync
+
+    await request_sync(session, actor.customer_id)
+    return {"status": "queued"}
+
+
+@router.put("/staff/sources/folders")
+async def staff_folders(
+    body: FoldersIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    import json
+
+    await save_company_config(
+        session,
+        request.app.state.settings,
+        actor.customer_id,
+        {"drive_folders_json": json.dumps(body.drive_folders)},
+        {},
+    )
+    return {"drive_folders": body.drive_folders}
+
+
+@router.get("/staff/policies")
+async def staff_policies(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor, _user = await _ready(request, session, "admin")
+    result = await session.execute(select(ApprovalPolicy).where(ApprovalPolicy.customer_id == actor.customer_id))
+    return [
+        {"id": row.id, "action": row.action, "approver_role": row.approver_role, "conditions": row.conditions or {}}
+        for row in result.scalars()
+    ]
+
+
+@router.post("/staff/policies")
+async def staff_policy_create(
+    body: PolicyIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    row = ApprovalPolicy(
+        id=new_id(),
+        customer_id=actor.customer_id,
+        action=body.action.strip(),
+        approver_role=body.approver_role.strip(),
+        conditions=body.conditions or {},
+    )
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "action": row.action, "approver_role": row.approver_role, "conditions": row.conditions}
+
+
+@router.delete("/staff/policies/{policy_id}", status_code=204)
+async def staff_policy_delete(
+    policy_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    actor, _user = await _ready(request, session, "admin")
+    row = await session.get(ApprovalPolicy, policy_id)
+    if row is None or row.customer_id != actor.customer_id:
+        raise HTTPException(status_code=404, detail="Policy not found.")
+    await session.delete(row)
+    await session.commit()
+
+
+@router.get("/staff/schedules")
+async def staff_schedules(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor, _user = await _ready(request, session, "admin")
+    result = await session.execute(select(Schedule).where(Schedule.customer_id == actor.customer_id))
+    return [
+        {
+            "id": row.id,
+            "agent_name": row.agent_name,
+            "job_kind": row.job_kind,
+            "cron": row.cron,
+            "timezone": row.timezone,
+            "task": row.task or "",
+            "enabled": row.enabled,
+            "next_run_at": row.next_run_at.isoformat() if row.next_run_at else "",
+        }
+        for row in result.scalars()
+    ]
+
+
+@router.post("/staff/schedules")
+async def staff_schedule_save(
+    body: ScheduleIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from croniter import croniter
+
+    actor, _user = await _ready(request, session, "admin")
+    agent_name = (body.agent_name or "").strip() or None
+    job_kind = (body.job_kind or "").strip() or None
+    if bool(agent_name) == bool(job_kind):
+        raise HTTPException(status_code=400, detail="Set either an agent or a job kind.")
+    if not croniter.is_valid(body.cron.strip()):
+        raise HTTPException(status_code=400, detail="The cron expression is not valid.")
+    config = await session.get(CustomerConfig, actor.customer_id)
+    zone = (body.timezone or "").strip() or (config.timezone if config and config.timezone else "") or request.app.state.settings.timezone
+    nxt = next_cron(body.cron.strip(), zone, utcnow())
+    row = Schedule(
+        id=new_id(),
+        customer_id=actor.customer_id,
+        agent_name=agent_name,
+        job_kind=job_kind,
+        cron=body.cron.strip(),
+        timezone=zone,
+        task=body.task,
+        enabled=body.enabled,
+        next_run_at=nxt,
+    )
+    session.add(row)
+    await session.commit()
+    return {"id": row.id}
+
+
+@router.delete("/staff/schedules/{schedule_id}", status_code=204)
+async def staff_schedule_delete(
+    schedule_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    actor, _user = await _ready(request, session, "admin")
+    row = await session.get(Schedule, schedule_id)
+    if row is None or row.customer_id != actor.customer_id:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    await session.delete(row)
+    await session.commit()
+
+
+def _snippets(request: Request, key: str) -> dict:
+    origin = _origin(request)
+    return {
+        "hosted": f"{origin}/c/{key}",
+        "iframe": f'<iframe src="{origin}/c/{key}?mode=embed" style="width:100%;height:640px;border:0"></iframe>',
+        "bubble": f'<script src="{origin}/widget.js" data-key="{key}" async></script>',
+    }
+
+
+@router.get("/staff/widgets")
+async def staff_widgets(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor, _user = await _ready(request, session, "admin")
+    result = await session.execute(select(Widget).where(Widget.company_id == actor.customer_id))
+    listed = []
+    for row in result.scalars():
+        body = _public(row)
+        body["snippets"] = _snippets(request, row.public_key)
+        body["frame_ancestors"] = frame_ancestors(row.allowed_origins or [])
+        listed.append(body)
+    return listed
+
+
+@router.post("/staff/widgets")
+async def staff_widget_create(
+    body: WidgetIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    await _require_agent(session, actor.customer_id, body.agent_name.strip())
+    secret = new_identity_secret()
+    row = Widget(
+        id=new_id(),
+        company_id=actor.customer_id,
+        public_key=new_public_key(),
+        agent_name=body.agent_name.strip(),
+        allowed_origins=_origins(body.allowed_origins),
+        branding=_branding(body.branding),
+        greeting=(body.greeting or "Hello. How can we help?").strip(),
+        language=(body.language or "en").strip()[:16] or "en",
+        allow_guests=body.allow_guests,
+        identity_secret_enc=seal_secret(request.app.state.settings, secret),
+        active=body.active,
+    )
+    session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    payload = _public(row, secret=secret)
+    payload["snippets"] = _snippets(request, row.public_key)
+    return payload
+
+
+@router.patch("/staff/widgets/{widget_id}")
+async def staff_widget_patch(
+    widget_id: str,
+    body: WidgetPatch,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    row = await session.get(Widget, widget_id)
+    if row is None or row.company_id != actor.customer_id:
+        raise HTTPException(status_code=404, detail="Widget not found.")
+    secret = None
+    if body.agent_name is not None:
+        await _require_agent(session, actor.customer_id, body.agent_name.strip())
+        row.agent_name = body.agent_name.strip()
+    if body.allowed_origins is not None:
+        row.allowed_origins = _origins(body.allowed_origins)
+    if body.branding is not None:
+        row.branding = _branding(body.branding)
+    if body.greeting is not None:
+        row.greeting = body.greeting.strip()
+    if body.language is not None:
+        row.language = body.language.strip()[:16] or "en"
+    if body.allow_guests is not None:
+        row.allow_guests = body.allow_guests
+    if body.active is not None:
+        row.active = body.active
+    if body.rotate_identity_secret:
+        secret = new_identity_secret()
+        row.identity_secret_enc = seal_secret(request.app.state.settings, secret)
+    row.updated_at = utcnow()
+    await session.commit()
+    await session.refresh(row)
+    payload = _public(row, secret=secret)
+    payload["snippets"] = _snippets(request, row.public_key)
+    return payload
+
+
+@router.get("/staff/settings")
+async def staff_settings(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    company = await session.get(Customer, actor.customer_id)
+    config = await session.get(CustomerConfig, actor.customer_id)
+    secret_set = bool(config and config.embed_secret_enc)
+    return {
+        "id": company.id if company else actor.customer_id,
+        "name": company.name if company else "",
+        "description": config.description if config else "",
+        "timezone": config.timezone if config else "",
+        "business_hours": (config.business_hours if config else None) or {},
+        "branding": (config.branding if config else None) or {},
+        "custom_domains": list(config.custom_domains or []) if config else [],
+        "embed_origins": list(config.embed_origins or []) if config else [],
+        "embed_secret_set": secret_set,
+        "embed_path": "/app/embed/chat",
+    }
+
+
+@router.put("/staff/settings")
+async def staff_settings_save(
+    body: SettingsIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    company = await session.get(Customer, actor.customer_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    if body.name:
+        company.name = body.name.strip()[:200]
+    values = {}
+    if body.description is not None:
+        values["description"] = body.description
+    if body.timezone is not None:
+        values["timezone"] = body.timezone.strip()
+    if body.business_hours is not None:
+        values["business_hours"] = body.business_hours
+    if body.branding is not None:
+        values["branding"] = _branding(body.branding)
+    if body.custom_domains is not None:
+        values["custom_domains"] = _hosts(body.custom_domains)
+    if body.embed_origins is not None:
+        values["embed_origins"] = _origins(body.embed_origins)
+    await save_company_config(session, request.app.state.settings, actor.customer_id, values, {})
+    await ensure_embed_secret(session, request.app.state.settings, actor.customer_id)
+    return await staff_settings(request, session)
+
+
+@router.post("/staff/settings/embed-secret")
+async def staff_rotate_embed(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    from app.security.crypto import encrypt_text
+    import secrets
+
+    config = await session.get(CustomerConfig, actor.customer_id)
+    if config is None:
+        config = CustomerConfig(customer_id=actor.customer_id)
+        session.add(config)
+    secret = secrets.token_urlsafe(32)
+    config.embed_secret_enc = encrypt_text(request.app.state.settings, secret)
+    await session.commit()
+    return {
+        "embed_secret": secret,
+        "note": "Sign base64url(JSON) with HMAC-SHA256. Fields: company_id, email, user_id, exp. exp is at most 15 minutes ahead.",
+    }
+
+
+def _hosts(values: list[str]) -> list[str]:
+    cleaned = []
+    for value in values:
+        host = value.strip().lower().split("://")[-1].split("/")[0].split(":")[0]
+        if host and host not in cleaned:
+            cleaned.append(host)
+    return cleaned

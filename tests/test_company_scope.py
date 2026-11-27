@@ -104,5 +104,5 @@ async def test_sync_skips_unchanged_items_and_drops_deleted_ones(api):
     status = await client.get("/customers/plant/sync", headers=admin)
     assert status.status_code == 200
     uploads = next(row for row in status.json() if row["source"] == "uploads")
-    assert uploads["status"] == "ok"
+    assert uploads["status"] == "ready"
     assert uploads["removed"] == 1

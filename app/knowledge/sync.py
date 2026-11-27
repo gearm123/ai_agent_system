@@ -1,9 +1,14 @@
-"""Build each company's meaning index. A scheduled run of scripts/sync_knowledge.py keeps it current."""
+"""Build each company's meaning index and file catalog.
+
+A scheduled run keeps it current. Connecting a source, or changing its folders,
+queues a run immediately.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import re
 from urllib.parse import urljoin, urlparse
 
@@ -16,6 +21,15 @@ from app.companies import current_company, load_company, overlay
 from app.companies.events import flush_connection_events
 from app.config import Settings
 from app.db.models import IndexedItem, KnowledgeChunk, SourceSync, UploadedItem, utcnow
+from app.knowledge.catalog import (
+    build_source_map,
+    catalog_digest,
+    catalog_hashes,
+    delete_catalog,
+    describe_item,
+    known_item_ids,
+    save_catalog,
+)
 from app.connectors.google_drive import GoogleDriveClient
 from app.connectors.imap_smtp import MailClient
 from app.db.repositories import customer_source_names
@@ -24,6 +38,8 @@ from app.llm.gemini_client import GeminiClient
 from app.tools.documents import extract_csv, extract_docx_text, extract_pdf_text, extract_spreadsheet, extract_text_file
 from app.tools.drive import _table_text
 from app.tools.web import _is_public_url
+
+logger = logging.getLogger(__name__)
 
 FILE_LIMIT = 20
 MAIL_LIMIT = 30
@@ -35,17 +51,23 @@ async def sync_customer(
     settings: Settings,
     gemini: GeminiClient,
     customer_id: str,
+    source: str | None = None,
 ) -> dict:
     sources = await customer_source_names(session, customer_id)
     if sources is None:
         return {"error": "Company not found."}
+    if source:
+        sources = [source] if source in sources else []
+        if not sources:
+            await _status(session, customer_id, source, "failed", 0, 0, 0, "Source is not enabled.", utcnow(), processed=0, failed=0)
+            return {"error": "Source is not enabled.", "customer_id": customer_id, "sources": {}}
     company = await load_company(session, settings, customer_id)
     bound = overlay(settings, company)
     token = current_company.set(company)
     report: dict[str, dict] = {}
     try:
-        for source in sources:
-            report[source] = await _sync_source(session, bound, gemini, customer_id, source)
+        for name in sources:
+            report[name] = await _sync_source(session, bound, gemini, customer_id, name)
     finally:
         await flush_connection_events(session, bound)
         current_company.reset(token)
@@ -54,65 +76,139 @@ async def sync_customer(
 
 async def _sync_source(session, settings, gemini, customer_id: str, source: str) -> dict:
     started = utcnow()
+    await _status(session, customer_id, source, "running", 0, 0, 0, None, started, processed=0, failed=0, finish=False)
     try:
-        items = await _collect(settings, source, session, customer_id)
+        if source == "drive":
+            entries = await asyncio.to_thread(_drive_plan, settings)
+        else:
+            entries = await _collect(settings, source, session, customer_id)
     except Exception as exc:
-        await _status(session, customer_id, source, "error", 0, 0, 0, str(exc), started)
+        await _status(session, customer_id, source, "failed", 0, 0, 0, str(exc), started, processed=0, failed=0)
         return {"error": str(exc)}
+    found = len(entries)
     existing = await _hashes(session, customer_id, source)
+    catalog = await catalog_hashes(session, customer_id, source)
     seen: set[str] = set()
     chunks = 0
     changed = 0
-    for item in items:
-        item_id = str(item["item_id"])
-        seen.add(item_id)
-        digest = hashlib.sha256((item.get("text") or "").encode()).hexdigest()
-        if existing.get(item_id) == digest:
+    processed = 0
+    failed = 0
+    model = settings.gemini_model
+    await _touch(session, customer_id, source, found, processed, failed, started)
+    for entry in entries:
+        if source == "drive" and entry[1].get("id"):
+            seen.add(str(entry[1]["id"]))
+        try:
+            item = await asyncio.to_thread(_load_drive_file, settings, entry[0], entry[1]) if source == "drive" else entry
+        except Exception as exc:
+            logger.warning("Could not read a %s item: %s", source, exc)
+            failed += 1
+            await _touch(session, customer_id, source, found, processed, failed, started)
             continue
-        pieces = []
-        for passage in split_chunks(item["text"]):
-            vector = await gemini.embed(passage, task_type=DOCUMENT_TASK)
-            pieces.append((passage, vector))
-        chunks += await replace_item_chunks(
-            session,
-            customer_id=customer_id,
-            source=source,
-            item_id=item_id,
-            item_name=item["name"],
-            folder=item.get("folder"),
-            owner_id=item.get("owner_id"),
-            item_date=item.get("item_date"),
-            item_type=item.get("item_type"),
-            author=item.get("author"),
-            pieces=pieces,
-        )
-        await _save_hash(session, customer_id, source, item_id, digest)
-        changed += 1
-    removed = [item_id for item_id in existing if item_id not in seen]
-    if removed:
+        item_id = str(item.get("item_id") or "")
+        if not item_id:
+            failed += 1
+            await _touch(session, customer_id, source, found, processed, failed, started)
+            continue
+        seen.add(item_id)
+        if item.get("failed"):
+            logger.warning("Could not read %s %s: %s", source, item_id, item.get("error") or "read failed")
+            failed += 1
+            await _touch(session, customer_id, source, found, processed, failed, started)
+            continue
+        text = item.get("text") or ""
+        image = item.pop("image", None)
+        mime = item.pop("mime", None)
+        if not isinstance(image, bytes):
+            image = None
+        text_digest = hashlib.sha256(text.encode()).hexdigest()
+        digest = catalog_digest(text, image)
+        need_embed = bool(text.strip()) and existing.get(item_id) != text_digest
+        need_catalog = catalog.get(item_id) != digest
+        try:
+            if need_catalog:
+                described = await describe_item(gemini, model, item, text, image, mime)
+                await save_catalog(
+                    session,
+                    customer_id=customer_id,
+                    source=source,
+                    item=item,
+                    entry=described,
+                    content_hash=digest if described.get("generated") else None,
+                )
+            if need_embed:
+                pieces = []
+                for passage in split_chunks(text):
+                    vector = await gemini.embed(passage, task_type=DOCUMENT_TASK)
+                    pieces.append((passage, vector))
+                chunks += await replace_item_chunks(
+                    session,
+                    customer_id=customer_id,
+                    source=source,
+                    item_id=item_id,
+                    item_name=item["name"],
+                    folder=item.get("folder"),
+                    owner_id=item.get("owner_id"),
+                    item_date=item.get("item_date"),
+                    item_type=item.get("item_type"),
+                    author=item.get("author"),
+                    pieces=pieces,
+                )
+                await _save_hash(session, customer_id, source, item_id, text_digest)
+                changed += 1
+            processed += 1
+        except Exception as exc:
+            logger.warning("Catalog item failed customer=%s source=%s item=%s: %s", customer_id, source, item_id, exc)
+            failed += 1
+        image = None
+        await _touch(session, customer_id, source, found, processed, failed, started)
+    removed_ids = sorted((set(existing) | await known_item_ids(session, customer_id, source)) - seen)
+    if removed_ids:
         await session.execute(
             delete(KnowledgeChunk).where(
                 KnowledgeChunk.customer_id == customer_id,
                 KnowledgeChunk.source == source,
-                KnowledgeChunk.item_id.in_(removed),
+                KnowledgeChunk.item_id.in_(removed_ids),
             )
         )
         await session.execute(
             delete(IndexedItem).where(
                 IndexedItem.customer_id == customer_id,
                 IndexedItem.source == source,
-                IndexedItem.item_id.in_(removed),
+                IndexedItem.item_id.in_(removed_ids),
             )
         )
+        await delete_catalog(session, customer_id, source, removed_ids)
         await session.commit()
-    result = {"items": len(items), "changed": changed, "chunks": chunks, "removed": len(removed)}
-    await _status(session, customer_id, source, "ok", len(items), chunks, len(removed), None, started)
+    try:
+        await build_source_map(session, gemini, model, customer_id, source, "ready")
+    except Exception:
+        logger.warning("Source map failed for %s %s", customer_id, source, exc_info=True)
+    result = {
+        "items": found,
+        "changed": changed,
+        "chunks": chunks,
+        "removed": len(removed_ids),
+        "processed": processed,
+        "failed": failed,
+    }
+    await _status(
+        session,
+        customer_id,
+        source,
+        "ready",
+        found,
+        chunks,
+        len(removed_ids),
+        None,
+        started,
+        processed=processed,
+        failed=failed,
+    )
     return result
 
 
 async def _collect(settings: Settings, source: str, session: AsyncSession, customer_id: str) -> list[dict]:
-    if source == "drive":
-        return await asyncio.to_thread(_collect_drive, settings)
     if source == "email":
         return await asyncio.to_thread(_collect_email, settings)
     if source == "website":
@@ -130,33 +226,46 @@ async def _collect(settings: Settings, source: str, session: AsyncSession, custo
     return []
 
 
-def _collect_drive(settings: Settings) -> list[dict]:
+def _drive_plan(settings: Settings) -> list[tuple[str, dict]]:
     client = GoogleDriveClient(settings)
     if not client.configured():
         raise RuntimeError("Drive is not configured")
-    items = []
+    plan = []
     for folder, folder_id in settings.drive_folders.items():
         for meta in client.list_folder(folder_id, FILE_LIMIT):
             if meta.get("mimeType") == "application/vnd.google-apps.folder":
                 continue
-            try:
-                data = client.download(meta["id"], meta.get("mimeType") or "")
-                text = _file_text(meta.get("name") or "", meta.get("mimeType") or "", data)
-            except Exception:
-                continue
-            if not text.strip():
-                continue
-            items.append(
-                {
-                    "item_id": meta["id"],
-                    "name": meta.get("name") or meta["id"],
-                    "folder": folder,
-                    "text": text,
-                    "item_date": (meta.get("modifiedTime") or "")[:10] or None,
-                    "item_type": _kind(meta.get("name") or "", meta.get("mimeType") or ""),
-                }
-            )
-    return items
+            plan.append((folder, meta))
+    return plan
+
+
+def _load_drive_file(settings: Settings, folder: str, meta: dict) -> dict:
+    """Download one file. A failed download stays in the source so the next sync retries it."""
+    client = GoogleDriveClient(settings)
+    name = meta.get("name") or meta.get("id") or ""
+    mime = meta.get("mimeType") or ""
+    item = {
+        "item_id": meta.get("id"),
+        "name": name or meta.get("id"),
+        "folder": folder,
+        "path": folder,
+        "text": "",
+        "item_date": (meta.get("modifiedTime") or "")[:10] or None,
+        "item_type": _kind(name, mime),
+    }
+    try:
+        data = client.download(meta["id"], mime)
+        text = _file_text(name, mime, data)
+    except Exception as exc:
+        item["failed"] = True
+        item["error"] = str(exc)
+        return item
+    item["text"] = text
+    scan = mime.startswith("image/") or (not text.strip() and (mime == "application/pdf" or name.lower().endswith(".pdf")))
+    if scan and data:
+        item["image"] = data
+        item["mime"] = mime or "application/octet-stream"
+    return item
 
 
 def _collect_email(settings: Settings) -> list[dict]:
@@ -167,13 +276,12 @@ def _collect_email(settings: Settings) -> list[dict]:
     for row in client.list_messages("INBOX", False, MAIL_LIMIT):
         message = client.read_message(str(row.get("id")))
         text = message.get("body") or ""
-        if not text.strip():
-            continue
         items.append(
             {
                 "item_id": str(row.get("id")),
                 "name": message.get("subject") or str(row.get("id")),
                 "text": text,
+                "path": "INBOX",
                 "item_type": "email",
                 "author": message.get("from"),
             }
@@ -203,7 +311,15 @@ async def _collect_website(settings: Settings) -> list[dict]:
             raw = response.content[:1_000_000]
             text = trafilatura.extract(raw, url=url) or ""
             if text.strip():
-                items.append({"item_id": url, "name": url, "text": text, "item_type": "web_page"})
+                items.append(
+                    {
+                        "item_id": url,
+                        "name": url,
+                        "text": text,
+                        "path": urlparse(url).path or "/",
+                        "item_type": "web_page",
+                    }
+                )
             for link in re.findall(r'href=["\']([^"\']+)', raw.decode("utf-8", "ignore")):
                 joined = urljoin(url, link)
                 if joined not in seen:
@@ -218,13 +334,14 @@ async def _collect_uploads(session: AsyncSession, customer_id: str) -> list[dict
             "item_id": row.id,
             "name": row.name,
             "text": row.text or "",
+            "path": row.parent or "",
+            "folder": row.parent or "",
             "item_type": row.item_type,
             "item_date": row.item_date,
             "author": row.author,
             "owner_id": row.author,
         }
         for row in result.scalars().all()
-        if (row.text or "").strip()
     ]
 
 
@@ -239,13 +356,12 @@ def _collect_gmail(settings: Settings) -> list[dict]:
     for row in rows:
         message = client.read(row["id"])
         text = message.get("body") or ""
-        if not text.strip():
-            continue
         items.append(
             {
                 "item_id": row["id"],
                 "name": message.get("subject") or row["id"],
                 "text": text,
+                "path": "INBOX",
                 "item_type": "email",
                 "item_date": (message.get("date") or "")[:10] or None,
                 "author": message.get("from"),
@@ -266,12 +382,12 @@ def _collect_google_calendar(settings: Settings) -> list[dict]:
             "item_id": row["id"],
             "name": row.get("name") or row["id"],
             "text": row.get("text") or "",
+            "path": "primary",
             "item_type": "event",
             "item_date": row.get("date") or None,
             "author": row.get("author"),
         }
         for row in rows
-        if (row.get("text") or "").strip()
     ]
 
 
@@ -286,13 +402,12 @@ def _collect_outlook_mail(settings: Settings) -> list[dict]:
     for row in rows:
         message = client.read_message(row["id"])
         text = message.get("body") or ""
-        if not text.strip():
-            continue
         items.append(
             {
                 "item_id": row["id"],
                 "name": message.get("subject") or row["id"],
                 "text": text,
+                "path": "Inbox",
                 "item_type": "email",
                 "item_date": message.get("date") or None,
                 "author": message.get("from"),
@@ -313,12 +428,12 @@ def _collect_outlook_calendar(settings: Settings) -> list[dict]:
             "item_id": row["id"],
             "name": row.get("name") or row["id"],
             "text": row.get("text") or "",
+            "path": "calendar",
             "item_type": "event",
             "item_date": row.get("date") or None,
             "author": row.get("author"),
         }
         for row in rows
-        if (row.get("text") or "").strip()
     ]
 
 
@@ -378,6 +493,23 @@ async def _save_hash(session: AsyncSession, customer_id: str, source: str, item_
     await session.commit()
 
 
+async def _touch(session, customer_id: str, source: str, found: int, processed: int, failed: int, started) -> None:
+    await _status(
+        session,
+        customer_id,
+        source,
+        "running",
+        found,
+        0,
+        0,
+        None,
+        started,
+        processed=processed,
+        failed=failed,
+        finish=False,
+    )
+
+
 async def _status(
     session: AsyncSession,
     customer_id: str,
@@ -388,18 +520,34 @@ async def _status(
     removed: int,
     error: str | None,
     started,
+    *,
+    processed: int = 0,
+    failed: int = 0,
+    finish: bool = True,
 ) -> None:
     row = await session.get(SourceSync, (customer_id, source))
     if row is None:
-        row = SourceSync(customer_id=customer_id, source=source, status=status, items=0, chunks=0, removed=0)
+        row = SourceSync(
+            customer_id=customer_id,
+            source=source,
+            status=status,
+            items=0,
+            processed=0,
+            failed=0,
+            chunks=0,
+            removed=0,
+        )
         session.add(row)
     row.status = status
     row.items = items
-    row.chunks = chunks
-    row.removed = removed
+    row.processed = processed
+    row.failed = failed
+    if finish:
+        row.chunks = chunks
+        row.removed = removed
     row.error = error
     row.started_at = started
-    row.finished_at = utcnow()
+    row.finished_at = utcnow() if finish else None
     await session.commit()
 
 

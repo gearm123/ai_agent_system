@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     microsoft_client_secret: str = ""
     microsoft_user: str = ""
     public_base_url: str = "http://127.0.0.1:8000"
+    platform_admin_emails: str = ""
+    app_origins: str = ""
     google_oauth_client_id: str = ""
     google_oauth_client_secret: str = ""
     microsoft_oauth_client_id: str = ""

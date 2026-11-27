@@ -110,6 +110,77 @@ class CustomerConfig(Base):
     microsoft_client_id: Mapped[str] = mapped_column(String(100), default="")
     microsoft_user: Mapped[str] = mapped_column(String(320), default="")
     secrets_enc: Mapped[str] = mapped_column(Text, default="")
+    branding: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    business_hours: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    custom_domains: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    embed_origins: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    embed_secret_enc: Mapped[str] = mapped_column(Text, default="")
+
+
+class Widget(Base):
+    """A public chat placement for one company. The public key is safe to put on a website."""
+
+    __tablename__ = "widgets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    public_key: Mapped[str] = mapped_column(String(80), unique=True)
+    agent_name: Mapped[str] = mapped_column(ForeignKey("agents.name"))
+    allowed_origins: Mapped[list] = mapped_column(JSON, default=list)
+    branding: Mapped[dict] = mapped_column(JSON, default=dict)
+    greeting: Mapped[str] = mapped_column(Text, default="")
+    language: Mapped[str] = mapped_column(String(16), default="en")
+    allow_guests: Mapped[bool] = mapped_column(Boolean, default=True)
+    identity_secret_enc: Mapped[str] = mapped_column(Text, default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Contact(Base):
+    """A customer of one company, either a guest or a verified person."""
+
+    __tablename__ = "contacts"
+    __table_args__ = (
+        Index("ix_contacts_company_buyer", "company_id", "buyer_id"),
+        Index("ix_contacts_company_email", "company_id", "email"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    buyer_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    is_guest: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ContactSession(Base):
+    """A browser session. Only the hash of the token is stored."""
+
+    __tablename__ = "contact_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    contact_id: Mapped[str] = mapped_column(ForeignKey("contacts.id"), index=True)
+    widget_id: Mapped[str] = mapped_column(ForeignKey("widgets.id"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EmailLoginCode(Base):
+    """A one-time code for email sign-in. The code itself is stored hashed."""
+
+    __tablename__ = "email_login_codes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    widget_id: Mapped[str] = mapped_column(ForeignKey("widgets.id"), index=True)
+    email: Mapped[str] = mapped_column(String(320))
+    code_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class CompanyKey(Base):
@@ -144,6 +215,8 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(200))
     role: Mapped[str] = mapped_column(String(100))
     phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
     allowed_agents: Mapped[list] = mapped_column(JSON)
 
 
@@ -171,6 +244,10 @@ class Conversation(Base):
     escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     parent_conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey("conversations.id"), nullable=True
+    )
+    contact_id: Mapped[str | None] = mapped_column(ForeignKey("contacts.id"), nullable=True, index=True)
+    contact_session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("contact_sessions.id"), nullable=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -319,7 +396,11 @@ class IndexedItem(Base):
 
 
 class SourceSync(Base):
-    """Latest sync result for one company and one source."""
+    """Latest sync result for one company and one source.
+
+    status is pending, running, ready, or failed. items is how many the
+    source listed. processed and failed count catalog attempts.
+    """
 
     __tablename__ = "source_syncs"
 
@@ -327,11 +408,45 @@ class SourceSync(Base):
     source: Mapped[str] = mapped_column(String(50), primary_key=True)
     status: Mapped[str] = mapped_column(String(20), default="idle")
     items: Mapped[int] = mapped_column(Integer, default=0)
+    processed: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
     chunks: Mapped[int] = mapped_column(Integer, default=0)
     removed: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SourceItem(Base):
+    """Catalog entry for one file, message, or page in a company's source."""
+
+    __tablename__ = "source_items"
+    __table_args__ = (Index("ix_source_items_customer_source", "customer_id", "source"),)
+
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(50), primary_key=True)
+    item_id: Mapped[str] = mapped_column(String(500), primary_key=True)
+    name: Mapped[str] = mapped_column(String(500), default="")
+    path: Mapped[str] = mapped_column(String(500), default="")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    doc_type: Mapped[str] = mapped_column(String(32), default="unknown")
+    entities: Mapped[dict] = mapped_column(JSON, default=dict)
+    key_dates: Mapped[dict] = mapped_column(JSON, default=dict)
+    owner_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    item_date: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SourceMap(Base):
+    """Overview of one source: folders, common entities, and recent items."""
+
+    __tablename__ = "source_maps"
+
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(50), primary_key=True)
+    body: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ApprovalPolicy(Base):
@@ -407,6 +522,41 @@ class Notification(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class StaffSession(Base):
+    """A signed-in staff browser. Only the hash of the session id is stored."""
+
+    __tablename__ = "staff_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[str] = mapped_column(String(200), index=True)
+    customer_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    platform_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    page_context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class StaffLoginToken(Base):
+    """A single-use magic link, invite, or company-choice token. Stored hashed."""
+
+    __tablename__ = "staff_login_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    purpose: Mapped[str] = mapped_column(String(20))
+    email: Mapped[str] = mapped_column(String(320))
+    customer_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    role: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Reminder(Base):

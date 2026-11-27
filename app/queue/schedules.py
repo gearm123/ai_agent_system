@@ -96,13 +96,9 @@ async def enqueue_due_schedules(session: AsyncSession) -> None:
             continue
         changed = True
         if row.job_kind == SYNC_KNOWLEDGE:
-            await enqueue(
-                session,
-                SYNC_KNOWLEDGE,
-                {"customer_id": row.customer_id},
-                customer_id=row.customer_id,
-                commit=False,
-            )
+            from app.knowledge.trigger import request_sync
+
+            await request_sync(session, row.customer_id, commit=False)
         elif row.agent_name:
             await enqueue(
                 session,

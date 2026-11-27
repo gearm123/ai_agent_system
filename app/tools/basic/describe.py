@@ -1,0 +1,34 @@
+"""describe_source: the stored map, or a live folder listing when none exists yet."""
+
+from __future__ import annotations
+
+from app.core.permissions import folder_allowed, scoped_customer_id
+from app.core.types import ToolContext
+from app.knowledge.catalog import describe_view
+
+
+async def describe_source(ctx: ToolContext, source: str, path: str | None = None) -> dict:
+    if source not in ctx.data_sources:
+        return {"error": "This agent cannot access that source.", "allowed_sources": list(ctx.data_sources)}
+    if source == "drive" and not ctx.permissions.drive_folders:
+        return {"source": "drive", "folders": [], "entities": [], "recent": [], "note": "This agent has no Drive folders."}
+    folder = (path or "").strip().strip("/").split("/")[0]
+    if source == "drive" and folder:
+        denied = folder_allowed(ctx, folder)
+        if denied:
+            return denied
+    buyer = ""
+    if source == "uploads" and ctx.permissions.enforce_customer_scope:
+        scoped, error = scoped_customer_id(ctx, None)
+        if error:
+            return error
+        buyer = scoped or ""
+    return await describe_view(
+        ctx.session,
+        ctx.settings,
+        customer_id=ctx.customer_id,
+        source=source,
+        path=path,
+        drive_folders=list(ctx.permissions.drive_folders) if source == "drive" else None,
+        buyer=buyer,
+    )

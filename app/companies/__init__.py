@@ -236,6 +236,13 @@ def seal_token(settings: Settings, token: str) -> str:
     return encrypt_text(settings, token) if token else ""
 
 
+def _json_value(raw: str | None):
+    try:
+        return json.loads(raw or "{}")
+    except Exception:
+        return raw or ""
+
+
 async def save_company_config(
     session: AsyncSession,
     settings: Settings,
@@ -244,6 +251,7 @@ async def save_company_config(
     secrets: dict[str, str],
 ) -> CustomerConfig:
     row = await session.get(CustomerConfig, customer_id)
+    previous_folders = row.drive_folders_json if row is not None else None
     if row is None:
         row = CustomerConfig(customer_id=customer_id)
         session.add(row)
@@ -257,6 +265,14 @@ async def save_company_config(
     row.secrets_enc = encrypt_secrets(settings, current)
     await session.commit()
     await session.refresh(row)
+    new_folders = values.get("drive_folders_json")
+    if new_folders is not None and _json_value(previous_folders) != _json_value(new_folders):
+        from app.db.repositories import customer_source_names
+        from app.knowledge.trigger import request_sync
+
+        enabled = await customer_source_names(session, customer_id) or []
+        if "drive" in enabled:
+            await request_sync(session, customer_id, ["drive"])
     return row
 
 
