@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent test console</title>
+  <style>
+    :root { color-scheme: light; font-family: "Segoe UI", sans-serif; }
+    body { margin: 0; background: #f4f1ea; color: #1d1a16; }
+    header { padding: 16px 20px; background: #1f3a34; color: #f7f3ea; }
+    header p { margin: 4px 0 0; color: #d5e4df; }
+    main { display: grid; grid-template-columns: 280px 1fr 300px; gap: 16px; padding: 16px; }
+    section { background: white; border: 1px solid #e2dacb; border-radius: 12px; padding: 12px; }
+    label { display: block; font-size: 12px; margin: 8px 0 4px; }
+    input, select, textarea, button { width: 100%; box-sizing: border-box; font: inherit; }
+    input, select, textarea { padding: 8px; border: 1px solid #cfc6b6; border-radius: 8px; }
+    button { margin-top: 8px; padding: 8px 10px; border: 0; border-radius: 8px; background: #1f3a34; color: white; cursor: pointer; }
+    button.secondary { background: #8a5a44; }
+    button.ghost { background: #efe8dc; color: #1d1a16; }
+    #log { min-height: 360px; display: flex; flex-direction: column; gap: 8px; }
+    .bubble { padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; }
+    .user { background: #e7f0ec; }
+    .agent { background: #fff8ee; }
+    .error { background: #fde8e4; }
+    details { font-size: 13px; color: #5c564c; }
+    .approval { border-top: 1px solid #eee; padding-top: 8px; margin-top: 8px; }
+    .row { display: flex; gap: 8px; }
+    .row button { width: auto; }
+    #agentChoices label, #sourceChoices label { display: flex; align-items: center; gap: 6px; font-size: 13px; margin: 4px 0; }
+    #agentChoices input, #sourceChoices input { width: auto; }
+    #companyStatus { font-size: 12px; color: #5c564c; }
+    @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Agent test console</strong>
+    <p>Talk to one agent, inspect tool steps, and approve side effects. This is not the client UI.</p>
+  </header>
+  <main>
+    <section>
+      <label for="apiKey">API key</label>
+      <input id="apiKey" type="password" autocomplete="off" />
+      <label for="companyId">Company</label>
+      <input id="companyId" value="local" />
+      <label for="companyName">Company name</label>
+      <input id="companyName" value="Local" />
+      <div id="agentChoices"></div>
+      <label>Data sources</label>
+      <div id="sourceChoices"></div>
+      <button id="saveCompany" class="ghost" type="button">Save company</button>
+      <button id="connectGoogle" class="ghost" type="button">Connect Google</button>
+      <button id="connectMicrosoft" class="ghost" type="button">Connect Microsoft</button>
+      <p id="companyStatus"></p>
+      <label for="agent">Agent</label>
+      <select id="agent"></select>
+      <label for="userId">User id</label>
+      <input id="userId" value="staff-1" />
+      <label for="customerId">Customer id (customer-support)</label>
+      <input id="customerId" placeholder="C-100" />
+      <button id="newChat" class="ghost" type="button">New chat</button>
+      <div id="threads"></div>
+      <label for="noteText">Memory notes for this agent</label>
+      <div id="notes"></div>
+      <textarea id="noteText" rows="2" placeholder="A fact this agent should remember"></textarea>
+      <button id="addNote" class="ghost" type="button">Add note</button>
+    </section>
+    <section>
+      <div id="log"></div>
+      <label for="message">Message</label>
+      <textarea id="message" rows="3"></textarea>
+      <button id="send" type="button">Send</button>
+    </section>
+    <section>
+      <strong>Pending approvals</strong>
+      <div id="approvals"></div>
+      <button id="refreshApprovals" class="ghost" type="button">Refresh approvals</button>
+    </section>
+  </main>
+  <script>
+    const apiKey = document.querySelector("#apiKey");
+    const companyId = document.querySelector("#companyId");
+    const companyName = document.querySelector("#companyName");
+    const agent = document.querySelector("#agent");
+    const userId = document.querySelector("#userId");
+    const customerId = document.querySelector("#customerId");
+    const sourceCatalog = [
+      ["drive", "Google Drive"],
+      ["email", "Email"],
+      ["website", "Website"],
+      ["uploads", "Uploads"],
+      ["gmail", "Gmail"],
+      ["google_calendar", "Google Calendar"],
+      ["outlook_mail", "Outlook mail"],
+      ["outlook_calendar", "Outlook calendar"]
+    ];
+    const log = document.querySelector("#log");
+    const threads = document.querySelector("#threads");
+    let conversationId = null;
+    apiKey.value = sessionStorage.getItem("apiKey") || "";
+
+    function headers() {
+      return { "Content-Type": "application/json", "X-API-Key": apiKey.value };
+    }
+
+    function addBubble(css, text) {
+      const node = document.createElement("div");
+      node.className = "bubble " + css;
+      node.textContent = text;
+      log.appendChild(node);
+      return node;
+    }
+
+    function companyQuery() {
+      return "customer_id=" + encodeURIComponent(companyId.value.trim());
+    }
+
+    async function loadCompany() {
+      sessionStorage.setItem("apiKey", apiKey.value);
+      const id = companyId.value.trim();
+      agent.innerHTML = "";
+      const status = document.querySelector("#companyStatus");
+      if (!id) {
+        status.textContent = "Enter a company id.";
+        return;
+      }
+      const catalogResponse = await fetch("/agents", { headers: headers() });
+      if (!catalogResponse.ok) {
+        addBubble("error", "Could not load agents. Check the API key.");
+        return;
+      }
+      const catalog = await catalogResponse.json();
+      const response = await fetch(`/customers/${encodeURIComponent(id)}`, { headers: headers() });
+      let enabled = [];
+      let sources = sourceCatalog.map((row) => row[0]);
+      if (response.status === 404) {
+        status.textContent = "This company is not saved yet. Choose its agents and sources, then save.";
+      } else if (!response.ok) {
+        status.textContent = "Could not load this company.";
+        return;
+      } else {
+        const body = await response.json();
+        companyName.value = body.name;
+        enabled = body.agents;
+        sources = body.sources || [];
+        status.textContent = enabled.length ? "" : "This company has no agents yet.";
+        const connections = await fetch(`/customers/${encodeURIComponent(id)}/connections`, { headers: headers() });
+        if (connections.ok) {
+          const linked = (await connections.json())
+            .filter((row) => row.connected)
+            .map((row) => row.account_email ? `${row.platform} as ${row.account_email}` : row.platform);
+          if (linked.length) status.textContent = (status.textContent ? status.textContent + " " : "") + "Connected: " + linked.join(", ");
+        }
+      }
+      const enabledSet = new Set(enabled);
+      const sourceSet = new Set(sources);
+      const sourceChoices = document.querySelector("#sourceChoices");
+      sourceChoices.innerHTML = "";
+      sourceCatalog.forEach((row) => {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = row[0];
+        box.checked = sourceSet.has(row[0]);
+        label.append(box, document.createTextNode(row[1]));
+        sourceChoices.appendChild(label);
+      });
+      const choices = document.querySelector("#agentChoices");
+      choices.innerHTML = "";
+      catalog.forEach((row) => {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = row.name;
+        box.checked = enabledSet.has(row.name);
+        label.append(box, document.createTextNode(row.title));
+        choices.appendChild(label);
+        if (!enabledSet.has(row.name)) return;
+        const option = document.createElement("option");
+        option.value = row.name;
+        option.textContent = row.title;
+        agent.appendChild(option);
+      });
+      await loadThreads();
+      await loadNotes();
+      await loadApprovals();
+    }
+
+    async function saveCompany() {
+      const id = companyId.value.trim();
+      const name = companyName.value.trim();
+      if (!id || !name) return;
+      const agents = [...document.querySelectorAll("#agentChoices input:checked")].map((box) => box.value);
+      const sources = [...document.querySelectorAll("#sourceChoices input:checked")].map((box) => box.value);
+      const response = await fetch(`/customers/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        headers: headers(),
+        body: JSON.stringify({ name, agents, sources })
+      });
+      if (!response.ok) {
+        addBubble("error", "Could not save the company.");
+        return;
+      }
+      conversationId = null;
+      log.innerHTML = "";
+      await loadCompany();
+    }
+
+    async function connectPlatform(platform) {
+      const id = companyId.value.trim();
+      const status = document.querySelector("#companyStatus");
+      const wanted = platform === "google"
+        ? ["drive", "gmail", "google_calendar"]
+        : ["outlook_mail", "outlook_calendar"];
+      const sources = [...document.querySelectorAll("#sourceChoices input:checked")]
+        .map((box) => box.value)
+        .filter((source) => wanted.includes(source));
+      if (!id || sources.length === 0) {
+        status.textContent = "Save the company and choose at least one source for this login.";
+        return;
+      }
+      const response = await fetch(`/customers/${encodeURIComponent(id)}/connections/${platform}`, {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ sources })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        status.textContent = typeof body.detail === "string" ? body.detail : "Could not open the consent screen.";
+        return;
+      }
+      window.location = body.url;
+    }
+
+    document.querySelector("#connectGoogle").addEventListener("click", () => connectPlatform("google"));
+    document.querySelector("#connectMicrosoft").addEventListener("click", () => connectPlatform("microsoft"));
+
+    async function loadThreads() {
+      threads.innerHTML = "";
+      if (!agent.value) return;
+      const response = await fetch(`/agents/${agent.value}/conversations?${companyQuery()}&user_id=${encodeURIComponent(userId.value)}`, { headers: headers() });
+      if (!response.ok) return;
+      const rows = await response.json();
+      rows.forEach((row) => {
+        const button = document.createElement("button");
+        button.className = "ghost";
+        button.type = "button";
+        button.textContent = row.title || row.id.slice(0, 8);
+        button.addEventListener("click", () => openThread(row.id));
+        threads.appendChild(button);
+      });
+    }
+
+    async function openThread(id) {
+      conversationId = id;
+      log.innerHTML = "";
+      const response = await fetch(`/conversations/${id}/messages?include_internal=true`, { headers: headers() });
+      const rows = await response.json();
+      rows.forEach((row) => {
+        if (row.type === "text" && row.role === "user") addBubble("user", row.content.text || "");
+        if (row.type === "text" && row.role === "model") addBubble("agent", row.content.text || "");
+        if (row.type === "function_call") {
+          const details = document.createElement("details");
+          details.innerHTML = `<summary>Tool ${row.content.name}</summary><pre></pre>`;
+          details.querySelector("pre").textContent = JSON.stringify(row.content.args, null, 2);
+          log.appendChild(details);
+        }
+      });
+    }
+
+    async function send() {
+      sessionStorage.setItem("apiKey", apiKey.value);
+      const context = {};
+      if (customerId.value.trim()) context.customer_id = customerId.value.trim();
+      const payload = {
+        customer_id: companyId.value.trim(),
+        user_id: userId.value,
+        message: document.querySelector("#message").value,
+        context
+      };
+      if (conversationId) payload.conversation_id = conversationId;
+      addBubble("user", payload.message);
+      const response = await fetch(`/agents/${agent.value}/chat`, { method: "POST", headers: headers(), body: JSON.stringify(payload) });
+      const body = await response.json();
+      if (!response.ok) {
+        addBubble("error", body.detail || "Request failed");
+        return;
+      }
+      conversationId = body.conversation_id;
+      const bubble = addBubble("agent", body.reply);
+      if (body.steps && body.steps.length) {
+        const details = document.createElement("details");
+        details.innerHTML = "<summary>Tool steps</summary>";
+        body.steps.forEach((step) => {
+          const pre = document.createElement("pre");
+          pre.textContent = step.name + " " + JSON.stringify(step.args) + "\n" + step.result;
+          details.appendChild(pre);
+        });
+        bubble.after(details);
+      }
+      if (body.pending_approvals && body.pending_approvals.length) {
+        addBubble("agent", "Waiting for approval: " + body.pending_approvals.join(", "));
+      }
+      document.querySelector("#message").value = "";
+      await loadThreads();
+      await loadApprovals();
+    }
+
+    async function loadApprovals() {
+      const box = document.querySelector("#approvals");
+      box.innerHTML = "";
+      const response = await fetch(`/approvals?status=pending&${companyQuery()}`, { headers: headers() });
+      if (!response.ok) return;
+      const rows = await response.json();
+      if (!rows.length) {
+        box.textContent = "None.";
+        return;
+      }
+      rows.forEach((row) => {
+        const node = document.createElement("div");
+        node.className = "approval";
+        node.innerHTML = `<div></div><div class="row"><button type="button" data-act="approve">Approve</button><button type="button" class="secondary" data-act="reject">Reject</button></div>`;
+        node.querySelector("div").textContent = row.summary;
+        node.querySelector('[data-act="approve"]').addEventListener("click", () => decide(row.id, "approve"));
+        node.querySelector('[data-act="reject"]').addEventListener("click", () => decide(row.id, "reject"));
+        box.appendChild(node);
+      });
+    }
+
+    async function decide(id, action) {
+      const response = await fetch(`/approvals/${id}/${action}`, {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({
+          customer_id: companyId.value.trim(),
+          decided_by: userId.value,
+          reason: action === "reject" ? "Rejected in the test console" : null
+        })
+      });
+      const body = await response.json();
+      addBubble(response.ok ? "agent" : "error", `${action}: ${body.status || body.detail}`);
+      await loadApprovals();
+    }
+
+    document.querySelector("#send").addEventListener("click", send);
+    document.querySelector("#newChat").addEventListener("click", () => { conversationId = null; log.innerHTML = ""; });
+    document.querySelector("#refreshApprovals").addEventListener("click", loadApprovals);
+    async function loadNotes() {
+      const box = document.querySelector("#notes");
+      box.innerHTML = "";
+      if (!agent.value) return;
+      const response = await fetch(`/agents/${agent.value}/notes?${companyQuery()}`, { headers: headers() });
+      if (!response.ok) return;
+      const rows = await response.json();
+      if (!rows.length) {
+        box.textContent = "None.";
+        return;
+      }
+      rows.forEach((row) => {
+        const node = document.createElement("div");
+        node.className = "approval";
+        const field = document.createElement("textarea");
+        field.rows = 2;
+        field.value = row.content;
+        const actions = document.createElement("div");
+        actions.className = "row";
+        const save = document.createElement("button");
+        save.type = "button";
+        save.textContent = "Correct";
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "secondary";
+        remove.textContent = "Delete";
+        save.addEventListener("click", () => correctNote(row.id, field.value));
+        remove.addEventListener("click", () => removeNote(row.id));
+        actions.append(save, remove);
+        node.append(field, actions);
+        box.appendChild(node);
+      });
+    }
+
+    async function addNote() {
+      const content = document.querySelector("#noteText").value.trim();
+      if (!content || !agent.value) return;
+      const response = await fetch(`/agents/${agent.value}/notes`, {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ customer_id: companyId.value.trim(), content, created_by: userId.value })
+      });
+      if (!response.ok) {
+        addBubble("error", "Could not add the note.");
+        return;
+      }
+      document.querySelector("#noteText").value = "";
+      await loadNotes();
+    }
+
+    async function correctNote(id, content) {
+      const response = await fetch(`/agents/${agent.value}/notes/${id}`, {
+        method: "PATCH",
+        headers: headers(),
+        body: JSON.stringify({ customer_id: companyId.value.trim(), content })
+      });
+      if (!response.ok) addBubble("error", "Could not correct the note.");
+      await loadNotes();
+    }
+
+    async function removeNote(id) {
+      const response = await fetch(`/notes/${id}?${companyQuery()}`, { method: "DELETE", headers: headers() });
+      if (!response.ok) addBubble("error", "Could not delete the note.");
+      await loadNotes();
+    }
+
+    document.querySelector("#addNote").addEventListener("click", addNote);
+    document.querySelector("#saveCompany").addEventListener("click", saveCompany);
+    agent.addEventListener("change", () => { conversationId = null; log.innerHTML = ""; loadThreads(); loadNotes(); });
+    companyId.addEventListener("change", () => { conversationId = null; log.innerHTML = ""; loadCompany(); });
+    apiKey.addEventListener("change", () => { sessionStorage.setItem("apiKey", apiKey.value); loadCompany(); });
+    if (apiKey.value) loadCompany();
+  </script>
+</body>
+</html>

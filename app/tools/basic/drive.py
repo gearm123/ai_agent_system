@@ -1,0 +1,167 @@
+"""Drive implementations of the five basic tools."""
+
+from __future__ import annotations
+
+import asyncio
+
+from app.connectors.google_drive import DriveNotConfigured, GoogleDriveClient
+from app.core.permissions import allowed_folder_ids, folder_allowed
+from app.core.types import ToolContext
+from app.tools.basic.common import clamp, public_item
+from app.tools.drive import drive_read_file
+
+MIME_TYPES = {
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "csv": "text/csv",
+    "txt": "text/plain",
+    "google_doc": "application/vnd.google-apps.document",
+    "google_sheet": "application/vnd.google-apps.spreadsheet",
+}
+
+
+def _mime(item_type: str | None) -> str | None:
+    if not item_type:
+        return None
+    if "/" in item_type:
+        return item_type
+    return MIME_TYPES.get(item_type.lower())
+
+
+def _kind(mime: str | None, name: str) -> str:
+    lowered = (name or "").lower()
+    for label, value in MIME_TYPES.items():
+        if mime == value or lowered.endswith("." + label):
+            return label
+    return mime or ""
+
+
+async def search_items(
+    ctx: ToolContext,
+    query: str,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    item_type: str | None = None,
+    parent: str | None = None,
+    author: str | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> dict:
+    return await _query(
+        ctx,
+        words=query,
+        date_from=date_from,
+        date_to=date_to,
+        item_type=item_type,
+        parent=parent,
+        author=author,
+        limit=clamp(limit, 10, 50),
+        cursor=cursor,
+    )
+
+
+async def list_items(
+    ctx: ToolContext,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    item_type: str | None = None,
+    parent: str | None = None,
+    author: str | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> dict:
+    return await _query(
+        ctx,
+        words="",
+        date_from=date_from,
+        date_to=date_to,
+        item_type=item_type,
+        parent=parent,
+        author=author,
+        limit=clamp(limit, 25, 100),
+        cursor=cursor,
+    )
+
+
+async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
+    loaded = await drive_read_file(ctx, item_id, max_chars=max_chars or 15000)
+    if "error" in loaded:
+        return loaded
+    return {
+        "source": "drive",
+        "item_id": loaded.get("id"),
+        "name": loaded.get("name"),
+        "item_type": _kind(loaded.get("mime_type"), loaded.get("name") or ""),
+        "text": loaded.get("text") or "",
+        "note": loaded.get("note"),
+    }
+
+
+async def _query(
+    ctx: ToolContext,
+    *,
+    words: str,
+    date_from: str | None,
+    date_to: str | None,
+    item_type: str | None,
+    parent: str | None,
+    author: str | None,
+    limit: int,
+    cursor: str | None,
+) -> dict:
+    denied = folder_allowed(ctx, parent)
+    if denied:
+        return denied
+    client = GoogleDriveClient(ctx.settings)
+    if not client.configured():
+        return {"error": "Drive is not configured"}
+    try:
+        folder_ids = [client.folder_id(parent)] if parent else list(allowed_folder_ids(ctx).values())
+    except DriveNotConfigured as exc:
+        return {"error": str(exc)}
+    if not folder_ids:
+        return {"error": "This agent has no Drive folders."}
+    mime = _mime(item_type)
+    if item_type and mime is None:
+        return {"items": []}
+    clauses = ["(" + " or ".join(f"'{item}' in parents" for item in folder_ids) + ")", "trashed = false"]
+    if words:
+        safe = words.replace("\\", "\\\\").replace("'", "\\'")
+        clauses.append(f"(fullText contains '{safe}' or name contains '{safe}')")
+    if mime:
+        clauses.append(f"mimeType = '{mime}'")
+    if date_from:
+        clauses.append(f"modifiedTime > '{date_from}T00:00:00Z'")
+    if date_to:
+        clauses.append(f"modifiedTime < '{date_to}T23:59:59Z'")
+    try:
+        files, token = await asyncio.to_thread(client.query_page, " and ".join(clauses), limit, cursor)
+    except Exception as exc:
+        return {"error": f"Drive search failed: {exc}"}
+    items = []
+    for item in files:
+        owners = item.get("owners") or []
+        owner = ""
+        if owners:
+            owner = owners[0].get("displayName") or owners[0].get("emailAddress") or ""
+        if author and author.lower() not in owner.lower() and author.lower() not in " ".join(
+            (person.get("emailAddress") or "") + (person.get("displayName") or "") for person in owners
+        ).lower():
+            continue
+        items.append(
+            public_item(
+                {
+                    "item_id": item.get("id"),
+                    "name": item.get("name"),
+                    "date": (item.get("modifiedTime") or "")[:10],
+                    "item_type": _kind(item.get("mimeType"), item.get("name") or ""),
+                    "author": owner,
+                    "parent": parent,
+                }
+            )
+        )
+    result: dict = {"items": items}
+    if token:
+        result["next_cursor"] = token
+    return result

@@ -1,0 +1,141 @@
+"""Provider-neutral history converted to and from Gemini contents."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from google.genai import types
+
+from app.core.types import NeutralMessage
+
+
+def trim_history(messages: list[Any], limit: int) -> list[Any]:
+    """Keep the newest messages, and start the window on a user text message.
+
+    A function call is never kept without the user turn that produced it, and
+    a function response is never kept without its call. Both sit after a user
+    text message, so dropping leading non-user rows preserves the pair.
+    """
+    if limit <= 0:
+        return []
+    window = list(messages) if len(messages) <= limit else list(messages[-limit:])
+    while window and not _is_user_text(window[0]):
+        window.pop(0)
+    return window
+
+
+def _is_user_text(message: Any) -> bool:
+    return getattr(message, "role", None) == "user" and getattr(message, "type", None) == "text"
+
+
+def to_gemini_contents(messages: list[Any]) -> list[types.Content]:
+    contents: list[types.Content] = []
+    role: str | None = None
+    parts: list[types.Part] = []
+
+    def flush() -> None:
+        nonlocal role, parts
+        if parts and role is not None:
+            contents.append(types.Content(role=role, parts=list(parts)))
+        role = None
+        parts = []
+
+    for message in messages:
+        message_role, new_parts = _parts(message)
+        if role is None:
+            role = message_role
+        elif message_role != role:
+            flush()
+            role = message_role
+        parts.extend(new_parts)
+    flush()
+    return contents
+
+
+def _parts(message: Any) -> tuple[str, list[types.Part]]:
+    role, part = _one_part(message)
+    parts = [part]
+    if role == "user" and message.type == "text":
+        for document in (message.content or {}).get("documents") or []:
+            name = document.get("name") or "document"
+            body = document.get("text") or ""
+            parts.append(types.Part.from_text(text=f"Attached document: {name}\n{body}"))
+    return role, parts
+
+
+def _one_part(message: Any) -> tuple[str, types.Part]:
+    role = message.role
+    kind = message.type
+    content = message.content or {}
+    if role == "user" and kind == "text":
+        return "user", types.Part.from_text(text=str(content.get("text") or ""))
+    if role == "model" and kind == "text":
+        return "model", types.Part.from_text(text=str(content.get("text") or ""))
+    if role == "model" and kind == "function_call":
+        part = types.Part.from_function_call(
+            name=str(content.get("name") or ""),
+            args=content.get("args") or {},
+        )
+        call_id = content.get("id")
+        if call_id and getattr(part, "function_call", None) is not None:
+            try:
+                part.function_call.id = call_id
+            except (AttributeError, TypeError):
+                pass
+        return "model", part
+    if role == "tool" and kind == "function_response":
+        response = content.get("result")
+        if not isinstance(response, dict):
+            response = {"result": response}
+        call_id = content.get("id")
+        name = str(content.get("name") or "")
+        part = types.Part.from_function_response(name=name, response=response)
+        if call_id and part.function_response is not None:
+            part.function_response.id = call_id
+        return "tool", part
+    raise ValueError(f"Cannot convert message role={role} type={kind}")
+
+
+def from_gemini_response(response: Any) -> list[NeutralMessage]:
+    candidates = getattr(response, "candidates", None) or []
+    parts: list[Any] = []
+    if candidates:
+        content = getattr(candidates[0], "content", None)
+        parts = list(getattr(content, "parts", None) or [])
+    messages: list[NeutralMessage] = []
+    for part in parts:
+        function_call = getattr(part, "function_call", None)
+        if function_call is not None and getattr(function_call, "name", None):
+            args = getattr(function_call, "args", None) or {}
+            if not isinstance(args, dict):
+                args = dict(args)
+            call_id = getattr(function_call, "id", None) or str(uuid.uuid4())
+            messages.append(
+                NeutralMessage(
+                    role="model",
+                    type="function_call",
+                    content={"id": call_id, "name": function_call.name, "args": args},
+                )
+            )
+            continue
+        text = getattr(part, "text", None)
+        if text:
+            messages.append(NeutralMessage(role="model", type="text", content={"text": text}))
+    if not messages:
+        text = getattr(response, "text", None)
+        if text:
+            messages.append(NeutralMessage(role="model", type="text", content={"text": text}))
+    return messages
+
+
+def token_usage(response: Any) -> tuple[int | None, int | None]:
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        return None, None
+    prompt = getattr(usage, "prompt_token_count", None)
+    output = getattr(usage, "candidates_token_count", None)
+    return (
+        int(prompt) if prompt is not None else None,
+        int(output) if output is not None else None,
+    )

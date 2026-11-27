@@ -1,0 +1,9 @@
+.venv
+venv
+.git
+.pytest_cache
+**/__pycache__
+*.db
+.env
+fixtures/generated
+tests

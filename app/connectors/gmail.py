@@ -1,0 +1,126 @@
+"""Gmail API. Calls are synchronous; tools run them in a thread."""
+
+from __future__ import annotations
+
+import base64
+from datetime import date, timedelta
+from typing import Any
+
+from app.config import Settings
+from app.connectors.google_workspace import GoogleNotConfigured, delegated_service
+
+GMAIL_SCOPE = ["https://www.googleapis.com/auth/gmail.readonly"]
+
+
+class GmailClient:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._service = None
+
+    def configured(self) -> bool:
+        return self.settings.google_delegated
+
+    def search(
+        self,
+        query: str,
+        author: str | None,
+        date_from: str | None,
+        date_to: str | None,
+        label: str | None,
+        limit: int,
+        page_token: str | None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        parts = [query] if query else []
+        if author:
+            parts.append(f"from:{author}")
+        if date_from:
+            parts.append("after:" + date_from.replace("-", "/"))
+        if date_to:
+            parts.append("before:" + _next_day(date_to).replace("-", "/"))
+        if label:
+            parts.append(f"label:{label}")
+        kwargs: dict[str, Any] = {
+            "userId": "me",
+            "maxResults": max(1, min(limit, 50)),
+        }
+        if parts:
+            kwargs["q"] = " ".join(parts)
+        if page_token:
+            kwargs["pageToken"] = page_token
+        response = self._api().users().messages().list(**kwargs).execute()
+        rows = []
+        for item in response.get("messages") or []:
+            rows.append(self._summary(item["id"]))
+        return rows, response.get("nextPageToken")
+
+    def read(self, message_id: str) -> dict[str, Any]:
+        message = self._api().users().messages().get(userId="me", id=message_id, format="full").execute()
+        return _present(message)
+
+    def attachment_text(self, message_id: str, attachment_id: str) -> str:
+        loaded = (
+            self._api()
+            .users()
+            .messages()
+            .attachments()
+            .get(userId="me", messageId=message_id, id=attachment_id)
+            .execute()
+        )
+        raw = loaded.get("data") or ""
+        return base64.urlsafe_b64decode(raw + "==").decode("utf-8", errors="replace")
+
+    def _summary(self, message_id: str) -> dict[str, Any]:
+        message = (
+            self._api()
+            .users()
+            .messages()
+            .get(userId="me", id=message_id, format="metadata", metadataHeaders=["From", "Subject", "Date"])
+            .execute()
+        )
+        headers = {item["name"].lower(): item["value"] for item in message.get("payload", {}).get("headers") or []}
+        return {
+            "id": message_id,
+            "from": headers.get("from", ""),
+            "subject": headers.get("subject", ""),
+            "date": headers.get("date", ""),
+        }
+
+    def _api(self):
+        if self._service is None:
+            self._service = delegated_service(self.settings, GMAIL_SCOPE, "gmail", "v1")
+        return self._service
+
+
+def _present(message: dict[str, Any]) -> dict[str, Any]:
+    payload = message.get("payload") or {}
+    headers = {item["name"].lower(): item["value"] for item in payload.get("headers") or []}
+    texts: list[str] = []
+    attachments: list[dict[str, str]] = []
+    _walk(payload, texts, attachments)
+    return {
+        "id": message.get("id"),
+        "from": headers.get("from", ""),
+        "subject": headers.get("subject", ""),
+        "date": headers.get("date", ""),
+        "body": "\n".join(texts),
+        "attachments": attachments,
+    }
+
+
+def _walk(part: dict[str, Any], texts: list[str], attachments: list[dict[str, str]]) -> None:
+    filename = part.get("filename") or ""
+    body = part.get("body") or {}
+    if filename and body.get("attachmentId"):
+        attachments.append({"id": body["attachmentId"], "name": filename})
+    elif part.get("mimeType") == "text/plain" and body.get("data"):
+        texts.append(base64.urlsafe_b64decode(body["data"] + "==").decode("utf-8", errors="replace"))
+    for child in part.get("parts") or []:
+        _walk(child, texts, attachments)
+
+
+def _next_day(iso: str) -> str:
+    year, month, day = (int(part) for part in iso.split("-"))
+    return (date(year, month, day) + timedelta(days=1)).isoformat()
+
+
+__all__ = ["GmailClient", "GoogleNotConfigured"]

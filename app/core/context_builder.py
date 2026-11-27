@@ -1,0 +1,75 @@
+"""Build the system instruction and choose memory notes for one model call.
+
+A Gemini call receives three inputs: this system instruction, the conversation contents, and the agent's tool declarations. The system instruction is the agent's instructions plus memory notes.
+"""
+
+from __future__ import annotations
+
+import re
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
+from app.core.types import AgentConfig
+from app.db.models import MemoryNote
+
+
+def build_system_instruction(agent: AgentConfig, settings: Settings, notes: list[MemoryNote]) -> str:
+    text = agent.instructions
+    text = text.replace("{company_name}", settings.company_name)
+    text = text.replace("{company_description}", settings.company_description).strip()
+    if not notes:
+        return text
+    lines = "\n".join(f"- {note.content}" for note in notes)
+    return f"{text}\n\nRelevant notes:\n{lines}"
+
+
+def keywords(message: str) -> list[str]:
+    words = re.findall(r"\w+", message or "", flags=re.UNICODE)
+    found: list[str] = []
+    for word in words:
+        if word.isdigit():
+            continue
+        if len(word) >= 3 or (len(word) >= 2 and not word.isascii()):
+            found.append(word.lower())
+    return list(dict.fromkeys(found))[:12]
+
+
+async def load_notes(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    user_id: str | None,
+    message: str,
+    limit: int,
+) -> list[MemoryNote]:
+    """Most recent notes for this company and agent, plus notes that share a keyword."""
+    scope = [
+        MemoryNote.customer_id == customer_id,
+        MemoryNote.agent_name == agent_name,
+        MemoryNote.active.is_(True),
+    ]
+    if user_id:
+        scope.append(or_(MemoryNote.user_id == user_id, MemoryNote.user_id.is_(None)))
+    else:
+        scope.append(MemoryNote.user_id.is_(None))
+
+    recent_result = await session.execute(
+        select(MemoryNote).where(*scope).order_by(MemoryNote.created_at.desc()).limit(limit)
+    )
+    recent = list(recent_result.scalars().all())
+    seen = {note.id for note in recent}
+    extra: list[MemoryNote] = []
+    terms = keywords(message)
+    if terms:
+        clauses = [func.lower(MemoryNote.content).contains(term) for term in terms]
+        extra_result = await session.execute(
+            select(MemoryNote).where(*scope, or_(*clauses)).order_by(MemoryNote.created_at.desc()).limit(20)
+        )
+        for note in extra_result.scalars().all():
+            if note.id not in seen:
+                extra.append(note)
+                seen.add(note.id)
+    return recent + extra

@@ -1,0 +1,85 @@
+"""Which sources an agent may use on a given run, and the tools that follow from that."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.registry import Registry, ToolSpec
+from app.core.types import AgentConfig
+from app.db.models import CustomerSource, UserSource
+from app.knowledge.basic_schema import OPERATIONS, operation_of, parameters, source_of, tool_name
+
+DATA_SOURCES = (
+    "drive",
+    "email",
+    "website",
+    "uploads",
+    "gmail",
+    "google_calendar",
+    "outlook_mail",
+    "outlook_calendar",
+)
+
+SOURCE_LABELS = {
+    "drive": "Google Drive",
+    "email": "Email",
+    "website": "Website",
+    "uploads": "Uploads",
+    "gmail": "Gmail",
+    "google_calendar": "Google Calendar",
+    "outlook_mail": "Outlook mail",
+    "outlook_calendar": "Outlook calendar",
+}
+
+
+def visible_tools(agent: AgentConfig, sources: list[str]) -> list[str]:
+    """Action tools from the config, plus the five basic tools for each allowed source."""
+    generated = {tool_name(operation, source) for operation in OPERATIONS for source in DATA_SOURCES}
+    names = [name for name in agent.tools if name not in generated]
+    for source in sources:
+        for operation in OPERATIONS:
+            names.append(tool_name(operation, source))
+    return names
+
+
+def declarations_for(registry: Registry, names: list[str], sources: list[str]) -> list[ToolSpec]:
+    """Fill each source enum with only the sources this agent may use."""
+    allowed = list(sources)
+    specs: list[ToolSpec] = []
+    for name in names:
+        spec = registry.get(name)
+        if spec is None:
+            continue
+        operation = operation_of(name)
+        bound = source_of(name)
+        if operation and bound:
+            if bound not in allowed:
+                continue
+            spec = replace(spec, parameters=parameters(operation, [bound]))
+        specs.append(spec)
+    return specs
+
+
+async def effective_sources(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    user_id: str | None,
+    agent: AgentConfig,
+) -> list[str]:
+    """Company sources, narrowed by the agent config and by a user's own grants."""
+    company_rows = await session.execute(
+        select(CustomerSource.source).where(CustomerSource.customer_id == customer_id)
+    )
+    company = set(company_rows.scalars().all())
+    allowed = [source for source in agent.data_sources if source in company]
+    if not user_id:
+        return allowed
+    user_rows = await session.execute(select(UserSource.source).where(UserSource.user_id == user_id))
+    granted = list(user_rows.scalars().all())
+    if not granted:
+        return allowed
+    return [source for source in allowed if source in granted]

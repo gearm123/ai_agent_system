@@ -1,0 +1,79 @@
+from types import SimpleNamespace
+
+from app.llm.history import from_gemini_response, to_gemini_contents, trim_history
+
+
+def message(role, kind, **content):
+    return SimpleNamespace(role=role, type=kind, content=content)
+
+
+def test_trim_starts_on_a_user_message_and_keeps_the_tool_pair():
+    rows = [
+        message("user", "text", text="first"),
+        message("model", "function_call", id="1", name="get_order", args={"order_id": "ORD-1"}),
+        message("tool", "function_response", id="1", name="get_order", result={"order": {}}),
+        message("user", "text", text="second"),
+        message("model", "function_call", id="2", name="get_customer", args={}),
+        message("tool", "function_response", id="2", name="get_customer", result={"customer": {}}),
+    ]
+    trimmed = trim_history(rows, limit=4)
+    assert trimmed[0].content["text"] == "second"
+    assert [row.type for row in trimmed] == ["text", "function_call", "function_response"]
+    assert trimmed[1].content["id"] == trimmed[2].content["id"]
+
+
+def test_trim_keeps_short_history():
+    rows = [message("user", "text", text="only")]
+    assert trim_history(rows, 40) == rows
+
+
+def test_attached_document_is_part_of_the_user_turn():
+    rows = [
+        message(
+            "user",
+            "text",
+            text="What does this say?",
+            documents=[{"name": "Travel policy.docx", "text": "Receipts are required over 100 ILS."}],
+        )
+    ]
+    contents = to_gemini_contents(rows)
+    assert contents[0].role == "user"
+    assert contents[0].parts[0].text == "What does this say?"
+    assert "Travel policy.docx" in contents[0].parts[1].text
+    assert "Receipts are required" in contents[0].parts[1].text
+
+
+def test_convert_history_round_trip_shape():
+    rows = [
+        message("user", "text", text="What is open?"),
+        message("model", "function_call", id="abc", name="get_open_invoices", args={"overdue_only": True}),
+        message("tool", "function_response", id="abc", name="get_open_invoices", result={"invoices": []}),
+        message("model", "text", text="Nothing is overdue."),
+    ]
+    contents = to_gemini_contents(rows)
+    assert [item.role for item in contents] == ["user", "model", "tool", "model"]
+    assert contents[0].parts[0].text == "What is open?"
+    assert contents[1].parts[0].function_call.name == "get_open_invoices"
+    assert contents[2].parts[0].function_response.name == "get_open_invoices"
+
+
+def test_from_gemini_response_reads_text_and_calls():
+    function_call = SimpleNamespace(name="calculate", args={"expression": "1+1"}, id="c1")
+    response = SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(
+                    parts=[
+                        SimpleNamespace(text=None, function_call=function_call),
+                        SimpleNamespace(text="working", function_call=None),
+                    ]
+                )
+            )
+        ],
+        text=None,
+    )
+    messages = from_gemini_response(response)
+    assert messages[0].type == "function_call"
+    assert messages[0].content["name"] == "calculate"
+    assert messages[0].content["id"] == "c1"
+    assert messages[1].content["text"] == "working"

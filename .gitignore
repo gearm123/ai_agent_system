@@ -1,0 +1,16 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.env
+*.db
+*.sqlite3
+.bot_system/
+fixtures/generated/
+*.egg-info/
+dist/
+build/
+.idea/
+.vscode/

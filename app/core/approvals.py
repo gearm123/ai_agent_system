@@ -1,0 +1,150 @@
+"""Create, approve, reject, and execute side-effect actions."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.registry import Registry
+from app.core.types import AgentConfig, ToolContext
+from app.db.models import Approval, utcnow
+from app.db.repositories import create_approval
+
+
+def summarize_action(action: str, args: dict[str, Any]) -> str:
+    if action == "email_send":
+        return f"Send email to {args.get('to')} with subject '{args.get('subject')}'."
+    if action == "drive_upload_file":
+        return f"Upload '{args.get('name')}' to folder {args.get('folder')}."
+    if action == "drive_move_file":
+        return f"Move file {args.get('file_id')} to folder {args.get('target_folder')}."
+    if action == "drive_create_draft_document":
+        return f"Create draft document '{args.get('title')}' in folder {args.get('folder')}."
+    if action == "company_api_request":
+        return f"{args.get('method', 'POST')} {args.get('path')} on the company API."
+    preview = json.dumps(args, ensure_ascii=False, default=str)
+    if len(preview) > 300:
+        preview = preview[:300] + "..."
+    return f"Run {action} with {preview}"
+
+
+async def queue_approval(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    conversation_id: str,
+    run_id: str,
+    action: str,
+    args: dict[str, Any],
+    summary: str | None,
+    context: dict[str, Any],
+    user_id: str | None,
+) -> Approval:
+    payload = {
+        "args": args,
+        "_context": context or {},
+        "_user_id": user_id,
+    }
+    return await create_approval(
+        session,
+        customer_id=customer_id,
+        agent_name=agent_name,
+        conversation_id=conversation_id,
+        run_id=run_id,
+        action=action,
+        payload=payload,
+        summary=summary or summarize_action(action, args),
+    )
+
+
+async def execute_approval(
+    session: AsyncSession,
+    approval: Approval,
+    *,
+    decided_by: str | None,
+    registry: Registry,
+    settings: Any,
+    gemini: Any,
+    agents: dict[str, AgentConfig],
+) -> Approval:
+    if approval.status in {"executed", "rejected"}:
+        return approval
+    if approval.status == "failed":
+        return approval
+    approval.decided_by = decided_by
+    approval.decided_at = utcnow()
+    approval.status = "approved"
+    await session.commit()
+
+    spec = registry.get(approval.action)
+    payload = approval.payload or {}
+    args = payload.get("args") or {}
+    if spec is None:
+        approval.status = "executed"
+        approval.result = {
+            "status": "acknowledged",
+            "detail": "No automated tool is registered for this action. A person must complete it.",
+        }
+        await session.commit()
+        await session.refresh(approval)
+        return approval
+
+    agent = agents.get(approval.agent_name)
+    permissions = agent.permissions if agent else approval_permissions_fallback()
+    ctx = ToolContext(
+        agent_name=approval.agent_name,
+        customer_id=approval.customer_id,
+        user_id=payload.get("_user_id"),
+        conversation_id=approval.conversation_id,
+        run_id=approval.run_id or "",
+        settings=settings,
+        session=session,
+        permissions=permissions,
+        context=payload.get("_context") or {},
+        delegation_depth=0,
+        gemini=gemini,
+        registry=registry,
+        agents=agents,
+    )
+    try:
+        result = await spec.implementation(ctx, **args)
+        if not isinstance(result, dict):
+            result = {"result": result}
+        if "error" in result:
+            approval.status = "failed"
+        else:
+            approval.status = "executed"
+        approval.result = result
+    except Exception as exc:
+        approval.status = "failed"
+        approval.result = {"error": str(exc)}
+    await session.commit()
+    await session.refresh(approval)
+    return approval
+
+
+def approval_permissions_fallback():
+    from app.core.types import AgentPermissions
+
+    return AgentPermissions()
+
+
+async def reject_approval(
+    session: AsyncSession,
+    approval: Approval,
+    *,
+    decided_by: str | None,
+    reason: str | None,
+) -> Approval:
+    if approval.status != "pending":
+        return approval
+    approval.status = "rejected"
+    approval.decided_by = decided_by
+    approval.decided_at = utcnow()
+    approval.result = {"status": "rejected", "reason": reason or ""}
+    await session.commit()
+    await session.refresh(approval)
+    return approval

@@ -1,0 +1,140 @@
+"""Runtime settings loaded from the environment."""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_database_url(url: str) -> str:
+    """Turn a Render or local database URL into an async SQLAlchemy URL.
+
+    Render injects ``postgres://`` or ``postgresql://``. The app uses the
+    psycopg v3 driver. Local development and tests use SQLite.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return "sqlite+aiosqlite:///./bot_system.db"
+    if raw.startswith("postgres://"):
+        raw = "postgresql://" + raw[len("postgres://") :]
+    if raw.startswith("postgresql://"):
+        return "postgresql+psycopg://" + raw[len("postgresql://") :]
+    if raw.startswith("postgresql+psycopg://"):
+        return raw
+    if raw.startswith("sqlite+aiosqlite://"):
+        return raw
+    if raw.startswith("sqlite://"):
+        return "sqlite+aiosqlite://" + raw[len("sqlite://") :]
+    return raw
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 768
+    database_url: str = "sqlite+aiosqlite:///./bot_system.db"
+    api_key: str = ""
+    timezone: str = "Asia/Jerusalem"
+    company_name: str = "Demo Manufacturing Ltd"
+    company_description: str = "A manufacturer of industrial products"
+    company_website_url: str = ""
+    company_api_mode: str = "mock"
+    company_api_base_url: str = ""
+    company_api_token: str = ""
+    google_service_account_json: str = ""
+    google_delegated_user: str = ""
+    drive_folders_json: str = "{}"
+    imap_host: str = ""
+    imap_user: str = ""
+    imap_password: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    microsoft_tenant_id: str = ""
+    microsoft_client_id: str = ""
+    microsoft_client_secret: str = ""
+    microsoft_user: str = ""
+    public_base_url: str = "http://127.0.0.1:8000"
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: str = ""
+    microsoft_oauth_client_id: str = ""
+    microsoft_oauth_client_secret: str = ""
+    microsoft_oauth_tenant: str = "common"
+    max_agent_steps: int = 8
+    history_message_limit: int = 40
+    tool_result_max_chars: int = 15000
+    memory_note_limit: int = 30
+    tool_timeout_seconds: float = 30
+    invoice_amount_tolerance: float = 0.02
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _blank_database_url(cls, value: object) -> object:
+        if value is None or str(value).strip() == "":
+            return "sqlite+aiosqlite:///./bot_system.db"
+        return value
+
+    @property
+    def sqlalchemy_url(self) -> str:
+        return normalize_database_url(self.database_url)
+
+    @property
+    def drive_folders(self) -> dict[str, str]:
+        raw = (self.drive_folders_json or "").strip() or "{}"
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(key): str(item) for key, item in data.items() if item}
+
+    @property
+    def drive_configured(self) -> bool:
+        return bool(self.google_service_account_json.strip()) and bool(self.drive_folders)
+
+    @property
+    def imap_configured(self) -> bool:
+        return bool(self.imap_host.strip() and self.imap_user.strip() and self.imap_password)
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host.strip() and self.smtp_from.strip())
+
+    @property
+    def google_delegated(self) -> bool:
+        return bool(self.google_service_account_json.strip() and self.google_delegated_user.strip())
+
+    @property
+    def microsoft_configured(self) -> bool:
+        return bool(
+            self.microsoft_tenant_id.strip()
+            and self.microsoft_client_id.strip()
+            and self.microsoft_client_secret.strip()
+            and self.microsoft_user.strip()
+        )
+
+    @property
+    def google_oauth_configured(self) -> bool:
+        return bool(self.google_oauth_client_id.strip() and self.google_oauth_client_secret.strip())
+
+    @property
+    def microsoft_oauth_configured(self) -> bool:
+        return bool(self.microsoft_oauth_client_id.strip() and self.microsoft_oauth_client_secret.strip())
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

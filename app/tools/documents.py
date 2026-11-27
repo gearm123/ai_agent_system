@@ -1,0 +1,65 @@
+"""Document extractors used by Drive reads and by tools."""
+
+from __future__ import annotations
+
+import io
+from typing import Any
+
+import pandas as pd
+from docx import Document
+from openpyxl import load_workbook
+from pypdf import PdfReader
+
+
+def extract_pdf_text(data: bytes) -> str:
+    reader = PdfReader(io.BytesIO(data))
+    pages = [(page.extract_text() or "") for page in reader.pages]
+    return "\n".join(pages).strip()
+
+
+def extract_pdf_tables(data: bytes) -> dict[str, Any]:
+    import pdfplumber
+
+    tables: list[list[list[str | None]]] = []
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        for page in pdf.pages:
+            for table in page.extract_tables() or []:
+                tables.append(table)
+    return {"tables": tables, "count": len(tables)}
+
+
+def extract_docx_text(data: bytes) -> str:
+    document = Document(io.BytesIO(data))
+    return "\n".join(paragraph.text for paragraph in document.paragraphs).strip()
+
+
+def extract_spreadsheet(data: bytes, sheet: str | None = None, max_rows: int = 200) -> dict[str, Any]:
+    workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    name = sheet if sheet and sheet in workbook.sheetnames else workbook.sheetnames[0]
+    rows = []
+    for index, row in enumerate(workbook[name].iter_rows(values_only=True)):
+        if index >= max_rows + 1:
+            break
+        rows.append([_cell(value) for value in row])
+    headers = rows[0] if rows else []
+    body = rows[1:] if len(rows) > 1 else []
+    return {"sheet": name, "headers": headers, "rows": body, "truncated": len(rows) > max_rows}
+
+
+def extract_csv(data: bytes, max_rows: int = 200) -> dict[str, Any]:
+    frame = pd.read_csv(io.BytesIO(data), nrows=max_rows)
+    headers = [str(column) for column in frame.columns]
+    rows = frame.astype(object).where(pd.notnull(frame), None).values.tolist()
+    return {"headers": headers, "rows": rows}
+
+
+def extract_text_file(data: bytes) -> str:
+    return data.decode("utf-8", errors="replace").strip()
+
+
+def _cell(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, (int, float, str, bool)):
+        return value
+    return str(value)

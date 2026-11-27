@@ -1,0 +1,462 @@
+"""Small data-access helpers. Each write commits so a crash keeps earlier steps."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.loader import agent_table_rows
+from app.db.models import (
+    Agent,
+    AgentRun,
+    Approval,
+    Conversation,
+    Customer,
+    CustomerAgent,
+    CustomerConnection,
+    CustomerSource,
+    MemoryNote,
+    Message,
+    Reminder,
+    utcnow,
+)
+from app.knowledge.access import DATA_SOURCES
+
+
+async def sync_agents(session: AsyncSession) -> None:
+    """Write each agent configuration into the shared agents table."""
+    for row in agent_table_rows():
+        agent = await session.get(Agent, row["name"])
+        if agent is None:
+            session.add(Agent(**row))
+            continue
+        agent.title = row["title"]
+        agent.model = row["model"]
+        agent.instructions = row["instructions"]
+        agent.tools = row["tools"]
+        agent.data_sources = row["data_sources"]
+        agent.max_steps = row["max_steps"]
+    await session.commit()
+
+
+async def customer_agent_names(session: AsyncSession, customer_id: str) -> list[str] | None:
+    """Agent names for one company. None means that company does not exist."""
+    customer = await session.get(Customer, customer_id)
+    if customer is None:
+        return None
+    result = await session.execute(
+        select(CustomerAgent.agent_name).where(CustomerAgent.customer_id == customer_id)
+    )
+    return list(result.scalars().all())
+
+
+async def customer_source_names(session: AsyncSession, customer_id: str) -> list[str] | None:
+    customer = await session.get(Customer, customer_id)
+    if customer is None:
+        return None
+    result = await session.execute(
+        select(CustomerSource.source).where(CustomerSource.customer_id == customer_id)
+    )
+    return list(result.scalars().all())
+
+
+async def connection_rows(session: AsyncSession, customer_id: str) -> list[CustomerConnection]:
+    result = await session.execute(
+        select(CustomerConnection).where(CustomerConnection.customer_id == customer_id)
+    )
+    return list(result.scalars().all())
+
+
+async def save_connection(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    platform: str,
+    refresh_token: str,
+    scopes: str,
+    account_email: str | None,
+) -> CustomerConnection:
+    row = await session.get(CustomerConnection, (customer_id, platform))
+    if row is None:
+        row = CustomerConnection(
+            customer_id=customer_id,
+            platform=platform,
+            refresh_token=refresh_token,
+            scopes=scopes,
+            account_email=account_email,
+        )
+        session.add(row)
+    else:
+        if refresh_token:
+            row.refresh_token = refresh_token
+        row.scopes = scopes
+        row.account_email = account_email
+        row.updated_at = utcnow()
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+async def enable_customer_sources(session: AsyncSession, customer_id: str, sources: list[str]) -> None:
+    existing = await session.execute(
+        select(CustomerSource.source).where(CustomerSource.customer_id == customer_id)
+    )
+    already = set(existing.scalars().all())
+    for source in dict.fromkeys(sources):
+        if source not in already:
+            session.add(CustomerSource(customer_id=customer_id, source=source))
+    await session.commit()
+
+
+async def save_customer(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    name: str,
+    agents: list[str],
+    sources: list[str] | None = None,
+) -> Customer:
+    unknown = []
+    for agent_name in agents:
+        if await session.get(Agent, agent_name) is None:
+            unknown.append(agent_name)
+    if unknown:
+        raise ValueError("Unknown agents: " + ", ".join(unknown))
+    if sources is not None:
+        unknown_sources = [source for source in sources if source not in DATA_SOURCES]
+        if unknown_sources:
+            raise ValueError("Unknown data sources: " + ", ".join(unknown_sources))
+    customer = await session.get(Customer, customer_id)
+    if customer is None:
+        customer = Customer(id=customer_id, name=name.strip())
+        session.add(customer)
+        await session.flush()
+    else:
+        customer.name = name.strip()
+        await session.execute(delete(CustomerAgent).where(CustomerAgent.customer_id == customer_id))
+    for agent_name in dict.fromkeys(agents):
+        session.add(CustomerAgent(customer_id=customer_id, agent_name=agent_name))
+    chosen = sources
+    if chosen is None:
+        existing = await session.execute(
+            select(CustomerSource.source).where(CustomerSource.customer_id == customer_id)
+        )
+        if not list(existing.scalars().all()):
+            chosen = list(DATA_SOURCES)
+    if chosen is not None:
+        await session.execute(delete(CustomerSource).where(CustomerSource.customer_id == customer_id))
+        for source in dict.fromkeys(chosen):
+            session.add(CustomerSource(customer_id=customer_id, source=source))
+    await session.commit()
+    await session.refresh(customer)
+    return customer
+
+
+async def list_customers(session: AsyncSession) -> list[Customer]:
+    result = await session.execute(select(Customer).order_by(Customer.name.asc()))
+    return list(result.scalars().all())
+
+
+async def get_conversation(session: AsyncSession, conversation_id: str) -> Conversation | None:
+    return await session.get(Conversation, conversation_id)
+
+
+async def create_conversation(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    user_id: str | None,
+    trigger: str,
+    title: str | None = None,
+) -> Conversation:
+    conversation = Conversation(
+        customer_id=customer_id,
+        agent_name=agent_name,
+        user_id=user_id,
+        trigger=trigger,
+        title=title,
+        status="open",
+    )
+    session.add(conversation)
+    await session.commit()
+    await session.refresh(conversation)
+    return conversation
+
+
+async def touch_conversation(session: AsyncSession, conversation: Conversation, title: str | None = None) -> None:
+    if title and not conversation.title:
+        conversation.title = title[:200]
+    conversation.updated_at = utcnow()
+    await session.commit()
+
+
+async def list_conversations(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    user_id: str | None,
+    limit: int = 50,
+) -> list[Conversation]:
+    stmt = select(Conversation).where(
+        Conversation.customer_id == customer_id,
+        Conversation.agent_name == agent_name,
+    )
+    if user_id:
+        stmt = stmt.where(Conversation.user_id == user_id)
+    stmt = stmt.order_by(Conversation.updated_at.desc()).limit(limit)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def next_seq(session: AsyncSession, conversation_id: str) -> int:
+    result = await session.execute(
+        select(func.max(Message.seq)).where(Message.conversation_id == conversation_id)
+    )
+    current = result.scalar()
+    return int(current or 0) + 1
+
+
+async def add_message(
+    session: AsyncSession,
+    *,
+    conversation_id: str,
+    run_id: str | None,
+    role: str,
+    type: str,
+    content: dict,
+) -> Message:
+    message = Message(
+        conversation_id=conversation_id,
+        run_id=run_id,
+        seq=await next_seq(session, conversation_id),
+        role=role,
+        type=type,
+        content=content,
+    )
+    session.add(message)
+    conversation = await session.get(Conversation, conversation_id)
+    if conversation is not None:
+        conversation.updated_at = utcnow()
+    await session.commit()
+    await session.refresh(message)
+    return message
+
+
+async def list_messages(session: AsyncSession, conversation_id: str) -> list[Message]:
+    result = await session.execute(
+        select(Message).where(Message.conversation_id == conversation_id).order_by(Message.seq.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def list_run_messages(session: AsyncSession, run_id: str) -> list[Message]:
+    result = await session.execute(
+        select(Message).where(Message.run_id == run_id).order_by(Message.seq.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def create_run(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    conversation_id: str,
+    trigger: str,
+) -> AgentRun:
+    run = AgentRun(
+        customer_id=customer_id,
+        agent_name=agent_name,
+        conversation_id=conversation_id,
+        trigger=trigger,
+        status="running",
+        steps=0,
+    )
+    session.add(run)
+    await session.commit()
+    await session.refresh(run)
+    return run
+
+
+async def finish_run(
+    session: AsyncSession,
+    run: AgentRun,
+    *,
+    status: str,
+    steps: int,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    error: str | None = None,
+) -> AgentRun:
+    run.status = status
+    run.steps = steps
+    run.input_tokens = input_tokens
+    run.output_tokens = output_tokens
+    run.error = error
+    run.finished_at = utcnow()
+    await session.commit()
+    await session.refresh(run)
+    return run
+
+
+async def create_note(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    user_id: str | None,
+    content: str,
+    source: str,
+    created_by: str | None,
+) -> MemoryNote:
+    note = MemoryNote(
+        customer_id=customer_id,
+        agent_name=agent_name,
+        user_id=user_id,
+        content=content.strip(),
+        source=source,
+        created_by=created_by,
+        active=True,
+    )
+    session.add(note)
+    await session.commit()
+    await session.refresh(note)
+    return note
+
+
+async def list_notes(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    user_id: str | None = None,
+    include_inactive: bool = False,
+) -> list[MemoryNote]:
+    stmt = select(MemoryNote).where(
+        MemoryNote.customer_id == customer_id,
+        MemoryNote.agent_name == agent_name,
+    )
+    if not include_inactive:
+        stmt = stmt.where(MemoryNote.active.is_(True))
+    if user_id is not None:
+        stmt = stmt.where((MemoryNote.user_id == user_id) | (MemoryNote.user_id.is_(None)))
+    stmt = stmt.order_by(MemoryNote.created_at.desc())
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def update_note(
+    session: AsyncSession,
+    note_id: str,
+    *,
+    customer_id: str,
+    agent_name: str,
+    content: str,
+) -> MemoryNote | None:
+    note = await session.get(MemoryNote, note_id)
+    if note is None or not note.active or note.agent_name != agent_name or note.customer_id != customer_id:
+        return None
+    note.content = content.strip()
+    await session.commit()
+    await session.refresh(note)
+    return note
+
+
+async def deactivate_note(session: AsyncSession, note_id: str, *, customer_id: str) -> MemoryNote | None:
+    note = await session.get(MemoryNote, note_id)
+    if note is None or note.customer_id != customer_id:
+        return None
+    note.active = False
+    await session.commit()
+    await session.refresh(note)
+    return note
+
+
+async def create_approval(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    conversation_id: str,
+    run_id: str | None,
+    action: str,
+    payload: dict,
+    summary: str,
+) -> Approval:
+    approval = Approval(
+        customer_id=customer_id,
+        agent_name=agent_name,
+        conversation_id=conversation_id,
+        run_id=run_id,
+        action=action,
+        payload=payload,
+        summary=summary,
+        status="pending",
+    )
+    session.add(approval)
+    await session.commit()
+    await session.refresh(approval)
+    return approval
+
+
+async def list_approvals(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    status: str | None = None,
+    limit: int = 100,
+) -> list[Approval]:
+    stmt = select(Approval).where(Approval.customer_id == customer_id)
+    if status:
+        stmt = stmt.where(Approval.status == status)
+    stmt = stmt.order_by(Approval.created_at.desc()).limit(limit)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def create_reminder(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    user_id: str | None,
+    text: str,
+    due_at: datetime,
+) -> Reminder:
+    reminder = Reminder(
+        customer_id=customer_id,
+        agent_name=agent_name,
+        user_id=user_id,
+        text=text.strip(),
+        due_at=due_at,
+        status="pending",
+    )
+    session.add(reminder)
+    await session.commit()
+    await session.refresh(reminder)
+    return reminder
+
+
+async def list_reminders(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    agent_name: str,
+    user_id: str | None,
+    status: str | None = "pending",
+) -> list[Reminder]:
+    stmt = select(Reminder).where(
+        Reminder.customer_id == customer_id,
+        Reminder.agent_name == agent_name,
+    )
+    if user_id:
+        stmt = stmt.where(Reminder.user_id == user_id)
+    if status:
+        stmt = stmt.where(Reminder.status == status)
+    stmt = stmt.order_by(Reminder.due_at.asc())
+    result = await session.execute(stmt)
+    return list(result.scalars().all())

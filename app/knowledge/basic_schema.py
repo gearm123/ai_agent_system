@@ -1,0 +1,119 @@
+"""Parameter schemas for the five basic source tools.
+
+The source enum on a live declaration contains only the sources that agent may use.
+"""
+
+from __future__ import annotations
+
+OPERATIONS = ("search_knowledge", "search_items", "list_items", "read_item", "read_items")
+
+DESCRIPTIONS = {
+    "search_knowledge": (
+        "Search company documents by meaning. Use for questions about a topic, policy, procedure or content "
+        "when you don't know which document contains the answer. Returns the most relevant passages with their "
+        "source item, so you can cite them or read the full item."
+    ),
+    "search_items": (
+        "Find items in a data source by keywords and filters. Use when the user mentions specific names, "
+        "codes, numbers, senders or titles."
+    ),
+    "list_items": (
+        "List items in a data source by filters only (no keywords), with paging. Use to get ALL items matching "
+        "a condition, e.g. all files in a folder, all emails from last week, or the attachments of an email "
+        "(parent = the email's item_id)."
+    ),
+    "read_item": (
+        "Read the full content of one item as text, using an item_id returned by another tool. "
+        "Use when passages or snippets are not enough."
+    ),
+    "read_items": (
+        "Read several items at once (up to 5), e.g. to compare quotes or contracts. Total text is size-limited."
+    ),
+}
+
+
+def tool_name(operation: str, source: str) -> str:
+    return f"{operation}_{source}"
+
+
+def operation_of(name: str) -> str | None:
+    for operation in sorted(OPERATIONS, key=len, reverse=True):
+        if name.startswith(operation + "_"):
+            return operation
+    return None
+
+
+def source_of(name: str) -> str | None:
+    operation = operation_of(name)
+    if operation is None:
+        return None
+    return name[len(operation) + 1 :]
+
+
+def parameters(operation: str, sources: list[str]) -> dict:
+    enum = list(sources)
+    if operation == "search_knowledge":
+        return {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What you are looking for, in natural language"},
+                "sources": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": enum},
+                    "description": "Limit to these sources (default: all allowed)",
+                },
+                "date_from": {"type": "string", "description": "ISO date, optional"},
+                "date_to": {"type": "string", "description": "ISO date, optional"},
+                "item_type": {"type": "string", "description": "e.g. pdf, docx, email, web_page (optional)"},
+                "top_k": {"type": "integer", "description": "Number of passages, default 5, max 15"},
+            },
+            "required": ["query"],
+        }
+    if operation == "search_items":
+        return {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "enum": enum},
+                "query": {"type": "string", "description": "Keywords to match in names and content"},
+                "date_from": {"type": "string"},
+                "date_to": {"type": "string"},
+                "item_type": {"type": "string"},
+                "parent": {"type": "string", "description": "Folder, mailbox or section to search in"},
+                "author": {"type": "string", "description": "Owner or sender"},
+                "limit": {"type": "integer", "description": "Default 10, max 50"},
+            },
+            "required": ["source", "query"],
+        }
+    if operation == "list_items":
+        return {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "enum": enum},
+                "parent": {"type": "string"},
+                "date_from": {"type": "string"},
+                "date_to": {"type": "string"},
+                "item_type": {"type": "string"},
+                "author": {"type": "string"},
+                "limit": {"type": "integer", "description": "Default 25, max 100"},
+                "cursor": {"type": "string", "description": "From the previous call, to get the next page"},
+            },
+            "required": ["source"],
+        }
+    if operation == "read_item":
+        return {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "enum": enum},
+                "item_id": {"type": "string"},
+                "max_chars": {"type": "integer", "description": "Optional limit, default 15000"},
+            },
+            "required": ["source", "item_id"],
+        }
+    return {
+        "type": "object",
+        "properties": {
+            "source": {"type": "string", "enum": enum},
+            "item_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+        },
+        "required": ["source", "item_ids"],
+    }

@@ -1,0 +1,80 @@
+"""Google Calendar API. Calls are synchronous; tools run them in a thread."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.config import Settings
+from app.connectors.google_workspace import delegated_service
+
+CALENDAR_SCOPE = ["https://www.googleapis.com/auth/calendar.readonly"]
+
+
+class CalendarClient:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._service = None
+
+    def configured(self) -> bool:
+        return self.settings.google_delegated
+
+    def search(
+        self,
+        query: str,
+        date_from: str | None,
+        date_to: str | None,
+        calendar_id: str,
+        limit: int,
+        page_token: str | None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        kwargs: dict[str, Any] = {
+            "calendarId": calendar_id or "primary",
+            "singleEvents": True,
+            "orderBy": "startTime",
+            "maxResults": max(1, min(limit, 50)),
+        }
+        if query:
+            kwargs["q"] = query
+        if date_from:
+            kwargs["timeMin"] = f"{date_from}T00:00:00Z"
+        if date_to:
+            kwargs["timeMax"] = f"{date_to}T23:59:59Z"
+        if page_token:
+            kwargs["pageToken"] = page_token
+        response = self._api().events().list(**kwargs).execute()
+        return [_event(item) for item in response.get("items") or []], response.get("nextPageToken")
+
+    def read(self, event_id: str, calendar_id: str) -> dict[str, Any]:
+        item = self._api().events().get(calendarId=calendar_id or "primary", eventId=event_id).execute()
+        return _event(item)
+
+    def _api(self):
+        if self._service is None:
+            self._service = delegated_service(self.settings, CALENDAR_SCOPE, "calendar", "v3")
+        return self._service
+
+
+def _event(item: dict[str, Any]) -> dict[str, Any]:
+    start = (item.get("start") or {}).get("dateTime") or (item.get("start") or {}).get("date") or ""
+    end = (item.get("end") or {}).get("dateTime") or (item.get("end") or {}).get("date") or ""
+    organizer = (item.get("organizer") or {}).get("email") or ""
+    attendees = [
+        person.get("email") or person.get("displayName") or ""
+        for person in item.get("attendees") or []
+    ]
+    lines = [
+        item.get("summary") or "",
+        f"Start: {start}",
+        f"End: {end}",
+        f"Location: {item.get('location') or ''}",
+        f"Organizer: {organizer}",
+        "Attendees: " + ", ".join(person for person in attendees if person),
+        item.get("description") or "",
+    ]
+    return {
+        "id": item.get("id"),
+        "name": item.get("summary") or "(no title)",
+        "date": start[:10],
+        "author": organizer,
+        "text": "\n".join(line for line in lines if line),
+    }

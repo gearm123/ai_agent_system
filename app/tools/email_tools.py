@@ -1,0 +1,96 @@
+"""Email tools. Sending waits for approval. Reading returns an error when IMAP is not configured."""
+
+from __future__ import annotations
+
+import asyncio
+
+from app.connectors.imap_smtp import MailClient, MailNotConfigured
+from app.core.registry import Registry, ToolSpec
+from app.core.types import ToolContext
+
+
+def register(registry: Registry) -> None:
+    registry.register(ToolSpec(
+        name="email_send",
+        description="Send an email. This waits for human approval and does not send during the model turn.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "to": {"type": "string", "description": "Recipient address."},
+                "subject": {"type": "string", "description": "Subject line."},
+                "body": {"type": "string", "description": "Plain-text body."},
+                "cc": {"type": "string", "description": "Optional cc address."},
+            },
+            "required": ["to", "subject", "body"],
+        },
+        implementation=email_send,
+        side_effect=True,
+    ))
+    registry.register(ToolSpec(
+        name="email_draft_reply",
+        description="Store a reply draft in the conversation. Does not send the email.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "message_id": {"type": "string", "description": "Id of the email being answered."},
+                "body": {"type": "string", "description": "Draft reply text."},
+            },
+            "required": ["message_id", "body"],
+        },
+        implementation=email_draft_reply,
+    ))
+
+
+def _client(ctx: ToolContext) -> MailClient:
+    return MailClient(ctx.settings)
+
+
+async def email_list_messages(
+    ctx: ToolContext,
+    folder: str = "INBOX",
+    unread_only: bool = True,
+    max_results: int = 20,
+) -> dict:
+    try:
+        messages = await asyncio.to_thread(_client(ctx).list_messages, folder, unread_only, max_results)
+    except MailNotConfigured:
+        return {"error": "Email is not configured"}
+    except Exception as exc:
+        return {"error": f"Email list failed: {exc}"}
+    return {"messages": messages}
+
+
+async def email_read_message(ctx: ToolContext, message_id: str) -> dict:
+    try:
+        return await asyncio.to_thread(_client(ctx).read_message, message_id)
+    except MailNotConfigured:
+        return {"error": "Email is not configured"}
+    except Exception as exc:
+        return {"error": f"Email read failed: {exc}"}
+
+
+async def email_get_attachment_text(ctx: ToolContext, message_id: str, attachment_name: str) -> dict:
+    try:
+        return await asyncio.to_thread(_client(ctx).attachment_text, message_id, attachment_name)
+    except MailNotConfigured:
+        return {"error": "Email is not configured"}
+    except Exception as exc:
+        return {"error": f"Attachment read failed: {exc}"}
+
+
+async def email_send(ctx: ToolContext, to: str, subject: str, body: str, cc: str | None = None) -> dict:
+    try:
+        return await asyncio.to_thread(_client(ctx).send, to=to, subject=subject, body=body, cc=cc)
+    except MailNotConfigured:
+        return {"error": "Email sending is not configured"}
+    except Exception as exc:
+        return {"error": f"Email send failed: {exc}"}
+
+
+async def email_draft_reply(ctx: ToolContext, message_id: str, body: str) -> dict:
+    return {
+        "message_id": message_id,
+        "body": body,
+        "status": "draft",
+        "note": "Draft stored with this tool result. It was not sent.",
+    }

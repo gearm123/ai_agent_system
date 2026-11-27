@@ -1,0 +1,151 @@
+"""Register search_knowledge, search_items, list_items, read_item and read_items for each source."""
+
+from __future__ import annotations
+
+from app.core.registry import Registry, ToolSpec
+from app.core.types import ToolContext
+from app.knowledge.access import DATA_SOURCES
+from app.tools.basic import drive, email, gmail, google_calendar, outlook_calendar, outlook_mail, uploads, website
+from app.tools.basic.common import read_items, search_knowledge
+from app.knowledge.basic_schema import DESCRIPTIONS, parameters, tool_name
+
+_SEARCH = {
+    "drive": drive.search_items,
+    "email": email.search_items,
+    "website": website.search_items,
+    "uploads": uploads.search_items,
+    "gmail": gmail.search_items,
+    "google_calendar": google_calendar.search_items,
+    "outlook_mail": outlook_mail.search_items,
+    "outlook_calendar": outlook_calendar.search_items,
+}
+_LIST = {
+    "drive": drive.list_items,
+    "email": email.list_items,
+    "website": website.list_items,
+    "uploads": uploads.list_items,
+    "gmail": gmail.list_items,
+    "google_calendar": google_calendar.list_items,
+    "outlook_mail": outlook_mail.list_items,
+    "outlook_calendar": outlook_calendar.list_items,
+}
+_READ = {
+    "drive": drive.read_item,
+    "email": email.read_item,
+    "website": website.read_item,
+    "uploads": uploads.read_item,
+    "gmail": gmail.read_item,
+    "google_calendar": google_calendar.read_item,
+    "outlook_mail": outlook_mail.read_item,
+    "outlook_calendar": outlook_calendar.read_item,
+}
+
+
+def register(registry: Registry) -> None:
+    for source in DATA_SOURCES:
+        registry.register(ToolSpec(
+            name=tool_name("search_knowledge", source),
+            description=DESCRIPTIONS["search_knowledge"],
+            parameters=parameters("search_knowledge", [source]),
+            implementation=_knowledge(source),
+        ))
+        registry.register(ToolSpec(
+            name=tool_name("search_items", source),
+            description=DESCRIPTIONS["search_items"],
+            parameters=parameters("search_items", [source]),
+            implementation=_search(source),
+        ))
+        registry.register(ToolSpec(
+            name=tool_name("list_items", source),
+            description=DESCRIPTIONS["list_items"],
+            parameters=parameters("list_items", [source]),
+            implementation=_list(source),
+        ))
+        registry.register(ToolSpec(
+            name=tool_name("read_item", source),
+            description=DESCRIPTIONS["read_item"],
+            parameters=parameters("read_item", [source]),
+            implementation=_read(source),
+        ))
+        registry.register(ToolSpec(
+            name=tool_name("read_items", source),
+            description=DESCRIPTIONS["read_items"],
+            parameters=parameters("read_items", [source]),
+            implementation=_reads(source),
+        ))
+
+
+def _knowledge(bound: str):
+    async def run(
+        ctx: ToolContext,
+        query: str,
+        sources: list[str] | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        item_type: str | None = None,
+        top_k: int | None = None,
+    ) -> dict:
+        if sources and bound not in sources:
+            return {"error": f"This tool searches {bound}."}
+        return await search_knowledge(
+            ctx,
+            source=bound,
+            query=query,
+            sources=sources,
+            date_from=date_from,
+            date_to=date_to,
+            item_type=item_type,
+            top_k=top_k,
+        )
+
+    return run
+
+
+def _search(bound: str):
+    async def run(ctx: ToolContext, query: str, source: str | None = None, **kwargs) -> dict:
+        refused = _refuse(bound, source)
+        if refused:
+            return refused
+        return await _SEARCH[bound](ctx, query=query, **kwargs)
+
+    return run
+
+
+def _list(bound: str):
+    async def run(ctx: ToolContext, source: str | None = None, **kwargs) -> dict:
+        refused = _refuse(bound, source)
+        if refused:
+            return refused
+        return await _LIST[bound](ctx, **kwargs)
+
+    return run
+
+
+def _read(bound: str):
+    async def run(ctx: ToolContext, item_id: str, source: str | None = None, max_chars: int | None = None) -> dict:
+        refused = _refuse(bound, source)
+        if refused:
+            return refused
+        return await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
+
+    return run
+
+
+def _reads(bound: str):
+    async def run(ctx: ToolContext, item_ids: list[str], source: str | None = None) -> dict:
+        refused = _refuse(bound, source)
+        if refused:
+            return refused
+
+        async def one(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
+            return await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
+
+        return await read_items(ctx, bound, item_ids, one)
+
+    return run
+
+
+def _refuse(bound: str, requested: str | None) -> dict | None:
+    if requested and requested != bound:
+        return {"error": f"This tool is for {bound}."}
+    return None

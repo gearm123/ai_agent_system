@@ -1,0 +1,32 @@
+"""Register every built-in tool."""
+
+from __future__ import annotations
+
+from app.core.registry import Registry
+from app.tools import (
+    approvals_tools,
+    company_api,
+    delegation,
+    drive,
+    email_tools,
+    extraction,
+    memory_tools,
+    reminders,
+    source_access,
+    utilities,
+    web,
+)
+
+
+def register_all(registry: Registry) -> None:
+    utilities.register(registry)
+    company_api.register(registry)
+    drive.register(registry)
+    extraction.register(registry)
+    source_access.register(registry)
+    email_tools.register(registry)
+    web.register(registry)
+    memory_tools.register(registry)
+    approvals_tools.register(registry)
+    delegation.register(registry)
+    reminders.register(registry)
