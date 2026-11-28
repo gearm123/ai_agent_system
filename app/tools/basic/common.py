@@ -178,7 +178,7 @@ def _paint(item: dict, row: SourceItem | None) -> dict:
 
 
 def _catalog_visible(ctx: ToolContext, source: str, row: SourceItem) -> bool:
-    if source == "drive":
+    if source == "drive" and ctx.settings.drive_folders:
         folder = (row.path or "").split("/")[0]
         return bool(folder) and folder in set(ctx.permissions.drive_folders)
     if source == "uploads" and ctx.permissions.enforce_customer_scope:
@@ -216,7 +216,7 @@ async def _summaries(session, customer_id: str, source: str, item_ids: list) -> 
 
 
 def _passage_allowed(ctx: ToolContext, row: dict) -> bool:
-    if row["source"] == "drive":
+    if row["source"] == "drive" and ctx.settings.drive_folders:
         folders = ctx.permissions.drive_folders
         return bool(folders) and row.get("folder") in folders
     if row["source"] == "uploads" and ctx.permissions.enforce_customer_scope:

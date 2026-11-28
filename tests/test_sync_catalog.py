@@ -99,6 +99,31 @@ async def test_sync_catalogs_changes_and_deletes(session, monkeypatch):
             "data": b"Salaries",
         }
     )
+    files.append(
+        {
+            "id": "plant-photo",
+            "name": "plant.jpg",
+            "folder": "Invoices",
+            "folder_id": "folder-invoices",
+            "mimeType": "image/jpeg",
+            "size": "1200",
+            "modifiedTime": "2026-03-01T10:00:00Z",
+            "data": b"jpeg",
+        }
+    )
+    files.append(
+        {
+            "id": "huge-archive",
+            "name": "archive.pdf",
+            "folder": "Invoices",
+            "folder_id": "folder-invoices",
+            "mimeType": "application/pdf",
+            "size": str(9 * 1024 * 1024),
+            "modifiedTime": "2026-03-01T10:00:00Z",
+            "text": "Too large to read.",
+            "data": b"Too large to read.",
+        }
+    )
     MemoryDrive.reset(files)
     install(monkeypatch)
     gemini = CatalogGemini([])
@@ -145,7 +170,19 @@ async def test_sync_catalogs_changes_and_deletes(session, monkeypatch):
     assert status.status == "ready"
     assert status.processed >= 1
     hidden = await session.get(SourceItem, ("acme_test", "drive", "secret-payroll"))
-    assert hidden is None
+    assert hidden is not None
+    assert hidden.path == "Payroll"
+    assert hidden.summary == ""
+    assert hidden.content_hash is None
+    payroll_chunks = await session.execute(select(KnowledgeChunk).where(KnowledgeChunk.item_id == "secret-payroll"))
+    assert payroll_chunks.scalars().all() == []
+    photo = await session.get(SourceItem, ("acme_test", "drive", "plant-photo"))
+    archive = await session.get(SourceItem, ("acme_test", "drive", "huge-archive"))
+    assert photo is not None and photo.summary == "" and photo.doc_type == "photo"
+    assert archive is not None and archive.summary == "" and archive.size_bytes == 9 * 1024 * 1024
+    assert all("payroll" not in (call.get("prompt") or "").lower() for call in gemini.extract_calls)
+    assert all("plant.jpg" not in (call.get("prompt") or "") for call in gemini.extract_calls)
+    assert all("archive.pdf" not in (call.get("prompt") or "") for call in gemini.extract_calls)
 
 
 @pytest.mark.asyncio
@@ -219,3 +256,61 @@ async def test_search_items_finds_a_scan_by_its_summary(session, monkeypatch):
     assert "error" in denied
     other = await registry.get("describe_source").implementation(ctx, source="email")
     assert "error" in other
+
+
+@pytest.mark.asyncio
+async def test_connected_drive_without_a_folder_map_is_cataloged(session, monkeypatch):
+    from app.agents.loader import load_agents
+    from app.companies import current_company, load_company
+    from app.db.repositories import save_customer, sync_agents
+    from app.knowledge.catalog import sources_section
+
+    await sync_agents(session)
+    await save_customer(
+        session,
+        customer_id="open_drive",
+        name="Open Drive",
+        agents=["office-assistant"],
+        sources=["drive"],
+    )
+    MemoryDrive.reset(
+        [
+            {
+                "id": "notes-1",
+                "name": "field-notes.txt",
+                "folder": "Research",
+                "folder_id": "folder-research",
+                "mimeType": "text/plain",
+                "modifiedTime": "2026-03-01T10:00:00Z",
+                "text": "Pump readings from the Haifa line.",
+                "data": b"Pump readings from the Haifa line.",
+            }
+        ]
+    )
+    install(monkeypatch)
+    gemini = CatalogGemini([])
+    report = await sync_customer(session, make_settings(), gemini, "open_drive", "drive")
+    assert report["sources"]["drive"]["processed"] == 1
+    assert gemini.extract_calls == []
+    assert gemini.embed_calls == []
+    row = await session.get(SourceItem, ("open_drive", "drive", "notes-1"))
+    assert row is not None
+    assert row.path == "Research"
+    assert row.summary == ""
+    assert row.doc_type == "txt"
+    company = await load_company(session, make_settings(), "open_drive")
+    token = current_company.set(company)
+    try:
+        registry = Registry()
+        register_all(registry)
+        text = await sources_section(
+            session,
+            agent=load_agents(registry)["office-assistant"],
+            customer_id="open_drive",
+            sources=["drive"],
+            context={},
+        )
+    finally:
+        current_company.reset(token)
+    assert "field-notes.txt" in text
+    assert "Research" in text

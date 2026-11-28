@@ -10,10 +10,11 @@ from app.knowledge.catalog import describe_view
 async def describe_source(ctx: ToolContext, source: str, path: str | None = None) -> dict:
     if source not in ctx.data_sources:
         return {"error": "This agent cannot access that source.", "allowed_sources": list(ctx.data_sources)}
-    if source == "drive" and not ctx.permissions.drive_folders:
+    limited = source == "drive" and bool(ctx.settings.drive_folders)
+    if limited and not ctx.permissions.drive_folders:
         return {"source": "drive", "folders": [], "entities": [], "recent": [], "note": "This agent has no Drive folders."}
     folder = (path or "").strip().strip("/").split("/")[0]
-    if source == "drive" and folder:
+    if limited and folder:
         denied = folder_allowed(ctx, folder)
         if denied:
             return denied
@@ -29,6 +30,6 @@ async def describe_source(ctx: ToolContext, source: str, path: str | None = None
         customer_id=ctx.customer_id,
         source=source,
         path=path,
-        drive_folders=list(ctx.permissions.drive_folders) if source == "drive" else None,
+        drive_folders=list(ctx.permissions.drive_folders) if limited else None,
         buyer=buyer,
     )

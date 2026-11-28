@@ -118,9 +118,16 @@ async def _query(
     if not client.configured():
         return {"error": "Drive is not configured"}
     try:
-        folder_ids = [client.folder_id(parent)] if parent else list(allowed_folder_ids(ctx).values())
+        if parent and ctx.settings.drive_folders:
+            folder_ids = [client.folder_id(parent)]
+        elif ctx.settings.drive_folders:
+            folder_ids = list(allowed_folder_ids(ctx).values())
+        else:
+            folder_ids = []
     except DriveNotConfigured as exc:
         return {"error": str(exc)}
+    if ctx.settings.drive_folders and not folder_ids:
+        return {"error": "This agent has no Drive folders."}
     if not folder_ids and not google_refresh():
         return {"error": "This agent has no Drive folders."}
     mime = _mime(item_type)

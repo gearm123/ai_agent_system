@@ -102,7 +102,7 @@ async def test_smart_search_uses_chunks_built_in_advance(session):
     registry = Registry()
     register(registry)
     ctx = context(
-        make_settings(),
+        make_settings(drive_folders_json='{"Knowledge":"folder-knowledge","Invoices":"folder-invoices"}'),
         session=session,
         gemini=embedder,
         customer_id="plant",

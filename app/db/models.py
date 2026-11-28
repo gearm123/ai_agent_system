@@ -434,6 +434,8 @@ class SourceItem(Base):
     key_dates: Mapped[dict] = mapped_column(JSON, default=dict)
     owner_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     item_date: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    mime_type: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

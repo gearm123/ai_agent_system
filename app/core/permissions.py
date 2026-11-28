@@ -20,7 +20,7 @@ def scoped_customer_id(ctx: ToolContext, requested: str | None) -> tuple[str | N
 
 
 def folder_allowed(ctx: ToolContext, folder_key: str | None) -> dict | None:
-    if not folder_key:
+    if not folder_key or not ctx.settings.drive_folders:
         return None
     allowed = set(ctx.permissions.drive_folders)
     if folder_key not in allowed:

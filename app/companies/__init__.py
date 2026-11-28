@@ -182,6 +182,19 @@ def company_drive_folders() -> dict[str, str]:
     return dict(company.drive_folders)
 
 
+def drive_folders_are_limited() -> bool:
+    """True when this company named the Drive folders agents may use.
+
+    A connected Drive with an empty map is cataloged from the account, and
+    agents that have the Drive source can use that catalog. Named folders
+    keep the per-agent allow list.
+    """
+    company = current_company.get()
+    if company is None:
+        return True
+    return bool(company.drive_folders)
+
+
 def company_microsoft_app() -> tuple[str, str, str, str]:
     """Tenant, client id, client secret, and mailbox for this company only."""
     company = current_company.get()

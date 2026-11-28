@@ -56,12 +56,27 @@ class MemoryDrive:
 
     @staticmethod
     def _meta(item: dict) -> dict:
-        return {
+        parents = [item["folder_id"]] if item.get("folder_id") else []
+        meta = {
             "id": item["id"],
             "name": item["name"],
             "mimeType": item.get("mimeType") or "text/plain",
             "modifiedTime": item.get("modifiedTime") or "2026-03-01T00:00:00Z",
+            "parents": parents,
         }
+        if item.get("size") is not None:
+            meta["size"] = item["size"]
+        return meta
+
+    def metadata(self, file_id: str) -> dict[str, Any]:
+        self.calls.append("metadata")
+        for item in self.files:
+            if item.get("folder_id") == file_id:
+                return {"id": file_id, "name": item.get("folder") or "Drive"}
+        for item in self.files:
+            if item["id"] == file_id:
+                return {"id": file_id, "name": item.get("name") or "Drive"}
+        return {"id": file_id, "name": "Drive"}
 
 
 def _query_matches(item: dict, query: str) -> bool:

@@ -1,7 +1,9 @@
 """Build each company's meaning index and file catalog.
 
 A scheduled run keeps it current. Connecting a source, or changing its folders,
-queues a run immediately.
+queues a run immediately. Drive listings become a metadata catalog for every
+file. Download, summary, entity extraction, and embeddings run only for
+documents within the size limit whose parent is a chosen folder.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from app.knowledge.catalog import (
     describe_item,
     known_item_ids,
     save_catalog,
+    save_listing,
 )
 from app.connectors.google_drive import GoogleDriveClient
 from app.connectors.imap_smtp import MailClient
@@ -41,9 +44,23 @@ from app.tools.web import _is_public_url
 
 logger = logging.getLogger(__name__)
 
-FILE_LIMIT = 20
 MAIL_LIMIT = 30
 PAGE_LIMIT = 5
+METADATA_LIMIT = 50000
+CONTENT_BYTES = 8 * 1024 * 1024
+FOLDER_MIME = "application/vnd.google-apps.folder"
+DOCUMENT_MIMES = {
+    "application/pdf",
+    "text/csv",
+    "text/plain",
+    "text/markdown",
+    "application/vnd.google-apps.document",
+    "application/vnd.google-apps.spreadsheet",
+    "application/vnd.google-apps.presentation",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
 
 
 async def sync_customer(
@@ -78,8 +95,9 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
     started = utcnow()
     await _status(session, customer_id, source, "running", 0, 0, 0, None, started, processed=0, failed=0, finish=False)
     try:
+        truncated = False
         if source == "drive":
-            entries = await asyncio.to_thread(_drive_plan, settings)
+            entries, truncated = await asyncio.to_thread(_drive_plan, settings)
         else:
             entries = await _collect(settings, source, session, customer_id)
     except Exception as exc:
@@ -96,15 +114,28 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
     model = settings.gemini_model
     await _touch(session, customer_id, source, found, processed, failed, started)
     for entry in entries:
-        if source == "drive" and entry[1].get("id"):
-            seen.add(str(entry[1]["id"]))
-        try:
-            item = await asyncio.to_thread(_load_drive_file, settings, entry[0], entry[1]) if source == "drive" else entry
-        except Exception as exc:
-            logger.warning("Could not read a %s item: %s", source, exc)
-            failed += 1
-            await _touch(session, customer_id, source, found, processed, failed, started)
-            continue
+        if source == "drive":
+            listing = entry["listing"]
+            item_id = str(listing.get("item_id") or "")
+            if item_id:
+                seen.add(item_id)
+                await save_listing(session, customer_id=customer_id, source=source, item=listing)
+            if not entry["analyze"]:
+                processed += 1
+                if processed % 200 == 0:
+                    await _touch(session, customer_id, source, found, processed, failed, started)
+                continue
+            try:
+                item = await asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"])
+            except Exception as exc:
+                logger.warning("Could not read a %s item: %s", source, exc)
+                failed += 1
+                await _touch(session, customer_id, source, found, processed, failed, started)
+                continue
+            item["size"] = listing.get("size")
+            item["listing_mime"] = listing.get("listing_mime")
+        else:
+            item = entry
         item_id = str(item.get("item_id") or "")
         if not item_id:
             failed += 1
@@ -191,6 +222,7 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
         "removed": len(removed_ids),
         "processed": processed,
         "failed": failed,
+        "truncated": truncated,
     }
     await _status(
         session,
@@ -226,17 +258,98 @@ async def _collect(settings: Settings, source: str, session: AsyncSession, custo
     return []
 
 
-def _drive_plan(settings: Settings) -> list[tuple[str, dict]]:
+def _drive_plan(settings: Settings) -> tuple[list[dict], bool]:
+    """List every file. Mark the ones that also get content analysis."""
     client = GoogleDriveClient(settings)
     if not client.configured():
         raise RuntimeError("Drive is not configured")
+    chosen = {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id}
+    query = f"trashed = false and mimeType != '{FOLDER_MIME}'"
+    files: list[dict] = []
+    token = None
+    while len(files) < METADATA_LIMIT:
+        page, token = client.query_page(query, min(100, METADATA_LIMIT - len(files)), token)
+        files.extend(page)
+        if not token or not page:
+            token = None
+            break
+    truncated = bool(token)
+    names: dict[str, str] = {}
     plan = []
-    for folder, folder_id in settings.drive_folders.items():
-        for meta in client.list_folder(folder_id, FILE_LIMIT):
-            if meta.get("mimeType") == "application/vnd.google-apps.folder":
-                continue
-            plan.append((folder, meta))
-    return plan
+    for meta in files[:METADATA_LIMIT]:
+        parents = [str(item) for item in (meta.get("parents") or []) if item]
+        parent = next((item for item in parents if item in chosen), parents[0] if parents else "")
+        if parent in chosen:
+            folder = chosen[parent]
+        elif parent:
+            if parent not in names:
+                try:
+                    names[parent] = str(client.metadata(parent).get("name") or "Drive")
+                except Exception:
+                    names[parent] = "Drive"
+            folder = names[parent] or "Drive"
+        else:
+            folder = "Drive"
+        name = meta.get("name") or meta.get("id") or ""
+        mime = meta.get("mimeType") or ""
+        size = _file_size(meta)
+        listing = {
+            "item_id": meta.get("id"),
+            "name": name or meta.get("id"),
+            "folder": folder,
+            "path": folder,
+            "item_date": (meta.get("modifiedTime") or "")[:10] or None,
+            "item_type": _listing_type(name, mime),
+            "listing_mime": mime,
+            "size": size,
+        }
+        plan.append(
+            {
+                "listing": listing,
+                "analyze": _should_analyze(name, mime, size, parent, chosen),
+                "folder": folder,
+                "meta": meta,
+            }
+        )
+    return plan, truncated
+
+
+def _file_size(meta: dict) -> int | None:
+    raw = meta.get("size")
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_document(name: str, mime: str) -> bool:
+    if mime in DOCUMENT_MIMES or mime.startswith("text/"):
+        return True
+    lowered = name.lower()
+    return lowered.endswith((".pdf", ".txt", ".csv", ".md", ".docx", ".xlsx", ".pptx"))
+
+
+def _should_analyze(name: str, mime: str, size: int | None, parent: str, chosen: dict[str, str]) -> bool:
+    if not parent or parent not in chosen:
+        return False
+    if not _is_document(name, mime):
+        return False
+    if size is not None and size > CONTENT_BYTES:
+        return False
+    return True
+
+
+def _listing_type(name: str, mime: str) -> str:
+    kind = _kind(name, mime)
+    if kind:
+        return kind
+    if mime.startswith("image/"):
+        return "photo"
+    if "presentation" in mime or name.lower().endswith(".pptx"):
+        return "slides"
+    return "other"
 
 
 def _load_drive_file(settings: Settings, folder: str, meta: dict) -> dict:

@@ -84,7 +84,7 @@ class GoogleDriveClient:
         kwargs: dict[str, Any] = {
             "q": query,
             "pageSize": max(1, min(page_size, 100)),
-            "fields": "nextPageToken, files(id,name,mimeType,modifiedTime,parents,owners(displayName,emailAddress))",
+            "fields": "nextPageToken, files(id,name,mimeType,size,modifiedTime,parents,owners(displayName,emailAddress))",
             "supportsAllDrives": True,
             "includeItemsFromAllDrives": True,
         }

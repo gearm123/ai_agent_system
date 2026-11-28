@@ -19,6 +19,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.companies import drive_folders_are_limited
 from app.config import Settings
 from app.core.types import AgentConfig
 from app.db.models import SourceItem, SourceMap, SourceSync, UploadedItem, utcnow
@@ -191,6 +192,36 @@ def _names(value) -> list[str]:
     return names
 
 
+async def save_listing(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    source: str,
+    item: dict,
+) -> None:
+    """Store name, folder, type, size, and date from a listing. Does not read the file."""
+    item_id = str(item["item_id"])
+    row = await session.get(SourceItem, (customer_id, source, item_id))
+    if row is None:
+        row = SourceItem(customer_id=customer_id, source=source, item_id=item_id, summary="", doc_type="other")
+        row.entities = {"organizations": [], "people": [], "numbers": []}
+        row.key_dates = {}
+        session.add(row)
+    row.name = str(item.get("name") or item_id)[:500]
+    row.path = item_path(item)[:500]
+    row.item_date = item.get("item_date")
+    row.owner_id = item.get("owner_id")
+    if item.get("listing_mime"):
+        row.mime_type = str(item["listing_mime"])[:200]
+    if "size" in item:
+        row.size_bytes = item.get("size")
+    if not row.content_hash:
+        row.doc_type = str(item.get("item_type") or "other")[:32]
+    row.updated_at = utcnow()
+    flag_modified(row, "entities")
+    flag_modified(row, "key_dates")
+
+
 async def save_catalog(
     session: AsyncSession,
     *,
@@ -213,6 +244,10 @@ async def save_catalog(
     row.key_dates = entry.get("key_dates") or {}
     row.owner_id = item.get("owner_id")
     row.item_date = item.get("item_date")
+    if item.get("listing_mime"):
+        row.mime_type = str(item["listing_mime"])[:200]
+    if "size" in item:
+        row.size_bytes = item.get("size")
     row.content_hash = content_hash
     row.updated_at = utcnow()
     flag_modified(row, "entities")
@@ -394,7 +429,8 @@ async def _source_section(session, *, agent: AgentConfig, customer_id: str, sour
     status = sync.status if sync else "idle"
     updated = stored.updated_at.isoformat() if stored is not None and stored.updated_at else ""
     folders = tuple(agent.permissions.drive_folders)
-    key = (customer_id, agent.name, source, status, sync.items if sync else 0, sync.processed if sync else 0, sync.failed if sync else 0, updated, folders, buyer)
+    limited = drive_folders_are_limited()
+    key = (customer_id, agent.name, source, status, sync.items if sync else 0, sync.processed if sync else 0, sync.failed if sync else 0, updated, folders, limited, buyer)
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
@@ -426,8 +462,9 @@ async def _render_source(session, agent, customer_id, source, buyer, sync: Sourc
         for row in rows:
             place = f" ({row.path})" if row.path else ""
             kind = f" [{row.doc_type}]" if row.doc_type else ""
+            size = _size_text(row.size_bytes)
             summary = f" {row.summary}" if row.summary else ""
-            lines.append(f"  - {row.name}{place}{kind}{summary}".rstrip())
+            lines.append(f"  - {row.name}{place}{kind}{size}{summary}".rstrip())
         return "\n".join(lines)
     descriptions = {}
     if stored is not None and isinstance(stored.body, dict) and not buyer:
@@ -455,8 +492,9 @@ async def _visible_rows(session, agent: AgentConfig, customer_id: str, source: s
     )
     rows = []
     allowed = set(agent.permissions.drive_folders)
+    limited = source == "drive" and drive_folders_are_limited()
     for row in result.scalars().all():
-        if source == "drive":
+        if limited:
             folder = (row.path or "").split("/")[0]
             if not allowed or folder not in allowed:
                 continue
@@ -488,6 +526,16 @@ def _group(rows: list[SourceItem], descriptions: dict[str, str]) -> dict:
             }
         )
     return {"folders": folders, "entities": _entities(rows), "recent": _recent(rows, 10)}
+
+
+def _size_text(size: int | None) -> str:
+    if size is None:
+        return ""
+    if size < 1024:
+        return f" {size} B"
+    if size < 1024 * 1024:
+        return f" {round(size / 1024)} KB"
+    return f" {size / (1024 * 1024):.1f} MB"
 
 
 def _folder_text(folder: dict) -> str:
