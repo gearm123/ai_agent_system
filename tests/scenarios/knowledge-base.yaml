@@ -1,0 +1,14 @@
+- name: a question with no matching document is not invented
+  agent: knowledge-base
+  company: acme_test
+  user: dana
+  message: What is the policy for company cars?
+  fake_gemini:
+    - call: search_knowledge_drive
+      args:
+        query: company cars
+    - text: I could not find a company-car policy in the documents I can read.
+  expect:
+    tools_called: [search_knowledge_drive]
+    tools_not_called: [email_send]
+    answer_contains_facts: ["could not find"]

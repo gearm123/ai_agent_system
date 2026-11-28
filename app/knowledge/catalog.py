@@ -412,7 +412,7 @@ async def _render_source(session, agent, customer_id, source, buyer, sync: Sourc
         found = sync.items if sync else 0
         processed = sync.processed if sync else 0
         if status == "running" and found:
-            return f"{label}: indexing in progress ({processed} of {found} files); results may be incomplete."
+            return f"{label}: indexing in progress ({processed:,} of {found:,} files); results may be incomplete."
         return f"{label}: indexing in progress; results may be incomplete."
     if status in {"failed", "error"}:
         return f"{label}: unavailable."

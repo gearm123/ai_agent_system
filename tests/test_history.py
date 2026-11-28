@@ -35,7 +35,7 @@ def test_staff_message_is_shown_as_a_team_member():
     trimmed = trim_history(rows, limit=2)
     assert trimmed[0].role == "staff"
     contents = to_gemini_contents(trimmed)
-    assert contents[0].role == "user"
+    assert contents[0].role == "model"
     assert contents[0].parts[0].text == "[Team member Dana]: We'll look at the refund."
 
 

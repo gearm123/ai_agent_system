@@ -1,0 +1,74 @@
+name: tests
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Run the live Gemini and Drive suite
+        type: boolean
+        default: false
+
+jobs:
+  deterministic:
+    if: github.event_name == 'push' || inputs.live == false
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agents
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt pytest-cov
+      - name: Deterministic suite
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/agents
+        run: python -m pytest -q --tb=line -m "not live and not ui" --cov=app --cov-report=term-missing
+      - name: Isolation, secrets, and snapshots must pass
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/agents
+        run: python -m pytest -q --tb=short tests/test_isolation.py tests/test_gemini_input.py
+
+  ui:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt pytest-playwright && python -m playwright install --with-deps chromium
+      - name: UI suite
+        run: python -m pytest -q --tb=line -m ui
+
+  live:
+    if: github.event_name == 'workflow_dispatch' && inputs.live
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Live suite
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LIVE_GOOGLE_REFRESH_TOKEN: ${{ secrets.LIVE_GOOGLE_REFRESH_TOKEN }}
+          LIVE_TOKEN_BUDGET: ${{ secrets.LIVE_TOKEN_BUDGET }}
+        run: python -m pytest -q --tb=short -m live

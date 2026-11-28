@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -27,8 +30,29 @@ def make_settings(**overrides) -> Settings:
     return Settings(_env_file=None, **values)
 
 
+def _external_database_url() -> str | None:
+    return os.environ.get("TEST_DATABASE_URL") or None
+
+
+async def _prepare_schema(engine, url: str) -> None:
+    async with engine.begin() as connection:
+        if url.startswith("postgresql"):
+            await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        await connection.run_sync(Base.metadata.drop_all)
+        await connection.run_sync(Base.metadata.create_all)
+
+
 @pytest.fixture
 async def session():
+    external = _external_database_url()
+    if external:
+        engine = create_async_engine(external)
+        await _prepare_schema(engine, external)
+        factory = make_session_factory(engine)
+        async with factory() as db:
+            yield db
+        await engine.dispose()
+        return
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
@@ -44,12 +68,19 @@ async def session():
 
 @pytest.fixture
 async def api(tmp_path):
-    database = (tmp_path / "test.db").as_posix()
-    settings = make_settings(database_url=f"sqlite+aiosqlite:///{database}")
+    external = _external_database_url()
+    if external:
+        settings = make_settings(database_url=external)
+    else:
+        database = (tmp_path / "test.db").as_posix()
+        settings = make_settings(database_url=f"sqlite+aiosqlite:///{database}")
     application = create_app(settings)
     engine = make_engine(settings)
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
+    if external:
+        await _prepare_schema(engine, external)
+    else:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
     await engine.dispose()
     async with application.router.lifespan_context(application):
         transport = ASGITransport(app=application)

@@ -1,0 +1,9 @@
+Invoice 557
+Supplier: Alumco Ltd
+Invoice number: 557
+PO reference: PO-557
+Currency: ILS
+Total: 48,200
+Issue date: 2026-02-14
+Due date: 2026-03-14
+The purchase order total is 46,346 ILS. This invoice is 4% above the purchase order.

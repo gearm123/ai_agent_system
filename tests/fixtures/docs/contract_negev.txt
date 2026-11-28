@@ -1,0 +1,5 @@
+Framework contract between Acme Test and Negev Plastics.
+Renewal date: 2026-09-01
+Notice period: 30 days
+Notice must be given by 2026-08-02.
+Unusual termination clause: either party may terminate within 7 days if a named key person leaves the supplier.

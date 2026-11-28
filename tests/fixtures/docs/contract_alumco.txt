@@ -1,0 +1,5 @@
+Supply agreement between Acme Test and Alumco Ltd.
+Renewal date: 2027-03-01
+Notice period: 60 days
+Notice must be given by 2026-12-31.
+Termination: either party may end the agreement at renewal by written notice.

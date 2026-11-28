@@ -36,13 +36,10 @@ def build_system_instruction(agent: AgentConfig, settings: Settings, notes: list
 
 
 def insert_data_sources(text: str, section: str) -> str:
-    """Place the source map after the company details and before the shared rules and notes."""
+    """Place the source map after the shared rules and before the notes."""
     if not section:
         return text
     block = f"\n\n{section}"
-    marker = f"\n\n{BASE_RULES}"
-    if marker in text:
-        return text.replace(marker, block + marker, 1)
     notes = "\n\nRelevant notes:\n"
     if notes in text:
         return text.replace(notes, block + notes, 1)
@@ -106,4 +103,13 @@ async def load_notes(
             if note.id not in seen:
                 extra.append(note)
                 seen.add(note.id)
-    return recent + extra
+    chosen: list[MemoryNote] = []
+    seen_ids: set[str] = set()
+    for note in extra + recent:
+        if note.id in seen_ids:
+            continue
+        chosen.append(note)
+        seen_ids.add(note.id)
+        if len(chosen) >= limit:
+            break
+    return chosen

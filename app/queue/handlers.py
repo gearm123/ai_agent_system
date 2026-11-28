@@ -163,7 +163,13 @@ async def handle_fire_reminder(session: AsyncSession, payload: dict, ctx: Worker
         max_attempts=1,
         commit=False,
     )
-    reminder.status = "sent"
+    if reminder.recurrence:
+        from app.tools.reminders import advance_due
+
+        reminder.due_at = advance_due(reminder.due_at, reminder.recurrence, utcnow())
+        reminder.status = "pending"
+    else:
+        reminder.status = "sent"
     await session.commit()
 
 

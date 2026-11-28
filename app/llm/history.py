@@ -19,7 +19,8 @@ def trim_history(messages: list[Any], limit: int) -> list[Any]:
     """
     if limit <= 0:
         return []
-    window = list(messages) if len(messages) <= limit else list(messages[-limit:])
+    visible = [message for message in messages if getattr(message, "type", None) != "note"]
+    window = list(visible) if len(visible) <= limit else list(visible[-limit:])
     while window and not _is_user_turn(window[0]):
         window.pop(0)
     return window
@@ -80,7 +81,7 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
     if role == "staff" and kind == "text":
         name = str(content.get("author_name") or content.get("author_id") or "Team")
         body = str(content.get("text") or "")
-        return "user", types.Part.from_text(text=f"[Team member {name}]: {body}")
+        return "model", types.Part.from_text(text=f"[Team member {name}]: {body}")
     if role == "model" and kind == "text":
         return "model", types.Part.from_text(text=str(content.get("text") or ""))
     if role == "model" and kind == "function_call":

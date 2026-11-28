@@ -1,0 +1,4 @@
+Returns procedure
+A customer may return unused goods within 14 days.
+Receipts are required over 100 ILS.
+Refunds go back to the original payment method.

@@ -1,0 +1,8 @@
+Invoice 102
+Supplier: Alumco Ltd
+Invoice number: 102
+PO reference: PO-102
+Currency: ILS
+Total: 8,400
+Issue date: 2026-01-18
+The amount matches purchase order PO-102 exactly.

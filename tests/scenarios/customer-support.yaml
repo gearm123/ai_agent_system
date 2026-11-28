@@ -1,0 +1,11 @@
+- name: asking for a person escalates without calling the model
+  agent: customer-support
+  company: acme_test
+  user: dana
+  message: אני רוצה נציג
+  fake_gemini: []
+  expect:
+    tools_called: []
+    gemini_calls: 0
+    status: with_human
+    answer_contains_facts: []

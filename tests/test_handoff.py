@@ -27,6 +27,7 @@ def test_keyword_detector_matches_the_handoff_phrases():
     assert message_asks_for_a_person("Please get me a representative")
     assert message_asks_for_a_person("אני רוצה נציג")
     assert not message_asks_for_a_person("Where is order ORD-2401?")
+    assert not message_asks_for_a_person("What is the human resources policy?")
 
 
 async def _support(session, user_id: str = "dana", role: str = "support", name: str = "Dana") -> None:

@@ -1,0 +1,221 @@
+"""Sync builds a catalog and a source map, and skips files that did not change."""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select
+
+from app.core.registry import Registry
+from app.core.types import ToolContext, AgentPermissions
+from app.db.models import Job, KnowledgeChunk, SourceItem, SourceMap, SourceSync
+from app.knowledge.sync import sync_customer
+from app.tools import register_all
+from tests.conftest import make_settings
+from tests.fakes import FakeGemini
+from tests.fixtures.library import INVOICE_101, drive_files
+from tests.support.drive import MemoryDrive, install
+from tests.support.factory import seed_companies
+
+
+class CatalogGemini(FakeGemini):
+    async def structured_extract(self, **kwargs):
+        self.extract_calls.append(kwargs)
+        prompt = kwargs.get("prompt") or ""
+        name = ""
+        for line in prompt.splitlines():
+            if line.startswith("Name:"):
+                name = line.split(":", 1)[1].strip().lower()
+                break
+        if "scan_0042" in name or kwargs.get("data"):
+            summary = "Scanned Alumco invoice, file scan_0042.pdf."
+            doc_type = "invoice"
+            orgs = ["Alumco Ltd"]
+        elif name.startswith("quote"):
+            summary = "Supplier quote."
+            doc_type = "quote"
+            orgs = []
+        elif name.startswith("contract"):
+            summary = "Contract with renewal and notice dates."
+            doc_type = "contract"
+            orgs = []
+        elif name.startswith("returns") or name.startswith("vacation"):
+            summary = "Company policy."
+            doc_type = "policy"
+            orgs = []
+        else:
+            summary = "Supplier invoice."
+            doc_type = "invoice"
+            orgs = ["Alumco Ltd"] if "Alumco" in prompt else []
+        return {
+            "summary": summary,
+            "doc_type": doc_type,
+            "organizations": orgs,
+            "people": [],
+            "document_numbers": ["557"] if "557" in prompt else [],
+            "issue_date": "2026-02-14" if "557" in prompt else "",
+            "due_date": "",
+            "start_date": "",
+            "end_date": "",
+            "description": "Folder of supplier documents.",
+        }
+
+
+@pytest.mark.asyncio
+async def test_enabling_a_source_queues_an_initial_sync(api):
+    client, application = api
+    saved = await client.put(
+        "/customers/north",
+        headers={"X-API-Key": "test-key"},
+        json={"name": "North", "agents": ["office-assistant"], "sources": ["uploads"]},
+    )
+    assert saved.status_code == 200
+    async with application.state.session_factory() as session:
+        jobs = list(
+            (
+                await session.execute(
+                    select(Job).where(Job.customer_id == "north", Job.kind == "sync_knowledge")
+                )
+            ).scalars()
+        )
+        status = await session.get(SourceSync, ("north", "uploads"))
+    assert jobs
+    assert jobs[0].payload["source"] == "uploads"
+    assert status.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_sync_catalogs_changes_and_deletes(session, monkeypatch):
+    await seed_companies(session)
+    files = drive_files()
+    files.append(
+        {
+            "id": "secret-payroll",
+            "name": "payroll.txt",
+            "folder": "Payroll",
+            "folder_id": "folder-secret",
+            "mimeType": "text/plain",
+            "modifiedTime": "2026-03-01T10:00:00Z",
+            "text": "Salaries",
+            "data": b"Salaries",
+        }
+    )
+    MemoryDrive.reset(files)
+    install(monkeypatch)
+    gemini = CatalogGemini([])
+    settings = make_settings()
+    first = await sync_customer(session, settings, gemini, "acme_test", "drive")
+    assert first["sources"]["drive"]["changed"] >= 1
+    rows = list(
+        (
+            await session.execute(select(SourceItem).where(SourceItem.customer_id == "acme_test"))
+        ).scalars()
+    )
+    by_name = {row.name: row for row in rows}
+    assert by_name["invoice_557.txt"].doc_type == "invoice"
+    assert "557" in (by_name["invoice_557.txt"].entities or {}).get("numbers", [])
+    assert by_name["scan_0042.pdf"].summary.startswith("Scanned Alumco")
+    scan_call = next(call for call in gemini.extract_calls if "scan_0042" in (call.get("prompt") or "") or call.get("data"))
+    assert scan_call.get("data")
+    assert "Name:" in gemini.extract_calls[0]["prompt"]
+    assert len(gemini.extract_calls[0]["prompt"]) < 8000
+    stored = await session.get(SourceMap, ("acme_test", "drive"))
+    assert stored.body["folders"]
+    assert any(folder["path"] == "Invoices" for folder in stored.body["folders"])
+    assert stored.body["recent"]
+    embeds_after_first = len(gemini.embed_calls)
+    extracts_after_first = len(gemini.extract_calls)
+    second = await sync_customer(session, settings, gemini, "acme_test", "drive")
+    assert second["sources"]["drive"]["changed"] == 0
+    assert len(gemini.embed_calls) == embeds_after_first
+    assert len(gemini.extract_calls) == extracts_after_first
+    for item in MemoryDrive.files:
+        if item["id"] == "inv-101":
+            item["text"] = INVOICE_101 + "\nAmended total note."
+            item["data"] = item["text"].encode()
+    third = await sync_customer(session, settings, gemini, "acme_test", "drive")
+    assert third["sources"]["drive"]["changed"] == 1
+    MemoryDrive.files = [item for item in MemoryDrive.files if item["id"] != "inv-102"]
+    fourth = await sync_customer(session, settings, gemini, "acme_test", "drive")
+    assert fourth["sources"]["drive"]["removed"] == 1
+    gone = await session.get(SourceItem, ("acme_test", "drive", "inv-102"))
+    assert gone is None
+    chunks = await session.execute(select(KnowledgeChunk).where(KnowledgeChunk.item_id == "inv-102"))
+    assert chunks.scalars().all() == []
+    status = await session.get(SourceSync, ("acme_test", "drive"))
+    assert status.status == "ready"
+    assert status.processed >= 1
+    hidden = await session.get(SourceItem, ("acme_test", "drive", "secret-payroll"))
+    assert hidden is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_file_does_not_stop_the_sync(session, monkeypatch):
+    await seed_companies(session)
+    class Flaky(MemoryDrive):
+        def download(self, file_id, mime_type):
+            if file_id == "inv-103":
+                raise RuntimeError("network broke")
+            return super().download(file_id, mime_type)
+
+    MemoryDrive.reset(drive_files())
+    monkeypatch.setattr("app.knowledge.sync.GoogleDriveClient", Flaky)
+    gemini = CatalogGemini([])
+    report = await sync_customer(session, make_settings(), gemini, "acme_test", "drive")
+    assert report["sources"]["drive"]["failed"] >= 1
+    assert report["sources"]["drive"]["processed"] >= 1
+    status = await session.get(SourceSync, ("acme_test", "drive"))
+    assert status.status == "ready"
+    kept = await session.get(SourceItem, ("acme_test", "drive", "inv-557"))
+    assert kept is not None
+
+
+@pytest.mark.asyncio
+async def test_search_items_finds_a_scan_by_its_summary(session, monkeypatch):
+    await seed_companies(session)
+    MemoryDrive.reset(drive_files())
+    install(monkeypatch)
+    gemini = CatalogGemini([])
+    settings = make_settings()
+    await sync_customer(session, settings, gemini, "acme_test", "drive")
+    registry = Registry()
+    register_all(registry)
+    from app.companies import load_company, overlay
+
+    company = await load_company(session, settings, "acme_test")
+    bound = overlay(settings, company)
+    ctx = ToolContext(
+        agent_name="invoice-clerk",
+        customer_id="acme_test",
+        user_id="dana",
+        conversation_id="c",
+        run_id="r",
+        settings=bound,
+        session=session,
+        permissions=AgentPermissions(drive_folders=["Invoices", "Drafts"]),
+        context={},
+        delegation_depth=0,
+        gemini=gemini,
+        registry=registry,
+        agents={},
+        data_sources=["drive"],
+    )
+    found = await registry.get("search_items_drive").implementation(ctx, query="Alumco invoice", source="drive")
+    names = [item["name"] for item in found["items"]]
+    assert "scan_0042.pdf" in names
+    scan = next(item for item in found["items"] if item["name"] == "scan_0042.pdf")
+    assert scan["doc_type"] == "invoice"
+    assert "Alumco" in scan["summary"]
+    knowledge = await registry.get("search_knowledge_drive").implementation(
+        ctx, query="invoice 557 Alumco 48200"
+    )
+    names = [item["name"] for item in knowledge["passages"]]
+    assert "invoice_557.txt" in names
+    hit = next(item for item in knowledge["passages"] if item["name"] == "invoice_557.txt")
+    assert hit["item_id"] == "inv-557"
+    assert hit["summary"]
+    live = await registry.get("describe_source").implementation(ctx, source="drive", path="Invoices")
+    assert any(folder["path"] == "Invoices" and folder["count"] for folder in live["folders"])
+    denied = await registry.get("describe_source").implementation(ctx, source="drive", path="Payroll")
+    assert "error" in denied
+    other = await registry.get("describe_source").implementation(ctx, source="email")
+    assert "error" in other

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -20,12 +21,15 @@ STAFF_ROLES = {SUPPORT_ROLE, MANAGER_ROLE, "admin"}
 UNCLAIMED_SUPPORT_AFTER = timedelta(minutes=15)
 UNCLAIMED_MANAGER_AFTER = timedelta(minutes=30)
 
-_PERSON_PHRASES = ("נציג", "human", "representative", "talk to someone")
-
-
 def message_asks_for_a_person(text: str) -> bool:
     folded = text.casefold()
-    return any(phrase.casefold() in folded for phrase in _PERSON_PHRASES)
+    if "נציג" in folded:
+        return True
+    scrubbed = re.sub(r"(?<!\w)human\s+resources(?!\w)", " ", folded)
+    for phrase in ("human", "representative", "talk to someone"):
+        if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", scrubbed):
+            return True
+    return False
 
 
 def delivery_channels(settings: Settings) -> list[str]:
