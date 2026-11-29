@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -80,6 +81,9 @@ class MemoryDrive:
 
 
 def _query_matches(item: dict, query: str) -> bool:
+    parents = re.findall(r"'([^']+)' in parents", query)
+    if parents and item.get("folder_id") not in parents:
+        return False
     if "folder-invoices" in query and item.get("folder_id") != "folder-invoices":
         return False
     needle = ""

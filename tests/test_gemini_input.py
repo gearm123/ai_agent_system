@@ -54,6 +54,13 @@ def test_golden_system_instructions_match_the_agent_text(frozen):
         assert "{company_name}" not in text
 
 
+def test_the_signed_in_name_is_separate_from_the_company(frozen):
+    agents, _registry = _agents()
+    text = build_system_instruction(agents["office-assistant"], make_settings(), [], user_name="Gil")
+    assert "The person you are talking to is Gil." in text
+    assert "Demo Manufacturing Ltd" in text
+
+
 @pytest.mark.asyncio
 async def test_notes_stay_inside_the_company_and_the_limit(session):
     await seed_companies(session)
@@ -364,7 +371,13 @@ async def test_automatic_function_calling_is_disabled(monkeypatch):
     class Stub:
         aio = type("Aio", (), {"models": Models()})()
 
-    monkeypatch.setattr("app.llm.gemini_client.genai.Client", lambda api_key: Stub())
+    constructed = {}
+
+    def fake_client(api_key, **kwargs):
+        constructed.update(kwargs)
+        return Stub()
+
+    monkeypatch.setattr("app.llm.gemini_client.genai.Client", fake_client)
     from app.llm.gemini_client import GeminiClient
 
     client = GeminiClient(make_settings(gemini_api_key="gemini-test-secret"))
@@ -377,6 +390,7 @@ async def test_automatic_function_calling_is_disabled(monkeypatch):
     )
     config = captured["config"]
     assert config.automatic_function_calling.disable is True
+    assert constructed["http_options"].api_version == "v1beta"
     assert "gemini-test-secret" not in str(config)
 
 

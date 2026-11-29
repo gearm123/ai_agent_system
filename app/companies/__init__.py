@@ -33,6 +33,7 @@ class CompanyCredentials:
     company_api_base_url: str = ""
     company_api_token: str = ""
     drive_folders: dict[str, str] = field(default_factory=dict)
+    drive_scope: str = "selected"
     google_service_account_json: str = ""
     google_delegated_user: str = ""
     google_refresh_token: str = ""
@@ -80,6 +81,7 @@ def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
             "google_service_account_json": company.google_service_account_json,
             "google_delegated_user": company.google_delegated_user,
             "drive_folders_json": json.dumps(company.drive_folders),
+            "drive_scope": company.drive_scope or "selected",
             "imap_host": company.imap_host,
             "imap_user": company.imap_user,
             "imap_password": company.imap_password,
@@ -120,6 +122,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         company_api_base_url=(config.company_api_base_url if config else "") or "",
         company_api_token=secrets.get("company_api_token", ""),
         drive_folders=folders,
+        drive_scope=(config.drive_scope if config and config.drive_scope else "") or "selected",
         google_service_account_json=secrets.get("google_service_account_json", ""),
         google_delegated_user=(config.google_delegated_user if config else "") or "",
         google_refresh_token=_token(settings, google.refresh_token if google else ""),

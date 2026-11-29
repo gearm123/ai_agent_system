@@ -6,7 +6,7 @@ import asyncio
 
 from app.companies import google_refresh
 from app.connectors.google_drive import DriveNotConfigured, GoogleDriveClient
-from app.core.permissions import allowed_folder_ids, folder_allowed
+from app.core.permissions import allowed_folder_ids, drive_scope_of, folder_allowed
 from app.core.types import ToolContext
 from app.tools.basic.common import clamp, public_item
 from app.tools.drive import drive_read_file
@@ -114,22 +114,25 @@ async def _query(
     denied = folder_allowed(ctx, parent)
     if denied:
         return denied
+    scope = drive_scope_of(ctx.settings)
+    if scope == "none":
+        return {"error": "This company has not chosen Drive folders."}
     client = GoogleDriveClient(ctx.settings)
     if not client.configured():
         return {"error": "Drive is not configured"}
     try:
-        if parent and ctx.settings.drive_folders:
+        if parent and ctx.settings.drive_folders and scope == "selected":
             folder_ids = [client.folder_id(parent)]
-        elif ctx.settings.drive_folders:
+        elif scope == "selected":
             folder_ids = list(allowed_folder_ids(ctx).values())
         else:
             folder_ids = []
     except DriveNotConfigured as exc:
         return {"error": str(exc)}
-    if ctx.settings.drive_folders and not folder_ids:
+    if scope == "selected" and not folder_ids:
         return {"error": "This agent has no Drive folders."}
-    if not folder_ids and not google_refresh():
-        return {"error": "This agent has no Drive folders."}
+    if scope == "all" and not folder_ids and not google_refresh():
+        return {"error": "Drive is not configured"}
     mime = _mime(item_type)
     if item_type and mime is None:
         return {"items": []}

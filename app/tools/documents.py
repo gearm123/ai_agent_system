@@ -57,6 +57,31 @@ def extract_text_file(data: bytes) -> str:
     return data.decode("utf-8", errors="replace").strip()
 
 
+def notebook_text(data: bytes) -> str:
+    """Code and markdown from a notebook. Cell outputs are left out."""
+    import json
+
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError, TypeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    parts: list[str] = []
+    for cell in payload.get("cells") or []:
+        if not isinstance(cell, dict) or cell.get("cell_type") not in {"code", "markdown"}:
+            continue
+        source = cell.get("source") or ""
+        if isinstance(source, list):
+            source = "".join(str(item) for item in source)
+        source = str(source).strip()
+        if not source:
+            continue
+        label = "Code" if cell.get("cell_type") == "code" else "Note"
+        parts.append(f"{label}:\n{source}")
+    return "\n\n".join(parts)
+
+
 def _cell(value: Any) -> Any:
     if value is None:
         return None

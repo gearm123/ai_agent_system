@@ -170,12 +170,7 @@ async def test_sync_catalogs_changes_and_deletes(session, monkeypatch):
     assert status.status == "ready"
     assert status.processed >= 1
     hidden = await session.get(SourceItem, ("acme_test", "drive", "secret-payroll"))
-    assert hidden is not None
-    assert hidden.path == "Payroll"
-    assert hidden.summary == ""
-    assert hidden.content_hash is None
-    payroll_chunks = await session.execute(select(KnowledgeChunk).where(KnowledgeChunk.item_id == "secret-payroll"))
-    assert payroll_chunks.scalars().all() == []
+    assert hidden is None
     photo = await session.get(SourceItem, ("acme_test", "drive", "plant-photo"))
     archive = await session.get(SourceItem, ("acme_test", "drive", "huge-archive"))
     assert photo is not None and photo.summary == "" and photo.doc_type == "photo"
@@ -201,7 +196,7 @@ async def test_a_failed_file_does_not_stop_the_sync(session, monkeypatch):
     assert report["sources"]["drive"]["failed"] >= 1
     assert report["sources"]["drive"]["processed"] >= 1
     status = await session.get(SourceSync, ("acme_test", "drive"))
-    assert status.status == "ready"
+    assert status.status == "partial"
     kept = await session.get(SourceItem, ("acme_test", "drive", "inv-557"))
     assert kept is not None
 
@@ -273,8 +268,19 @@ async def test_connected_drive_without_a_folder_map_is_cataloged(session, monkey
         agents=["office-assistant"],
         sources=["drive"],
     )
+    from app.db.models import CustomerConfig
+
+    session.add(CustomerConfig(customer_id="open_drive", drive_scope="all"))
+    await session.commit()
     MemoryDrive.reset(
         [
+            {
+                "id": "folder-research",
+                "name": "Research",
+                "folder_id": "root",
+                "mimeType": "application/vnd.google-apps.folder",
+                "modifiedTime": "2026-03-01T10:00:00Z",
+            },
             {
                 "id": "notes-1",
                 "name": "field-notes.txt",
@@ -289,15 +295,15 @@ async def test_connected_drive_without_a_folder_map_is_cataloged(session, monkey
     )
     install(monkeypatch)
     gemini = CatalogGemini([])
-    report = await sync_customer(session, make_settings(), gemini, "open_drive", "drive")
+    report = await sync_customer(session, make_settings(drive_scope="all"), gemini, "open_drive", "drive")
     assert report["sources"]["drive"]["processed"] == 1
-    assert gemini.extract_calls == []
-    assert gemini.embed_calls == []
+    assert gemini.extract_calls
+    assert gemini.embed_calls
     row = await session.get(SourceItem, ("open_drive", "drive", "notes-1"))
     assert row is not None
     assert row.path == "Research"
-    assert row.summary == ""
-    assert row.doc_type == "txt"
+    assert row.summary
+    assert row.content_hash
     company = await load_company(session, make_settings(), "open_drive")
     token = current_company.set(company)
     try:

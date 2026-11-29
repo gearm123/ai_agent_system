@@ -42,10 +42,32 @@ SOURCE_LABELS = {
 }
 
 
-def visible_tools(agent: AgentConfig, sources: list[str]) -> list[str]:
+RECORD_TOOLS = {
+    "get_order",
+    "search_orders",
+    "get_customer",
+    "search_customers",
+    "search_purchase_orders",
+    "get_purchase_order",
+    "get_open_invoices",
+    "get_business_summary",
+}
+
+
+def records_enabled(settings) -> bool:
+    """Mock is the demo. A real company needs mode live and a base URL."""
+    mode = str(getattr(settings, "company_api_mode", "") or "").strip().lower()
+    if mode == "mock":
+        return True
+    return mode == "live" and bool(str(getattr(settings, "company_api_base_url", "") or "").strip())
+
+
+def visible_tools(agent: AgentConfig, sources: list[str], *, records: bool = True) -> list[str]:
     """Action tools from the config, plus the five basic tools for each allowed source."""
     generated = {tool_name(operation, source) for operation in OPERATIONS for source in DATA_SOURCES}
     names = [name for name in agent.tools if name not in generated]
+    if not records:
+        names = [name for name in names if name not in RECORD_TOOLS]
     for source in sources:
         for operation in OPERATIONS:
             names.append(tool_name(operation, source))

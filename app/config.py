@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     google_service_account_json: str = ""
     google_delegated_user: str = ""
     drive_folders_json: str = "{}"
+    drive_scope: str = "selected"
+    debug_prompts: bool = False
     imap_host: str = ""
     imap_user: str = ""
     imap_password: str = ""

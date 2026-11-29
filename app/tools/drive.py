@@ -6,7 +6,7 @@ import asyncio
 from typing import Any
 
 from app.connectors.google_drive import DriveNotConfigured, GoogleDriveClient
-from app.core.permissions import allowed_folder_ids, folder_allowed
+from app.core.permissions import allowed_folder_ids, drive_scope_of, folder_allowed
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.tools.documents import (
@@ -15,6 +15,7 @@ from app.tools.documents import (
     extract_pdf_text,
     extract_spreadsheet,
     extract_text_file,
+    notebook_text,
 )
 
 NOT_CONFIGURED = {"error": "Drive is not configured"}
@@ -207,10 +208,14 @@ async def load_drive_bytes(ctx: ToolContext, file_id: str) -> dict | tuple[dict,
 
 
 def _parents_allowed(ctx: ToolContext, parents: list[str]) -> bool:
-    allowed = set(allowed_folder_ids(ctx).values())
-    if not allowed:
+    """Selected folders stay limited. All folders is an explicit company setting."""
+    scope = drive_scope_of(ctx.settings)
+    if scope == "all":
+        return True
+    if scope == "none":
         return False
-    if not parents:
+    allowed = set(allowed_folder_ids(ctx).values())
+    if not allowed or not parents:
         return False
     return bool(set(parents) & allowed)
 
@@ -229,6 +234,10 @@ async def _text_from_file(ctx: ToolContext, meta: dict, data: bytes) -> tuple[st
         return _table_text(table), ""
     if name.endswith(".docx") or mime.endswith("wordprocessingml.document"):
         return await asyncio.to_thread(extract_docx_text, data), ""
+    if name.endswith(".ipynb") or mime in {"application/vnd.google.colaboratory", "application/x-ipynb+json"}:
+        text = notebook_text(data)
+        if text:
+            return text, ""
     if mime == "application/pdf" or name.endswith(".pdf"):
         text = await asyncio.to_thread(extract_pdf_text, data)
         if len(text.strip()) >= 40:

@@ -47,6 +47,15 @@ def to_gemini_contents(messages: list[Any]) -> list[types.Content]:
         parts = []
 
     for message in messages:
+        if getattr(message, "type", None) == "notice":
+            continue
+        content = getattr(message, "content", None) or {}
+        if (
+            getattr(message, "role", None) == "model"
+            and getattr(message, "type", None) == "text"
+            and str(content.get("text") or "").startswith("I could not complete this request.")
+        ):
+            continue
         message_role, new_parts = _parts(message)
         if role is None:
             role = message_role

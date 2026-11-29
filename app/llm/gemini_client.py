@@ -23,7 +23,14 @@ class GeminiNotConfigured(RuntimeError):
 class GeminiClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self._client = genai.Client(api_key=settings.gemini_api_key) if settings.gemini_api_key else None
+        self._client = (
+            genai.Client(
+                api_key=settings.gemini_api_key,
+                http_options=types.HttpOptions(api_version="v1beta"),
+            )
+            if settings.gemini_api_key
+            else None
+        )
 
     async def generate(
         self,

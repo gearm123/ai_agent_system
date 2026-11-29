@@ -5,8 +5,9 @@ Run with: pytest -m live -s
 If that company has no Google refresh token, the test opens the consent
 window. You click Allow once. The callback stores the token, and the same
 test then syncs Drive, Gmail, and Calendar and asks the office assistant
-one question. Drive with no folder map is cataloged from the connected
-account. Later runs reuse the saved token.
+one question. Each source catalogs a short recent slice and embeds only the
+items it reads. Stopping the test removes that partial catalog. A later run
+starts empty and reuses the saved Google token.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.agents.loader import load_agents
 from app.config import get_settings
@@ -31,6 +32,9 @@ from app.db.models import (
     Base,
     CustomerConfig,
     CustomerConnection,
+    IndexedItem,
+    Job,
+    KnowledgeChunk,
     SourceItem,
     SourceMap,
     SourceSync,
@@ -40,6 +44,7 @@ from app.db.repositories import save_customer, sync_agents
 from app.db.session import make_engine, make_session_factory
 from app.knowledge.sync import sync_customer
 from app.llm.gemini_client import GeminiClient
+from app.queue.jobs import SYNC_KNOWLEDGE
 from app.tools import register_all
 
 pytestmark = pytest.mark.live
@@ -183,9 +188,30 @@ async def _ensure_company(session) -> None:
         "orchestrator",
     ]
     await save_customer(session, customer_id=COMPANY, name="Gil Test", agents=names, sources=GOOGLE_SOURCES)
-    if await session.get(User, USER_ID) is None:
-        session.add(User(id=USER_ID, customer_id=COMPANY, name="Gil", role="admin", allowed_agents=[], active=True))
-        await session.commit()
+    connection = await session.get(CustomerConnection, (COMPANY, "google"))
+    email = (connection.account_email or "").strip().lower() if connection is not None else ""
+    user = await session.get(User, USER_ID)
+    if user is None:
+        session.add(
+            User(
+                id=USER_ID,
+                customer_id=COMPANY,
+                name="Gil",
+                role="admin",
+                email=email or None,
+                allowed_agents=[],
+                active=True,
+            )
+        )
+    elif email and not user.email:
+        user.email = email
+    config = await session.get(CustomerConfig, COMPANY)
+    if config is None:
+        config = CustomerConfig(customer_id=COMPANY)
+        session.add(config)
+    config.drive_scope = "all"
+    config.company_api_mode = "off"
+    await session.commit()
 
 
 async def _connected(session) -> CustomerConnection | None:
@@ -216,6 +242,17 @@ async def _sign_in(settings) -> None:
     webbrowser.open(url)
 
 
+async def _clear_index(factory) -> None:
+    """Drop this company's catalog, embeddings, and queued syncs."""
+    async with factory() as session:
+        for model in (SourceItem, KnowledgeChunk, IndexedItem, SourceMap, SourceSync):
+            await session.execute(
+                delete(model).where(model.customer_id == COMPANY, model.source.in_(GOOGLE_SOURCES))
+            )
+        await session.execute(delete(Job).where(Job.customer_id == COMPANY, Job.kind == SYNC_KNOWLEDGE))
+        await session.commit()
+
+
 @pytest.mark.asyncio
 async def test_gil_drive_signs_in_then_runs(request):
     if not _live_selected(request):
@@ -229,6 +266,8 @@ async def test_gil_drive_signs_in_then_runs(request):
     budget = int(os.environ.get("LIVE_TOKEN_BUDGET") or "200000")
     engine = make_engine(settings)
     factory = make_session_factory(engine)
+    indexing = False
+    finished = False
     try:
         async with factory() as session:
             await _ensure_company(session)
@@ -245,6 +284,9 @@ async def test_gil_drive_signs_in_then_runs(request):
                     pytest.fail("No Google token was saved. Allow Drive in the browser, then run pytest -m live -s again.")
                 await asyncio.sleep(2)
         print(f"\nGoogle account saved for {COMPANY}: {connection.account_email or '(no email)'}")
+        indexing = True
+        await _clear_index(factory)
+        print("\nStarting a fresh catalog for gil_test.")
         gemini = RecordingGemini(GeminiClient(settings), secrets, budget)
         async with factory() as session:
             config = await session.get(CustomerConfig, COMPANY)
@@ -303,5 +345,11 @@ async def test_gil_drive_signs_in_then_runs(request):
         assert connection is not None
         assert result.reply
         assert gemini.used <= budget
+        finished = True
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        if indexing and not finished:
+            await _clear_index(factory)
+            print("\nStopped early. Removed the partial catalog and embeddings.")
+        raise
     finally:
         await engine.dispose()

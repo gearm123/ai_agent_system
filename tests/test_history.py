@@ -27,7 +27,18 @@ def test_trim_keeps_short_history():
     assert trim_history(rows, 40) == rows
 
 
-def test_staff_message_is_shown_as_a_team_member():
+def test_a_provider_error_is_not_replayed_as_the_assistant():
+    rows = [
+        message("user", "text", text="hello"),
+        message("model", "notice", text="I could not complete this request. Please try again."),
+        message("model", "text", text="I could not complete this request. 402 RESOURCE_EXHAUSTED"),
+        message("user", "text", text="what files do I have?"),
+    ]
+    contents = to_gemini_contents(rows)
+    text = " ".join(part.text or "" for item in contents for part in item.parts)
+    assert "RESOURCE_EXHAUSTED" not in text
+    assert "Please try again" not in text
+    assert "what files do I have?" in text
     rows = [
         message("model", "text", text="old"),
         message("staff", "text", text="We'll look at the refund.", author_id="dana", author_name="Dana"),

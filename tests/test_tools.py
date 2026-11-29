@@ -103,6 +103,21 @@ def test_document_extractors_read_fixture_files():
     assert parsed["rows"][0][0] == "SNS-4"
 
 
+def test_drive_scope_is_explicit():
+    from app.tools.drive import _parents_allowed
+
+    closed = context(make_settings(), permissions=AgentPermissions(drive_folders=["Invoices"]))
+    assert _parents_allowed(closed, ["some-folder"]) is False
+    opened = context(make_settings(drive_scope="all"), permissions=AgentPermissions(drive_folders=["Invoices"]))
+    assert _parents_allowed(opened, ["some-folder"]) is True
+    mapped = context(
+        make_settings(drive_folders_json='{"Invoices":"folder-invoices"}'),
+        permissions=AgentPermissions(drive_folders=["Invoices"]),
+    )
+    assert _parents_allowed(mapped, ["folder-invoices"]) is True
+    assert _parents_allowed(mapped, ["folder-other"]) is False
+
+
 @pytest.mark.asyncio
 async def test_drive_and_email_report_missing_configuration():
     settings = make_settings()

@@ -99,6 +99,7 @@ class CustomerConfig(Base):
     company_api_mode: Mapped[str] = mapped_column(String(20), default="mock")
     company_api_base_url: Mapped[str] = mapped_column(Text, default="")
     drive_folders_json: Mapped[str] = mapped_column(Text, default="{}")
+    drive_scope: Mapped[str] = mapped_column(String(20), default="selected")
     google_delegated_user: Mapped[str] = mapped_column(String(320), default="")
     imap_host: Mapped[str] = mapped_column(String(200), default="")
     imap_user: Mapped[str] = mapped_column(String(320), default="")
@@ -269,6 +270,7 @@ class AgentRun(Base):
     input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    prompt_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

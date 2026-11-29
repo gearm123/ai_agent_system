@@ -24,15 +24,39 @@ BASE_RULES = """Shared rules:
 - Use 'Your data sources' to decide where to look. For specific questions, search directly; for broad questions, use describe_source to explore. File summaries are generated descriptions; read the file before relying on details."""
 
 
-def build_system_instruction(agent: AgentConfig, settings: Settings, notes: list[MemoryNote]) -> str:
+def build_system_instruction(
+    agent: AgentConfig,
+    settings: Settings,
+    notes: list[MemoryNote],
+    user_name: str = "",
+) -> str:
     text = agent.instructions
     text = text.replace("{company_name}", settings.company_name)
     text = text.replace("{company_description}", settings.company_description).strip()
-    text = f"{text}\n\nCurrent date and time: {_clock(settings.timezone)}\n\n{BASE_RULES}"
+    person = f"The person you are talking to is {user_name.strip()}.\n" if user_name.strip() else ""
+    text = f"{text}\n\n{person}Current date and time: {_clock(settings.timezone)}\n\n{BASE_RULES}"
     if not notes:
         return text
     lines = "\n".join(f"- {note.content}" for note in notes)
     return f"{text}\n\nRelevant notes:\n{lines}"
+
+
+def section_sizes(text: str) -> dict[str, int]:
+    """Character counts for the instruction, the catalog, and the notes."""
+    body = text
+    notes = ""
+    catalog = ""
+    notes_mark = "\n\nRelevant notes:\n"
+    catalog_mark = "\n\nYour data sources"
+    if notes_mark in body:
+        body, notes = body.split(notes_mark, 1)
+    if catalog_mark in body:
+        body, catalog = body.split(catalog_mark, 1)
+    return {
+        "instructions_chars": len(body),
+        "data_sources_chars": len(catalog),
+        "notes_chars": len(notes),
+    }
 
 
 def insert_data_sources(text: str, section: str) -> str:

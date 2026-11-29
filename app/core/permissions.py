@@ -20,12 +20,24 @@ def scoped_customer_id(ctx: ToolContext, requested: str | None) -> tuple[str | N
 
 
 def folder_allowed(ctx: ToolContext, folder_key: str | None) -> dict | None:
+    if drive_scope_of(ctx.settings) != "selected":
+        return None
     if not folder_key or not ctx.settings.drive_folders:
         return None
     allowed = set(ctx.permissions.drive_folders)
     if folder_key not in allowed:
         return {"error": f"This agent cannot access the '{folder_key}' folder."}
     return None
+
+
+def drive_scope_of(settings) -> str:
+    """all, selected, or none. An empty folder list is not the same as all folders."""
+    scope = str(getattr(settings, "drive_scope", "") or "selected").strip().lower()
+    if scope == "all":
+        return "all"
+    if getattr(settings, "drive_folders", None):
+        return "selected"
+    return "none"
 
 
 def allowed_folder_ids(ctx: ToolContext) -> dict[str, str]:

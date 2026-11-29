@@ -312,12 +312,15 @@ async def finish_run(
     input_tokens: int | None,
     output_tokens: int | None,
     error: str | None = None,
+    prompt_snapshot: dict | None = None,
 ) -> AgentRun:
     run.status = status
     run.steps = steps
     run.input_tokens = input_tokens
     run.output_tokens = output_tokens
     run.error = error
+    if prompt_snapshot is not None:
+        run.prompt_snapshot = prompt_snapshot
     run.finished_at = utcnow()
     await session.commit()
     await session.refresh(run)

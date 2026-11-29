@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.approvals import queue_approval, summarize_action
-from app.core.context_builder import build_system_instruction, insert_data_sources, load_notes
+from app.core.context_builder import build_system_instruction, insert_data_sources, load_notes, section_sizes
 from app.core.handoff import (
     HANDOFF_REPLY,
     message_asks_for_a_person,
@@ -22,12 +22,12 @@ from app.core.handoff import (
 from app.core.registry import Registry
 from app.companies import current_company, load_company, overlay
 from app.companies.events import flush_connection_events
-from app.knowledge.access import declarations_for, effective_sources, visible_tools
+from app.knowledge.access import declarations_for, effective_sources, records_enabled, visible_tools
 from app.knowledge.catalog import sources_section
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
-from app.db.models import Conversation
+from app.db.models import Conversation, User
 from app.db.repositories import (
     add_message,
     create_conversation,
@@ -127,7 +127,7 @@ async def run_agent(
     company = await load_company(session, settings, customer_id)
     bound = overlay(settings, company)
     company_token = current_company.set(company)
-    tool_names = visible_tools(agent, sources)
+    tool_names = visible_tools(agent, sources, records=records_enabled(bound))
     pending: list[str] = []
     delegations: list[dict[str, Any]] = []
     steps: list[StepSummary] = []
@@ -137,6 +137,12 @@ async def run_agent(
     reply = ""
     status = "completed"
     error: str | None = None
+    prompt_snapshot = None
+    speaker = ""
+    if user_id:
+        person = await session.get(User, user_id)
+        if person is not None and person.name:
+            speaker = person.name.strip()
 
     try:
         if conversation.handled_by == "human":
@@ -168,7 +174,7 @@ async def run_agent(
                     limit=settings.memory_note_limit,
                 )
                 system_instruction = insert_data_sources(
-                    build_system_instruction(agent, bound, notes),
+                    build_system_instruction(agent, bound, notes, user_name=speaker),
                     await sources_section(
                         session,
                         agent=agent,
@@ -185,6 +191,14 @@ async def run_agent(
                     user_id=user_id,
                     agents=agents,
                 )
+                if bound.debug_prompts:
+                    sizes = section_sizes(system_instruction)
+                    sizes["history_messages"] = len(trimmed)
+                    prompt_snapshot = {
+                        "system_instruction": system_instruction,
+                        "tools": [spec.name for spec in declarations],
+                        "sections": sizes,
+                    }
                 response = await gemini.generate(
                     model=agent.model or settings.gemini_model,
                     system_instruction=system_instruction,
@@ -328,7 +342,7 @@ async def run_agent(
         logger.exception("Run failed")
         status = "failed"
         error = str(exc)
-        reply = f"I could not complete this request. {exc}"
+        reply = "I could not complete this request. Please try again."
         await _safe_note(session, conversation.id, run.id, reply)
     finally:
         await finish_run(
@@ -339,6 +353,7 @@ async def run_agent(
             input_tokens=input_tokens if saw_usage else None,
             output_tokens=output_tokens if saw_usage else None,
             error=error,
+            prompt_snapshot=prompt_snapshot,
         )
         logger.info("Run finished status=%s steps=%s", status, len(steps))
         current_company.reset(company_token)
@@ -493,7 +508,7 @@ async def _execute_call(
     if not isinstance(raw_args, dict):
         raw_args = {}
     spec = registry.get(name)
-    if spec is None or name not in visible_tools(agent, ctx.data_sources):
+    if spec is None or name not in visible_tools(agent, ctx.data_sources, records=records_enabled(ctx.settings)):
         return {"error": f"Tool '{name}' is not allowed for this agent."}, None, raw_args
     try:
         clean = filter_and_validate(spec.parameters, raw_args)
@@ -581,7 +596,7 @@ async def _say(session: AsyncSession, conversation_id: str, run_id: str, reply: 
         conversation_id=conversation_id,
         run_id=run_id,
         role="model",
-        type="text",
+        type="notice",
         content={"text": reply},
     )
 
