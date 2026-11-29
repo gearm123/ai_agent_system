@@ -22,7 +22,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.companies import drive_folders_are_limited
 from app.config import Settings
 from app.core.types import AgentConfig
-from app.db.models import CustomerConnection, SourceItem, SourceMap, SourceSync, UploadedItem, utcnow
+from app.db.models import CustomerConnection, KnowledgeChunk, SourceItem, SourceMap, SourceSync, UploadedItem, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -491,7 +491,14 @@ async def _render_source(session, agent, customer_id, source, buyer, sync: Sourc
         phrase = TOOL_PHRASE.get(source, f"{label} tools")
         return f"{label}: connected; use the {phrase} (not indexed for meaning search)."
     noun = "messages" if source in MAIL_SOURCES else "events" if source in EVENT_SOURCES else "files"
-    lines = [f"{label}: connected. {len(rows):,} {noun} indexed."]
+    coverage = await _coverage(session, customer_id, source, rows)
+    lines = [
+        (
+            f"{label}: connected. Catalog: {coverage['catalog']:,} {noun}. "
+            f"Content analyzed: {coverage['analyzed']:,}. "
+            f"Embedded: {coverage['embedded']:,} items, {coverage['chunks']:,} chunks."
+        )
+    ]
     descriptions = {}
     if source not in MAIL_SOURCES | EVENT_SOURCES and stored is not None and isinstance(stored.body, dict) and not buyer:
         for folder in stored.body.get("folders") or []:
@@ -503,6 +510,35 @@ async def _render_source(session, agent, customer_id, source, buyer, sync: Sourc
     for row in _newest(rows, RECENT_LIMIT):
         lines.append(_recent_line(row, source))
     return _with_refresh_note("\n".join(lines), status)
+
+
+async def source_coverage(session: AsyncSession, customer_id: str, source: str) -> dict[str, int]:
+    result = await session.execute(
+        select(SourceItem).where(SourceItem.customer_id == customer_id, SourceItem.source == source)
+    )
+    return await _coverage(session, customer_id, source, list(result.scalars().all()))
+
+
+async def _coverage(session: AsyncSession, customer_id: str, source: str, rows: list[SourceItem]) -> dict[str, int]:
+    analyzed = sum(1 for row in rows if (row.content_hash or "").strip())
+    ids = [row.item_id for row in rows]
+    chunks = 0
+    embedded = 0
+    if ids:
+        found = list(
+            (
+                await session.execute(
+                    select(KnowledgeChunk.item_id).where(
+                        KnowledgeChunk.customer_id == customer_id,
+                        KnowledgeChunk.source == source,
+                        KnowledgeChunk.item_id.in_(ids),
+                    )
+                )
+            ).scalars()
+        )
+        chunks = len(found)
+        embedded = len(set(found))
+    return {"catalog": len(rows), "analyzed": analyzed, "embedded": embedded, "chunks": chunks}
 
 
 def _newest(rows: list[SourceItem], limit: int) -> list[SourceItem]:
@@ -664,6 +700,11 @@ async def describe_view(
             buyer=buyer,
         )
         live["status"] = status
+        coverage = await source_coverage(session, customer_id, source)
+        live["catalog_items"] = coverage["catalog"]
+        live["content_analyzed"] = coverage["analyzed"]
+        live["embedded_items"] = coverage["embedded"]
+        live["chunks"] = coverage["chunks"]
         return live
     body = {
         "source": source,
@@ -673,6 +714,11 @@ async def describe_view(
         "entities": list(stored.body.get("entities") or []),
         "recent": list(stored.body.get("recent") or []),
     }
+    coverage = await source_coverage(session, customer_id, source)
+    body["catalog_items"] = coverage["catalog"]
+    body["content_analyzed"] = coverage["analyzed"]
+    body["embedded_items"] = coverage["embedded"]
+    body["chunks"] = coverage["chunks"]
     if source == "drive" and drive_folders is not None:
         allowed = set(drive_folders)
         body["folders"] = [folder for folder in body["folders"] if (folder.get("path") or "").split("/")[0] in allowed]

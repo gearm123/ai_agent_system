@@ -181,9 +181,7 @@ def from_gemini_response(response: Any) -> list[NeutralMessage]:
     for part in parts:
         function_call = getattr(part, "function_call", None)
         if function_call is not None and getattr(function_call, "name", None):
-            args = getattr(function_call, "args", None) or {}
-            if not isinstance(args, dict):
-                args = dict(args)
+            args = plain_args(getattr(function_call, "args", None))
             call_id = getattr(function_call, "id", None) or str(uuid.uuid4())
             calls.append(
                 NeutralMessage(
@@ -211,13 +209,42 @@ def from_gemini_response(response: Any) -> list[NeutralMessage]:
     return messages
 
 
-def token_usage(response: Any) -> tuple[int | None, int | None]:
+def plain_args(value: Any) -> dict:
+    """JSON-safe arguments. Gemini may hand back a mapping that is not a dict."""
+    if value is None:
+        return {}
+    if hasattr(value, "model_dump"):
+        dumped = value.model_dump()
+        if isinstance(dumped, dict):
+            return {str(key): _plain(item) for key, item in dumped.items()}
+    if isinstance(value, dict) or hasattr(value, "items"):
+        return {str(key): _plain(item) for key, item in value.items()}
+    return {}
+
+
+def _plain(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict) or hasattr(value, "items"):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return str(value)
+
+
+def token_usage(response: Any) -> dict[str, int | None]:
+    """Input, output, thinking, and cached counts for one Gemini call."""
     usage = getattr(response, "usage_metadata", None)
     if usage is None:
-        return None, None
-    prompt = getattr(usage, "prompt_token_count", None)
-    output = getattr(usage, "candidates_token_count", None)
-    return (
-        int(prompt) if prompt is not None else None,
-        int(output) if output is not None else None,
-    )
+        return {}
+
+    def number(name: str) -> int | None:
+        value = getattr(usage, name, None)
+        return int(value) if value is not None else None
+
+    return {
+        "input": number("prompt_token_count"),
+        "output": number("candidates_token_count"),
+        "thinking": number("thoughts_token_count"),
+        "cached": number("cached_content_token_count"),
+    }

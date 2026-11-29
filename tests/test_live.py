@@ -5,8 +5,8 @@ Run with: pytest -m live -s
 If that company has no Google refresh token, the test opens the consent
 window. You click Allow once. The callback stores the token, and the same
 test then syncs Drive, Gmail, and Calendar and asks the office assistant
-one question. Each source catalogs a short recent slice and embeds only the
-items it reads. Stopping the test removes that partial catalog. A later run
+one question. Each source catalogs a short recent slice and does not build
+embeddings. Stopping the test removes that partial catalog. A later run
 starts empty and reuses the saved Google token.
 """
 

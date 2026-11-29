@@ -60,6 +60,64 @@ async def test_every_call_in_one_step_runs_and_the_run_stores_tokens(session):
     assert run.steps == 2
     assert run.input_tokens == 13
     assert run.output_tokens == 5
+    assert len(run.call_usage) == 2
+    assert run.call_usage[0]["input"] == 8
+
+
+@pytest.mark.asyncio
+async def test_an_empty_final_response_is_retried_then_rejected(session):
+    empty = SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[]))], usage_metadata=None, text=None)
+    gemini = FakeGemini([empty, empty])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Say something.",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert result.reply == "I could not produce a reply for this request. Please try again."
+    assert len(gemini.calls) == 2
+    rows = list((await session.execute(select(Message).where(Message.role == "model"))).scalars())
+    assert [row.content["text"] for row in rows] == [result.reply]
+
+
+@pytest.mark.asyncio
+async def test_a_run_stops_at_the_input_token_budget(session):
+    huge = SimpleNamespace(
+        candidates=[SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(text=None, function_call=SimpleNamespace(name="get_current_datetime", args={}, id="a"))]))],
+        usage_metadata=SimpleNamespace(prompt_token_count=60000, candidates_token_count=2, thoughts_token_count=10, cached_content_token_count=4),
+        text=None,
+    )
+    gemini = FakeGemini([huge, text_response("This should not be called.")])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Keep reading.",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 1
+    assert "input token budget" in result.reply
+    run = await session.get(AgentRun, result.run_id)
+    assert run.thinking_tokens == 10
+    assert run.cached_tokens == 4
+    assert run.call_usage[0]["thinking"] == 10
 
 
 @pytest.mark.asyncio

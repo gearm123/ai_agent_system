@@ -390,6 +390,9 @@ async def finish_run(
     steps: int,
     input_tokens: int | None,
     output_tokens: int | None,
+    thinking_tokens: int | None = None,
+    cached_tokens: int | None = None,
+    call_usage: list | None = None,
     error: str | None = None,
     prompt_snapshot: dict | None = None,
 ) -> AgentRun:
@@ -397,6 +400,9 @@ async def finish_run(
     run.steps = steps
     run.input_tokens = input_tokens
     run.output_tokens = output_tokens
+    run.thinking_tokens = thinking_tokens
+    run.cached_tokens = cached_tokens
+    run.call_usage = call_usage
     run.error = error
     if prompt_snapshot is not None:
         run.prompt_snapshot = prompt_snapshot

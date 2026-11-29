@@ -133,6 +133,9 @@ async def run_agent(
     steps: list[StepSummary] = []
     input_tokens = 0
     output_tokens = 0
+    thinking_tokens = 0
+    cached_tokens = 0
+    call_usage: list[dict[str, int | None]] = []
     saw_usage = False
     reply = ""
     status = "completed"
@@ -165,6 +168,13 @@ async def run_agent(
         else:
             tool_errors = 0
             for _ in range(agent.max_steps):
+                if input_tokens >= bound.input_token_budget:
+                    reply = (
+                        "This run reached its input token budget, so I stopped before reading the rest. "
+                        "The answer uses only the parts already retrieved."
+                    )
+                    await _say(session, conversation.id, run.id, reply)
+                    break
                 history = await list_messages(session, conversation.id)
                 trimmed = trim_history(history, settings.history_message_limit)
                 notes = await load_notes(
@@ -216,21 +226,32 @@ async def run_agent(
                     declarations=declarations,
                     temperature=None,
                 )
-                prompt_tokens, candidate_tokens = token_usage(response)
-                if prompt_tokens is not None:
-                    input_tokens += prompt_tokens
-                    saw_usage = True
-                if candidate_tokens is not None:
-                    output_tokens += candidate_tokens
-                    saw_usage = True
-
+                _add_usage(token_usage(response), call_usage)
                 neutral = from_gemini_response(response)
                 if not neutral:
-                    reply = "The model returned an empty response."
+                    response = await gemini.generate(
+                        model=agent.model or settings.gemini_model,
+                        system_instruction=system_instruction,
+                        contents=contents,
+                        declarations=declarations,
+                        temperature=None,
+                    )
+                    _add_usage(token_usage(response), call_usage)
+                    neutral = from_gemini_response(response)
+                if call_usage:
+                    saw_usage = True
+                    input_tokens = sum(item["input"] or 0 for item in call_usage)
+                    output_tokens = sum(item["output"] or 0 for item in call_usage)
+                    thinking_tokens = sum(item["thinking"] or 0 for item in call_usage)
+                    cached_tokens = sum(item["cached"] or 0 for item in call_usage)
+                if not neutral:
+                    reply = "I could not produce a reply for this request. Please try again."
                     await _say(session, conversation.id, run.id, reply)
                     break
 
                 for item in neutral:
+                    if item.type == "text" and not str(item.content.get("text") or "").strip():
+                        continue
                     await add_message(
                         session,
                         conversation_id=conversation.id,
@@ -326,6 +347,9 @@ async def run_agent(
 
                 texts = [item.content.get("text") or "" for item in neutral if item.type == "text"]
                 reply = "\n".join(part for part in texts if part).strip()
+                if not reply:
+                    reply = "I could not produce a reply for this request. Please try again."
+                    await _say(session, conversation.id, run.id, reply)
                 break
             else:
                 if trigger == "delegation":
@@ -362,6 +386,9 @@ async def run_agent(
             steps=len(steps),
             input_tokens=input_tokens if saw_usage else None,
             output_tokens=output_tokens if saw_usage else None,
+            thinking_tokens=thinking_tokens if saw_usage else None,
+            cached_tokens=cached_tokens if saw_usage else None,
+            call_usage=call_usage if saw_usage else None,
             error=error,
             prompt_snapshot=prompt_snapshot,
         )
@@ -566,6 +593,19 @@ async def _execute_call(
     return outcome
 
 
+def _add_usage(usage: dict[str, int | None], calls: list[dict[str, int | None]]) -> None:
+    if not usage:
+        return
+    calls.append(
+        {
+            "input": usage.get("input"),
+            "output": usage.get("output"),
+            "thinking": usage.get("thinking"),
+            "cached": usage.get("cached"),
+        }
+    )
+
+
 def _prepare_result(result: dict[str, Any], max_chars: int) -> dict[str, Any]:
     redacted = _redact(result)
     encoded = json.dumps(redacted, ensure_ascii=False, default=str)
@@ -578,11 +618,12 @@ def _prepare_result(result: dict[str, Any], max_chars: int) -> dict[str, Any]:
         keep = max(0, max_chars - overhead - 160)
         shrunk["text"] = text[:keep]
         shrunk["truncated"] = True
-        note = str(shrunk.get("note") or "").strip()
-        extra = "This is part of the file. Call read_item again with offset set to continue_from."
-        shrunk["note"] = f"{note} {extra}".strip()
-        end = int(shrunk.get("continue_from") or len(text))
-        shrunk["continue_from"] = end - len(text) + keep
+        start = int(shrunk.get("continue_from") or len(text)) - len(text)
+        new_end = start + keep
+        total = int(shrunk.get("total_characters") or new_end)
+        shrunk["continue_from"] = new_end
+        shrunk["total_characters"] = max(total, new_end)
+        shrunk["note"] = f"PARTIAL: read characters {start}–{new_end} of at least {shrunk['total_characters']}; say so or continue"
         return shrunk
     preview = encoded[:max_chars]
     return {

@@ -100,6 +100,13 @@ def broader_mail_queries(query: str | None, author: str | None) -> list[tuple[st
     return unique
 
 
+def _with_attachments(item: dict, row: dict) -> dict:
+    names = [str(name) for name in (row.get("attachment_names") or []) if str(name).strip()]
+    item["has_attachments"] = bool(row.get("has_attachments") or names)
+    item["attachment_names"] = names
+    return item
+
+
 async def _messages(ctx, query, date_from, date_to, parent, author, limit, cursor) -> dict:
     label = None
     if parent and not _is_message_id(parent):
@@ -119,16 +126,19 @@ async def _messages(ctx, query, date_from, date_to, parent, author, limit, curso
         return {"error": f"Gmail search failed: {exc}"}
     result = {
         "items": [
-            public_item(
-                {
-                    "item_id": row.get("id"),
-                    "name": row.get("subject"),
-                    "date": row.get("date"),
-                    "item_type": "email",
-                    "author": row.get("from"),
-                    "parent": label or "INBOX",
-                    "snippet": row.get("snippet"),
-                }
+            _with_attachments(
+                public_item(
+                    {
+                        "item_id": row.get("id"),
+                        "name": row.get("subject"),
+                        "date": row.get("date"),
+                        "item_type": "email",
+                        "author": row.get("from"),
+                        "parent": label or "INBOX",
+                        "snippet": row.get("snippet"),
+                    }
+                ),
+                row,
             )
             for row in rows
         ]

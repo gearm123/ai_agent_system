@@ -1,4 +1,4 @@
-"""Index one company's data sources for search_knowledge.
+"""Catalog one company's data sources. Embeddings are not built.
 
 Usage: CUSTOMER_ID=local python -m scripts.sync_knowledge
 """

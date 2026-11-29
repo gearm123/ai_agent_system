@@ -76,12 +76,15 @@ class GmailClient:
             .execute()
         )
         headers = {item["name"].lower(): item["value"] for item in message.get("payload", {}).get("headers") or []}
+        names = _attachment_names(message.get("payload") or {})
         return {
             "id": message_id,
             "from": headers.get("from", ""),
             "subject": headers.get("subject", ""),
             "date": headers.get("date", ""),
             "snippet": (message.get("snippet") or "").strip(),
+            "has_attachments": bool(names),
+            "attachment_names": names,
         }
 
     def _api(self):
@@ -94,6 +97,22 @@ class GmailClient:
             else:
                 self._service = delegated_service(self.settings, GMAIL_SCOPE, "gmail", "v1")
         return self._service
+
+
+def _attachment_names(payload: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+
+    def walk(part: dict[str, Any]) -> None:
+        filename = str(part.get("filename") or "").strip()
+        if filename and filename not in names:
+            names.append(filename)
+        for child in part.get("parts") or []:
+            if isinstance(child, dict):
+                walk(child)
+
+    if isinstance(payload, dict):
+        walk(payload)
+    return names
 
 
 def _present(message: dict[str, Any]) -> dict[str, Any]:
@@ -110,6 +129,8 @@ def _present(message: dict[str, Any]) -> dict[str, Any]:
         "snippet": (message.get("snippet") or "").strip(),
         "body": "\n".join(texts),
         "attachments": attachments,
+        "has_attachments": bool(attachments),
+        "attachment_names": [item["name"] for item in attachments],
     }
 
 

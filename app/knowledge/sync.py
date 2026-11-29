@@ -1,14 +1,14 @@
-"""Build each company's meaning index and file catalog.
+"""Build each company's file catalog.
 
 A scheduled run keeps it current. Connecting a source, or changing its folders,
-queues a run immediately. Each source keeps a short catalog of what exists and
-reads only a small recent set. Embeddings are stored for that read set.
+queues a run immediately. Each source keeps a short catalog of what exists.
+Gmail catalogs the newest 50 messages. Other sources describe a small recent set.
+This run does not build embeddings.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import re
 from datetime import datetime, timedelta
@@ -39,7 +39,6 @@ from app.knowledge.catalog import (
 from app.connectors.google_drive import GoogleDriveClient
 from app.connectors.imap_smtp import MailClient
 from app.db.repositories import customer_source_names
-from app.knowledge.index import DOCUMENT_TASK, replace_item_chunks, split_chunks
 from app.llm.gemini_client import GeminiClient
 from app.tools.documents import (
     extract_csv,
@@ -54,7 +53,13 @@ from app.tools.web import _is_public_url
 
 logger = logging.getLogger(__name__)
 
+
+def _progress(message: str) -> None:
+    """A line the sync command shows immediately. The final report still comes at the end."""
+    print(message, flush=True)
+
 MAIL_LIMIT = 30
+GMAIL_LIMIT = 50
 READ_LIMIT = 20
 PAGE_LIMIT = 5
 FOLDER_LIST_LIMIT = 200
@@ -105,6 +110,7 @@ async def sync_customer(
 
 async def _sync_source(session, settings, gemini, customer_id: str, source: str) -> dict:
     started = utcnow()
+    _progress(f"{source}: listing")
     await _status(session, customer_id, source, "running", 0, 0, 0, None, started, processed=0, failed=0, finish=False)
     try:
         truncated = False
@@ -119,8 +125,15 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
     existing = await _hashes(session, customer_id, source)
     catalog = await catalog_hashes(session, customer_id, source)
     if source == "drive":
-        done = {item_id for item_id, digest in existing.items() if digest}
-        _select_reads(entries, {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id}, done)
+        _select_reads(
+            entries,
+            {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id},
+            set(),
+        )
+        opening = sum(1 for entry in entries if entry.get("analyze"))
+        _progress(f"drive: {found} files listed, {opening} will be opened")
+    else:
+        _progress(f"{source}: {found} items listed")
     seen: set[str] = set()
     chunks = 0
     changed = 0
@@ -137,6 +150,7 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                 await save_listing(session, customer_id=customer_id, source=source, item=listing)
             if not entry["analyze"]:
                 continue
+            _progress(f"drive: opening {listing.get('name') or item_id}")
             try:
                 item = await asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"])
             except Exception as exc:
@@ -164,9 +178,7 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
         mime = item.pop("mime", None)
         if not isinstance(image, bytes):
             image = None
-        text_digest = hashlib.sha256(text.encode()).hexdigest()
         digest = catalog_digest(text, image)
-        need_embed = bool(text.strip()) and existing.get(item_id) != text_digest
         need_catalog = catalog.get(item_id) != digest
         try:
             if item.get("skip_describe"):
@@ -196,27 +208,8 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                     entry=described,
                     content_hash=digest,
                 )
-            if need_embed:
-                pieces = []
-                for passage in split_chunks(text):
-                    vector = await gemini.embed(passage, task_type=DOCUMENT_TASK)
-                    pieces.append((passage, vector))
-                chunks += await replace_item_chunks(
-                    session,
-                    customer_id=customer_id,
-                    source=source,
-                    item_id=item_id,
-                    item_name=item["name"],
-                    folder=item.get("folder"),
-                    owner_id=item.get("owner_id"),
-                    item_date=item.get("item_date"),
-                    item_type=item.get("item_type"),
-                    author=item.get("author"),
-                    pieces=pieces,
-                )
-                changed += 1
-            await _save_hash(session, customer_id, source, item_id, text_digest)
             processed += 1
+            _progress(f"{source}: saved {item.get('name') or item_id} ({processed} saved, {failed} failed)")
         except Exception as exc:
             logger.warning("Catalog item failed customer=%s source=%s item=%s: %s", customer_id, source, item_id, exc)
             failed += 1
@@ -273,6 +266,7 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
         processed=processed,
         failed=failed,
     )
+    _progress(f"{source}: done, catalog {processed}, failed {failed}")
     return result
 
 
@@ -397,7 +391,7 @@ def _is_document(name: str, mime: str) -> bool:
 
 
 def _select_reads(plan: list[dict], chosen: dict[str, str], done: set[str]) -> None:
-    """Read documents that have no embedding yet, then recheck newer ones for changes."""
+    """Open the newest documents for the catalog. Files in done are left until the newer ones are covered."""
     readable = []
     for entry in plan:
         meta = entry["meta"]
@@ -585,9 +579,14 @@ def _collect_gmail(settings: Settings) -> list[dict]:
     client = GmailClient(settings)
     if not client.configured():
         raise RuntimeError("Gmail is not configured")
-    rows, _token = client.search("", None, None, None, None, READ_LIMIT, None)
+    _progress(f"gmail: listing the newest {GMAIL_LIMIT} messages")
+    rows, _token = client.search("", None, None, None, None, GMAIL_LIMIT, None)
+    _progress(f"gmail: listed {len(rows)} messages")
     items = []
-    for row in rows:
+    total = len(rows)
+    for index, row in enumerate(rows, start=1):
+        if index == 1 or index == total or index % 10 == 0:
+            _progress(f"gmail: reading message {index}/{total}")
         message = client.read(row["id"])
         text = message.get("body") or ""
         items.append(
@@ -612,6 +611,7 @@ def _collect_google_calendar(settings: Settings) -> list[dict]:
     client = CalendarClient(settings)
     if not client.configured():
         raise RuntimeError("Google Calendar is not configured")
+    _progress("google_calendar: listing events")
     try:
         zone = ZoneInfo((settings.timezone or "").strip() or "UTC")
     except Exception:
@@ -724,24 +724,6 @@ async def _hashes(session: AsyncSession, customer_id: str, source: str) -> dict[
         select(IndexedItem).where(IndexedItem.customer_id == customer_id, IndexedItem.source == source)
     )
     return {row.item_id: row.content_hash for row in result.scalars().all()}
-
-
-async def _save_hash(session: AsyncSession, customer_id: str, source: str, item_id: str, digest: str) -> None:
-    row = await session.get(IndexedItem, (customer_id, source, item_id))
-    if row is None:
-        session.add(
-            IndexedItem(
-                customer_id=customer_id,
-                source=source,
-                item_id=item_id,
-                content_hash=digest,
-                updated_at=utcnow(),
-            )
-        )
-    else:
-        row.content_hash = digest
-        row.updated_at = utcnow()
-    await session.commit()
 
 
 async def _touch(session, customer_id: str, source: str, found: int, processed: int, failed: int, started) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.companies import load_company, overlay
-from app.db.models import KnowledgeChunk, UploadedItem
+from app.db.models import KnowledgeChunk, SourceItem, UploadedItem
 from app.knowledge.sync import sync_customer
 from sqlalchemy import select
 
@@ -88,11 +88,17 @@ async def test_sync_skips_unchanged_items_and_drops_deleted_ones(api):
         await session.commit()
         embedder = _Embed()
         first = await sync_customer(session, application.state.settings, embedder, "plant")
-        assert first["sources"]["uploads"]["changed"] == 2
-        calls_after_first = embedder.calls
+        assert first["sources"]["uploads"]["processed"] == 2
+        assert first["sources"]["uploads"]["chunks"] == 0
+        assert embedder.calls == 0
+        keep = await session.get(SourceItem, ("plant", "uploads", "keep"))
+        assert keep is not None and keep.content_hash
+        digest = keep.content_hash
         second = await sync_customer(session, application.state.settings, embedder, "plant")
         assert second["sources"]["uploads"]["changed"] == 0
-        assert embedder.calls == calls_after_first
+        assert embedder.calls == 0
+        await session.refresh(keep)
+        assert keep.content_hash == digest
         gone = await session.get(UploadedItem, "gone")
         await session.delete(gone)
         await session.commit()

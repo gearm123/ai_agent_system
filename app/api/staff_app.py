@@ -652,6 +652,8 @@ async def report_runs(
                 "steps": run.steps,
                 "input_tokens": run.input_tokens or 0,
                 "output_tokens": run.output_tokens or 0,
+                "thinking_tokens": run.thinking_tokens or 0,
+                "cached_tokens": run.cached_tokens or 0,
                 "error": run.error or "",
                 "started_at": run.started_at.isoformat() if run.started_at else "",
             }
@@ -684,6 +686,7 @@ async def report_usage(
             AgentRun.agent_name,
             func.coalesce(func.sum(AgentRun.input_tokens), 0),
             func.coalesce(func.sum(AgentRun.output_tokens), 0),
+            func.coalesce(func.sum(AgentRun.thinking_tokens), 0),
             func.count(AgentRun.id),
         )
         .where(
@@ -696,22 +699,27 @@ async def report_usage(
     agents = []
     input_total = 0
     output_total = 0
-    for name, inputs, outputs, count in (await session.execute(stmt)).all():
+    thinking_total = 0
+    for name, inputs, outputs, thinking, count in (await session.execute(stmt)).all():
         inputs = int(inputs or 0)
         outputs = int(outputs or 0)
+        thinking = int(thinking or 0)
         input_total += inputs
         output_total += outputs
-        cost = inputs / 1_000_000 * INPUT_PER_MILLION + outputs / 1_000_000 * OUTPUT_PER_MILLION
+        thinking_total += thinking
+        billed_output = outputs + thinking
+        cost = inputs / 1_000_000 * INPUT_PER_MILLION + billed_output / 1_000_000 * OUTPUT_PER_MILLION
         agents.append(
             {
                 "agent_name": name,
                 "runs": int(count or 0),
                 "input_tokens": inputs,
                 "output_tokens": outputs,
+                "thinking_tokens": thinking,
                 "estimated_cost": round(cost, 4),
             }
         )
-    total = input_total / 1_000_000 * INPUT_PER_MILLION + output_total / 1_000_000 * OUTPUT_PER_MILLION
+    total = input_total / 1_000_000 * INPUT_PER_MILLION + (output_total + thinking_total) / 1_000_000 * OUTPUT_PER_MILLION
     return {"month": start.strftime("%Y-%m"), "agents": agents, "estimated_cost": round(total, 4)}
 
 

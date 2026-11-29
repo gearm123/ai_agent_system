@@ -32,6 +32,8 @@ def test_system_instruction_is_the_agent_text_plus_notes():
     assert "Actions that change something go through approval." in text
     assert "Never invent facts such as names, numbers, dates, quotes or document contents." in text
     assert "Your own analysis and opinions are allowed" in text
+    assert "If one search method returns nothing or is unavailable, try another before answering." in text
+    assert "Never report catalog counts as indexed." in text
     assert text.endswith("Relevant notes:\n- Acme invoices need Yossi's approval")
     empty = build_system_instruction(agent, settings, [])
     assert empty.startswith("You are the office assistant of the plant.\n\nCurrent date and time:")

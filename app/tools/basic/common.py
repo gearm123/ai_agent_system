@@ -10,7 +10,7 @@ from app.db.models import SourceItem
 from app.knowledge.index import QUERY_TASK, search_chunks
 from app.llm.gemini_client import GeminiNotConfigured
 
-NOT_BUILT = "No embeddings have been built for this company yet."
+NOT_BUILT = "No embeddings for this source; use search_items, which searches names and summaries."
 
 
 def clamp(value: int | None, default: int, upper: int) -> int:
@@ -63,6 +63,25 @@ def public_item(row: dict) -> dict:
     return item
 
 
+def find_in_text(text: str, query: str, context_lines: int = 3, limit: int = 15) -> list[dict]:
+    """Matching lines with surrounding context. Line numbers start at 1."""
+    needle = " ".join(str(query or "").split()).lower()
+    if not needle:
+        return []
+    lines = (text or "").splitlines()
+    window = max(0, min(int(context_lines), 10))
+    matches = []
+    for index, line in enumerate(lines):
+        if needle not in line.lower():
+            continue
+        start = max(0, index - window)
+        end = min(len(lines), index + window + 1)
+        matches.append({"line": index + 1, "excerpt": "\n".join(lines[start:end])})
+        if len(matches) >= limit:
+            break
+    return matches
+
+
 def finish_text(text: str, offset: int | None, limit: int, note: str = "") -> dict:
     """Return one window of a long text and where the next window starts."""
     start = max(0, int(offset or 0))
@@ -75,7 +94,8 @@ def finish_text(text: str, offset: int | None, limit: int, note: str = "") -> di
     if end < len(body):
         fields["truncated"] = True
         fields["continue_from"] = end
-        notes.append("This is part of the file. Call read_item again with offset set to continue_from.")
+        fields["total_characters"] = len(body)
+        notes.append(f"PARTIAL: read characters {start}–{end} of at least {len(body)}; say so or continue")
     if notes:
         fields["note"] = " ".join(notes)
     return fields

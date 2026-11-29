@@ -6,7 +6,7 @@ from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.knowledge.access import DATA_SOURCES
 from app.tools.basic import drive, email, gmail, google_calendar, outlook_calendar, outlook_mail, uploads, website
-from app.tools.basic.common import attach_catalog, finish_text, merge_catalog_search, read_items, search_knowledge
+from app.tools.basic.common import attach_catalog, find_in_text, finish_text, merge_catalog_search, read_items, search_knowledge
 from app.tools.basic.describe import describe_source
 from app.knowledge.basic_schema import DESCRIPTIONS, describe_parameters, parameters, tool_name
 
@@ -73,6 +73,12 @@ def register(registry: Registry) -> None:
             description=DESCRIPTIONS["read_items"],
             parameters=parameters("read_items", [source]),
             implementation=_reads(source),
+        ))
+        registry.register(ToolSpec(
+            name=tool_name("find_in_item", source),
+            description=DESCRIPTIONS["find_in_item"],
+            parameters=parameters("find_in_item", [source]),
+            implementation=_find(source),
         ))
     registry.register(ToolSpec(
         name="describe_source",
@@ -177,6 +183,36 @@ def _read(bound: str):
             return refused
         found = await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
         return _page_result(ctx, found, offset, max_chars)
+
+    return run
+
+
+def _find(bound: str):
+    async def run(
+        ctx: ToolContext,
+        item_id: str,
+        query: str,
+        context_lines: int | None = None,
+        source: str | None = None,
+    ) -> dict:
+        refused = _refuse(bound, source)
+        if refused:
+            return refused
+        if not str(query or "").strip():
+            return {"error": "Say what to find."}
+        found = await _READ[bound](ctx, item_id=item_id, max_chars=None)
+        if not isinstance(found, dict):
+            return {"error": "Could not read that item."}
+        if found.get("error"):
+            return found
+        window = 3 if context_lines is None else context_lines
+        return {
+            "source": bound,
+            "item_id": item_id,
+            "name": found.get("name"),
+            "query": query,
+            "matches": find_in_text(str(found.get("text") or ""), query, window),
+        }
 
     return run
 

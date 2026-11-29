@@ -86,6 +86,7 @@ class Settings(BaseSettings):
     max_agent_steps: int = 8
     history_message_limit: int = 40
     tool_result_max_chars: int = 15000
+    input_token_budget: int = 60000
     memory_note_limit: int = 30
     tool_timeout_seconds: float = 30
     invoice_amount_tolerance: float = 0.02

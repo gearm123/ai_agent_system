@@ -5,7 +5,7 @@ The source enum on a live declaration contains only the sources that agent may u
 
 from __future__ import annotations
 
-OPERATIONS = ("search_knowledge", "search_items", "list_items", "read_item", "read_items")
+OPERATIONS = ("search_knowledge", "search_items", "list_items", "read_item", "read_items", "find_in_item")
 
 DESCRIPTIONS = {
     "search_knowledge": (
@@ -30,6 +30,10 @@ DESCRIPTIONS = {
     ),
     "read_items": (
         "Read several items at once (up to 5), e.g. to compare quotes or contracts. Total text is size-limited."
+    ),
+    "find_in_item": (
+        "Find a term inside a known item and return the matching lines with a few lines of context. "
+        "Use this instead of reading the whole file when you need one value."
     ),
 }
 
@@ -121,6 +125,17 @@ def parameters(operation: str, sources: list[str]) -> dict:
                 "cursor": {"type": "string", "description": "From the previous call, to get the next page"},
             },
             "required": ["source"],
+        }
+    if operation == "find_in_item":
+        return {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "enum": enum},
+                "item_id": {"type": "string"},
+                "query": {"type": "string", "description": "The term or value to find"},
+                "context_lines": {"type": "integer", "description": "Lines of context around each match. Default 3."},
+            },
+            "required": ["source", "item_id", "query"],
         }
     if operation == "read_item":
         return {

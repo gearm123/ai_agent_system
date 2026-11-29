@@ -129,7 +129,10 @@ async def test_sync_catalogs_changes_and_deletes(session, monkeypatch):
     gemini = CatalogGemini([])
     settings = make_settings()
     first = await sync_customer(session, settings, gemini, "acme_test", "drive")
-    assert first["sources"]["drive"]["changed"] >= 1
+    assert first["sources"]["drive"]["processed"] >= 1
+    assert first["sources"]["drive"]["changed"] == 0
+    assert first["sources"]["drive"]["chunks"] == 0
+    assert gemini.embed_calls == []
     rows = list(
         (
             await session.execute(select(SourceItem).where(SourceItem.customer_id == "acme_test"))
@@ -158,7 +161,9 @@ async def test_sync_catalogs_changes_and_deletes(session, monkeypatch):
             item["text"] = INVOICE_101 + "\nAmended total note."
             item["data"] = item["text"].encode()
     third = await sync_customer(session, settings, gemini, "acme_test", "drive")
-    assert third["sources"]["drive"]["changed"] == 1
+    assert len(gemini.extract_calls) > extracts_after_first
+    assert len(gemini.embed_calls) == embeds_after_first
+    assert third["sources"]["drive"]["chunks"] == 0
     MemoryDrive.files = [item for item in MemoryDrive.files if item["id"] != "inv-102"]
     fourth = await sync_customer(session, settings, gemini, "acme_test", "drive")
     assert fourth["sources"]["drive"]["removed"] == 1
@@ -264,11 +269,8 @@ async def test_search_items_finds_a_scan_by_its_summary(session, monkeypatch):
     knowledge = await registry.get("search_knowledge_drive").implementation(
         ctx, query="invoice 557 Alumco 48200"
     )
-    names = [item["name"] for item in knowledge["passages"]]
-    assert "invoice_557.txt" in names
-    hit = next(item for item in knowledge["passages"] if item["name"] == "invoice_557.txt")
-    assert hit["item_id"] == "inv-557"
-    assert hit["summary"]
+    assert knowledge["passages"] == []
+    assert "No embeddings" in knowledge["note"]
     live = await registry.get("describe_source").implementation(ctx, source="drive", path="Invoices")
     assert any(folder["path"] == "Invoices" and folder["count"] for folder in live["folders"])
     denied = await registry.get("describe_source").implementation(ctx, source="drive", path="Payroll")
@@ -321,8 +323,9 @@ async def test_connected_drive_without_a_folder_map_is_cataloged(session, monkey
     gemini = CatalogGemini([])
     report = await sync_customer(session, make_settings(drive_scope="all"), gemini, "open_drive", "drive")
     assert report["sources"]["drive"]["processed"] == 1
+    assert report["sources"]["drive"]["chunks"] == 0
     assert gemini.extract_calls
-    assert gemini.embed_calls
+    assert gemini.embed_calls == []
     row = await session.get(SourceItem, ("open_drive", "drive", "notes-1"))
     assert row is not None
     assert row.path == "Research"

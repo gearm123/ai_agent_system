@@ -220,6 +220,14 @@ def test_an_empty_paycheck_search_also_tries_the_sender_and_hebrew():
     ]
 
 
+def test_find_in_text_returns_context_around_the_match():
+    from app.tools.basic.common import find_in_text
+
+    text = "\n".join(["alpha", "beta", "learning rate 1e-4", "gamma", "delta"])
+    matches = find_in_text(text, "1e-4", 1)
+    assert matches == [{"line": 3, "excerpt": "beta\nlearning rate 1e-4\ngamma"}]
+
+
 def test_a_long_read_returns_the_next_offset():
     from app.tools.basic.common import finish_text
 
@@ -227,6 +235,8 @@ def test_a_long_read_returns_the_next_offset():
     assert len(paged["text"]) == 500
     assert paged["truncated"] is True
     assert paged["continue_from"] == 500
+    assert paged["note"] == "PARTIAL: read characters 0–500 of at least 2000; say so or continue"
+    assert paged["note"].count("PARTIAL:") == 1
     rest = finish_text("a" * 2000, paged["continue_from"], 800 + 2000)
     assert rest["text"] == "a" * 1500
     assert "truncated" not in rest
@@ -247,6 +257,19 @@ def test_a_notebook_keeps_cells_and_drops_outputs():
     assert "Data loading" in text
     assert "drive.mount" in text
     assert "mounted log" not in text
+    colab = {
+        "nbformat": 4,
+        "cells": [
+            {
+                "cell_type": "code",
+                "source": ["print('learning rate')\n"],
+                "outputs": [{"output_type": "stream", "name": "stdout", "text": ["hidden output value\n"]}],
+            }
+        ],
+    }
+    colab_text = notebook_text(json.dumps(colab).encode())
+    assert "learning rate" in colab_text
+    assert "hidden output value" not in colab_text
 
 
 def test_mail_summaries_use_the_snippet_and_dates_are_fixed():
@@ -271,6 +294,38 @@ def test_an_undated_calendar_list_names_its_range():
     today = datetime.now(ZoneInfo("Asia/Jerusalem")).date()
     assert start == today.isoformat()
     assert end > start
+
+
+def test_gmail_catalog_is_the_newest_fifty_messages(monkeypatch):
+    import app.knowledge.sync as sync
+
+    calls = []
+
+    class FakeGmail:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def configured(self):
+            return True
+
+        def search(self, query, author, date_from, date_to, label, limit, token):
+            calls.append((query, author, date_from, date_to, label, limit, token))
+            return [{"id": "m1", "snippet": "A short note"}], None
+
+        def read(self, message_id):
+            return {
+                "subject": "Hello",
+                "body": "A short note",
+                "from": "ada@example.com",
+                "date": "Sun, 29 Nov 2026 10:00:00 +0200",
+                "snippet": "A short note",
+            }
+
+    monkeypatch.setattr("app.connectors.gmail.GmailClient", FakeGmail)
+    items = sync._collect_gmail(type("Settings", (), {})())
+    assert sync.GMAIL_LIMIT == 50
+    assert calls == [("", None, None, None, None, 50, None)]
+    assert [item["item_id"] for item in items] == ["m1"]
 
 
 def test_gmail_query_keeps_the_sender_out_of_the_keywords():
