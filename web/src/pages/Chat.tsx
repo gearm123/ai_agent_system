@@ -24,6 +24,8 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   const [activity, setActivity] = useState("");
   const sendingRef = useRef(false);
   const [switching, setSwitching] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [draftName, setDraftName] = useState("");
   const [pending, setPending] = useState("");
   const [pane, setPane] = useState<"list" | "thread">(() => (window.matchMedia("(max-width: 800px)").matches ? "list" : "thread"));
   const bottom = useRef<HTMLDivElement>(null);
@@ -125,6 +127,16 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     };
   }, [sending, current, agents, t]);
 
+  useEffect(() => {
+    setDraftName(threads.find((item) => item.id === current)?.title || "");
+  }, [current]);
+
+  async function applyName(id: string, value: string) {
+    const title = chatTitle(value);
+    setThreads((rows) => rows.map((item) => (item.id === id ? { ...item, title } : item)));
+    await api(`/staff/conversations/${id}`, { method: "PATCH", body: JSON.stringify({ title }) });
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault();
     const value = text.trim();
@@ -144,6 +156,16 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
         setCurrent(id);
         remember(id, speaking);
       }
+      const awaitingFirst = !(open?.messages || []).some((message) => message.role === "user");
+      if (awaitingFirst) await applyName(id, draftName);
+      const title = chatTitle(value);
+      setThreads((rows) => {
+        const existing = rows.find((item) => item.id === id);
+        if (existing?.title) return rows;
+        const named = { id, agent_name: speaking, title, handled_by: "agent", updated_at: new Date().toISOString() };
+        if (!existing) return [named, ...rows];
+        return rows.map((item) => (item.id === id ? { ...item, title, updated_at: named.updated_at } : item));
+      });
       const file = (document.getElementById("file") as HTMLInputElement).files?.[0];
       const documents = file ? [await readFile(file)] : [];
       (document.getElementById("file") as HTMLInputElement).value = "";
@@ -212,11 +234,40 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     }
   }
 
-  function startChat() {
-    setCurrent("");
-    setOpen(null);
-    setPane("thread");
-    if (!embedded) localStorage.removeItem("staff-chat");
+  async function startChat() {
+    const name = agentRef.current || agent;
+    if (!name || creating || sending) return;
+    const openAlready = threads.some((item) => item.id === current && !item.title);
+    const awaitingFirst = !(open?.messages || []).some((message) => message.role === "user");
+    if (openAlready && awaitingFirst) {
+      const chosen = chatTitle(draftName);
+      if (!chosen) {
+        setPane("thread");
+        return;
+      }
+      await applyName(current, chosen);
+    }
+    setCreating(true);
+    setError("");
+    try {
+      const created = await api<{ id: string }>("/staff/conversations", { method: "POST", body: JSON.stringify({ agent_name: name }) });
+      const thread: Thread = {
+        id: created.id,
+        agent_name: name,
+        title: "",
+        handled_by: "agent",
+        updated_at: new Date().toISOString(),
+      };
+      setThreads((rows) => [thread, ...rows.filter((item) => item.id !== created.id)]);
+      setCurrent(created.id);
+      setOpen({ handled_by: "agent", messages: [], approvals: [] });
+      setPane("thread");
+      remember(created.id, name);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Request failed");
+    } finally {
+      setCreating(false);
+    }
   }
 
   async function removeThread(id: string) {
@@ -253,7 +304,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     <div className={embedded ? "panel" : "chat-app pane-" + pane}>
       {embedded ? null : (
         <aside className="chat-history">
-          <button className="chat-new" type="button" onClick={startChat}>
+          <button className="chat-new" type="button" onClick={startChat} disabled={creating || sending}>
             <ComposeIcon />
             {t("newChat")}
           </button>
@@ -263,7 +314,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
           {threads.map((thread) => (
             <div className={thread.id === current ? "chat-row active" : "chat-row"} key={thread.id}>
               <button className="chat-open" type="button" onClick={() => selectThread(thread)}>
-                <strong>{thread.title || agents.find((item) => item.name === thread.agent_name)?.title || thread.agent_name}</strong>
+                <strong>{thread.title || t("newChat")}</strong>
                 <time>{age(thread.updated_at)}</time>
               </button>
               <button className="chat-delete" type="button" aria-label={t("deleteChat")} onClick={() => removeThread(thread.id)}>×</button>
@@ -278,6 +329,31 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             <select className="chat-agent" aria-label={t("agent")} value={agent} disabled={!agent || sending || switching} onChange={(event) => chooseAgent(event.target.value)}>
               {agents.map((item) => <option key={item.name} value={item.name}>{item.title}</option>)}
             </select>
+            {current && open && !(open.messages || []).some((message) => message.role === "user") && !pending ? (
+              <input
+                className="chat-name"
+                aria-label={t("chatName")}
+                placeholder={t("chatName")}
+                value={draftName}
+                maxLength={200}
+                disabled={sending || switching}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setDraftName(value);
+                  const title = chatTitle(value);
+                  setThreads((rows) => rows.map((item) => (item.id === current ? { ...item, title } : item)));
+                }}
+                onBlur={() => {
+                  if (current) applyName(current, draftName).catch((reason: Error) => setError(reason.message));
+                }}
+                onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+            ) : null}
           </div>
           {open?.handled_by === "human" ? <div className="banner">{t("banner")}</div> : null}
           <div className="messages">
@@ -302,7 +378,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             <button className="plus" type="button" aria-label="Attach" onClick={() => document.getElementById("file")?.click()}>+</button>
             <textarea
               rows={1}
-              placeholder={current ? t("followUp") : t("placeholder")}
+              placeholder={threads.some((item) => item.id === current && item.title) ? t("followUp") : t("placeholder")}
               value={text}
               disabled={sending || switching}
               onChange={(event) => setText(event.target.value)}
@@ -412,6 +488,11 @@ function brief(args: Record<string, unknown>) {
   const text = [query, author].filter(Boolean).join(" · ");
   if (!text) return "";
   return text.length > 48 ? text.slice(0, 45) + "…" : text;
+}
+
+function chatTitle(message: string) {
+  const line = message.replace(/\s+/g, " ").trim();
+  return line.length > 200 ? line.slice(0, 200) : line;
 }
 
 function age(iso: string) {

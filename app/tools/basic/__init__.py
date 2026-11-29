@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.knowledge.access import DATA_SOURCES
@@ -159,11 +161,26 @@ def _list(bound: str):
     return run
 
 
-def _page_result(ctx: ToolContext, result: dict, offset: int | None, max_chars: int | None) -> dict:
+def _page_result(
+    ctx: ToolContext,
+    result: dict,
+    offset: int | None,
+    max_chars: int | None,
+    full: bool = False,
+) -> dict:
     if not isinstance(result, dict) or not isinstance(result.get("text"), str) or result.get("error"):
         return result
-    limit = max_chars or ctx.settings.tool_result_max_chars
-    paged = finish_text(result.get("text") or "", offset, limit, str(result.get("note") or ""))
+    ceiling = ctx.settings.full_read_max_chars
+    if full:
+        limit = ceiling
+        reserve = 0
+    elif max_chars:
+        limit = min(int(max_chars), ceiling)
+        reserve = 0 if limit > ctx.settings.tool_result_max_chars else 800
+    else:
+        limit = ctx.settings.tool_result_max_chars
+        reserve = 800
+    paged = finish_text(result.get("text") or "", offset, limit, str(result.get("note") or ""), reserve=reserve)
     merged = dict(result)
     merged.pop("note", None)
     merged.update(paged)
@@ -177,12 +194,13 @@ def _read(bound: str):
         source: str | None = None,
         max_chars: int | None = None,
         offset: int | None = None,
+        full: bool | None = None,
     ) -> dict:
         refused = _refuse(bound, source)
         if refused:
             return refused
         found = await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
-        return _page_result(ctx, found, offset, max_chars)
+        return _page_result(ctx, found, offset, max_chars, full=bool(full))
 
     return run
 
@@ -193,6 +211,7 @@ def _find(bound: str):
         item_id: str,
         query: str,
         context_lines: int | None = None,
+        regex: bool | None = None,
         source: str | None = None,
     ) -> dict:
         refused = _refuse(bound, source)
@@ -206,13 +225,27 @@ def _find(bound: str):
         if found.get("error"):
             return found
         window = 3 if context_lines is None else context_lines
-        return {
+        body = str(found.get("text") or "")
+        if regex:
+            try:
+                re.compile(str(query))
+            except re.error:
+                return {"error": "That is not a valid regular expression."}
+        matches = find_in_text(body, query, window, regex=bool(regex))
+        result = {
             "source": bound,
             "item_id": item_id,
             "name": found.get("name"),
             "query": query,
-            "matches": find_in_text(str(found.get("text") or ""), query, window),
+            "total_characters": len(body),
+            "matches": matches,
         }
+        if not matches:
+            result["note"] = "0 matches for these terms; try other terms or read the file,"
+            result["text"] = ""
+            result["truncated"] = True
+            result["continue_from"] = 0
+        return result
 
     return run
 

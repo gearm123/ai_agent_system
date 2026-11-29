@@ -32,8 +32,13 @@ def test_system_instruction_is_the_agent_text_plus_notes():
     assert "Actions that change something go through approval." in text
     assert "Never invent facts such as names, numbers, dates, quotes or document contents." in text
     assert "Your own analysis and opinions are allowed" in text
-    assert "If one search method returns nothing or is unavailable, try another before answering." in text
+    assert "If one search method returns nothing or is unavailable, try another before answering" in text
     assert "Never report catalog counts as indexed." in text
+    assert "For comparisons, reviews or questions about what a file contains, read the whole file." in text
+    assert "Never end with a promise to do something; if another search or read would help, do it now." in text
+    assert "use find_in_item first; use read_item for whole content." in text
+    assert "call search_knowledge" not in text
+    assert "Zero matches from find_in_item are not a full read." in text
     assert text.endswith("Relevant notes:\n- Acme invoices need Yossi's approval")
     empty = build_system_instruction(agent, settings, [])
     assert empty.startswith("You are the office assistant of the plant.\n\nCurrent date and time:")
@@ -62,6 +67,7 @@ def test_system_instruction_is_the_agent_text_plus_notes():
     assert office.startswith("You are the office assistant for Gil Test.")
     assert "search_orders" not in office
     assert "read_items" in office
+    assert "call search_knowledge on that source before you answer from titles." in office
 
 
 def test_normalize_render_and_sqlite_urls():

@@ -2,7 +2,7 @@
 
 A scheduled run keeps it current. Connecting a source, or changing its folders,
 queues a run immediately. Each source keeps a short catalog of what exists.
-Gmail catalogs the newest 50 messages. Other sources describe a small recent set.
+Gmail catalogs the newest 50 messages. Drive summarizes every in-scope document. Other sources describe a small recent set.
 This run does not build embeddings.
 """
 
@@ -139,7 +139,7 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
     changed = 0
     processed = 0
     failed = 0
-    model = settings.gemini_model
+    model = settings.gemini_summary_model or settings.gemini_model
     await _touch(session, customer_id, source, found, processed, failed, started)
     for entry in entries:
         if source == "drive":
@@ -169,11 +169,24 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
             continue
         seen.add(item_id)
         if item.get("failed"):
+            oversized = (
+                source == "drive"
+                and _sized_by_extracted_text(str(item.get("name") or ""), str(item.get("listing_mime") or ""))
+                and int(item.get("size") or 0) > CONTENT_BYTES
+            )
+            if oversized:
+                continue
             logger.warning("Could not read %s %s: %s", source, item_id, item.get("error") or "read failed")
             failed += 1
             await _touch(session, customer_id, source, found, processed, failed, started)
             continue
         text = item.get("text") or ""
+        if source == "drive" and _extracted_text_too_big(
+            str(item.get("name") or ""),
+            str(item.get("listing_mime") or ""),
+            text,
+        ):
+            continue
         image = item.pop("image", None)
         mime = item.pop("mime", None)
         if not isinstance(image, bytes):
@@ -390,9 +403,25 @@ def _is_document(name: str, mime: str) -> bool:
     }
 
 
+def _sized_by_extracted_text(name: str, mime: str) -> bool:
+    """Word and PDF are judged on the extracted text, not the file bytes."""
+    lowered = (name or "").lower()
+    kind = mime or ""
+    return kind == "application/pdf" or lowered.endswith(".pdf") or lowered.endswith(".docx") or "wordprocessingml" in kind
+
+
+def _extracted_text_too_big(name: str, mime: str, text: str) -> bool:
+    if not _sized_by_extracted_text(name, mime):
+        return False
+    return len((text or "").encode("utf-8")) > CONTENT_BYTES
+
+
 def _select_reads(plan: list[dict], chosen: dict[str, str], done: set[str]) -> None:
-    """Open the newest documents for the catalog. Files in done are left until the newer ones are covered."""
-    readable = []
+    """Open every in-scope document for a summary. Files over the size cap stay name-only.
+
+    Word and PDF are opened even when the file is large. Their cap is the extracted text.
+    """
+    del done
     for entry in plan:
         meta = entry["meta"]
         name = str(meta.get("name") or "")
@@ -402,18 +431,10 @@ def _select_reads(plan: list[dict], chosen: dict[str, str], done: set[str]) -> N
         entry["analyze"] = False
         if not _is_document(name, mime):
             continue
-        if size is not None and size > CONTENT_BYTES:
+        if size is not None and size > CONTENT_BYTES and not _sized_by_extracted_text(name, mime):
             continue
         if chosen and not any(parent in chosen for parent in parents):
             continue
-        readable.append(entry)
-    readable.sort(key=lambda entry: (str(entry["meta"].get("modifiedTime") or ""), str(entry["meta"].get("id") or "")), reverse=True)
-    pending = [entry for entry in readable if str(entry["meta"].get("id") or "") not in done]
-    chosen_reads = pending[:READ_LIMIT]
-    if len(chosen_reads) < READ_LIMIT:
-        already = [entry for entry in readable if entry not in chosen_reads]
-        chosen_reads.extend(already[: READ_LIMIT - len(chosen_reads)])
-    for entry in chosen_reads:
         entry["analyze"] = True
 
 

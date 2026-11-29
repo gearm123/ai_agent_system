@@ -39,6 +39,7 @@ from app.db.repositories import (
     customer_agent_names,
     delete_owned_chats,
     delete_owned_conversation,
+    touch_conversation,
     customer_source_names,
     list_approvals,
     list_messages,
@@ -64,6 +65,16 @@ OUTPUT_PER_MILLION = 0.60
 
 class NewChat(BaseModel):
     agent_name: str = Field(min_length=1)
+    title: str | None = Field(default=None, max_length=200)
+
+
+class RenameChat(BaseModel):
+    title: str = Field(default="", max_length=200)
+
+
+def _optional_title(value: str | None) -> str | None:
+    text = " ".join((value or "").split())
+    return text[:200] or None
 
 
 class ChatIn(BaseModel):
@@ -295,9 +306,9 @@ async def staff_new_conversation(
         agent_name=body.agent_name,
         user_id=actor.user_id,
         trigger="chat",
-        title=None,
+        title=_optional_title(body.title),
     )
-    return {"id": conversation.id}
+    return {"id": conversation.id, "title": conversation.title or ""}
 
 
 @router.delete("/staff/conversations")
@@ -325,6 +336,22 @@ async def staff_delete_conversation(
     if not removed:
         raise HTTPException(status_code=404, detail="Conversation not found.")
     return {"deleted": True}
+
+
+@router.patch("/staff/conversations/{conversation_id}")
+async def staff_rename_conversation(
+    conversation_id: str,
+    body: RenameChat,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.api.conversations import _readable
+
+    actor, _user = await _ready(request, session, "chat")
+    conversation = await _readable(session, actor, conversation_id)
+    conversation.title = _optional_title(body.title)
+    await touch_conversation(session, conversation)
+    return {"id": conversation.id, "title": conversation.title or ""}
 
 
 @router.get("/staff/conversations/{conversation_id}/messages")

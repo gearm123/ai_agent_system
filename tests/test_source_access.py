@@ -220,12 +220,70 @@ def test_an_empty_paycheck_search_also_tries_the_sender_and_hebrew():
     ]
 
 
+def test_search_ranks_name_and_summary_above_full_text():
+    from app.knowledge.basic_schema import DESCRIPTIONS
+    from app.tools.basic.common import _rank_matches
+
+    assert "retry with synonyms and Hebrew terms" in DESCRIPTIONS["search_items"]
+    assert DESCRIPTIONS["find_in_item"] == (
+        "Use short terms as they appear in the file, e.g. lr, learning_rate, loss, criterion."
+    )
+    ranked = _rank_matches(
+        "apartment",
+        [
+            {"name": "circuits.pdf", "summary": ""},
+            {"name": "apartment-lease.pdf", "summary": ""},
+            {"name": "notes.txt", "summary": "An apartment inventory", "_from_catalog": True},
+        ],
+    )
+    assert [item["matched_because"] for item in ranked] == [
+        "Matched in the name.",
+        "Matched in the summary.",
+        "Matched only in the full text.",
+    ]
+    assert "_from_catalog" not in ranked[0]
+
+
+def test_drive_catalog_opens_every_in_scope_document():
+    from app.knowledge.sync import _select_reads
+
+    plan = []
+    for index in range(25):
+        plan.append({"meta": {"id": f"doc-{index}", "name": f"notes-{index}.txt", "mimeType": "text/plain", "size": "100", "parents": ["folder"]}})
+    plan.append({"meta": {"id": "zip", "name": "bundle.zip", "mimeType": "application/zip", "size": "100", "parents": ["folder"]}})
+    plan.append({"meta": {"id": "huge", "name": "huge.pdf", "mimeType": "application/pdf", "size": str(9 * 1024 * 1024), "parents": ["folder"]}})
+    plan.append({"meta": {"id": "bigdocx", "name": "notes.docx", "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "size": str(9 * 1024 * 1024), "parents": ["folder"]}})
+    _select_reads(plan, {"folder": "Notes"}, set())
+    opened = [entry["meta"]["id"] for entry in plan if entry["analyze"]]
+    assert opened == [f"doc-{index}" for index in range(25)] + ["huge", "bigdocx"]
+    assert all(not entry["analyze"] for entry in plan if entry["meta"]["id"] == "zip")
+    from app.knowledge.sync import CONTENT_BYTES, _extracted_text_too_big
+
+    assert _extracted_text_too_big("huge.pdf", "application/pdf", "a" * (CONTENT_BYTES + 1))
+    assert not _extracted_text_too_big("huge.pdf", "application/pdf", "short text")
+    assert not _extracted_text_too_big("bundle.zip", "application/zip", "a" * (CONTENT_BYTES + 1))
+
+
+def test_meaning_search_is_omitted_until_a_source_has_embeddings():
+    from app.knowledge.access import without_unindexed_knowledge
+
+    assert without_unindexed_knowledge(
+        ["search_knowledge_drive", "search_items_drive", "search_knowledge_gmail"],
+        {"gmail"},
+    ) == ["search_items_drive", "search_knowledge_gmail"]
+
+
 def test_find_in_text_returns_context_around_the_match():
     from app.tools.basic.common import find_in_text
 
     text = "\n".join(["alpha", "beta", "learning rate 1e-4", "gamma", "delta"])
     matches = find_in_text(text, "1e-4", 1)
-    assert matches == [{"line": 3, "excerpt": "beta\nlearning rate 1e-4\ngamma"}]
+    assert matches == [{"line": 3, "terms": 2, "excerpt": "beta\nlearning rate 1e-4\ngamma"}]
+    ranked = find_in_text("loss only\nloss and criterion\n", "loss criterion", 0)
+    assert [item["line"] for item in ranked] == [2, 1]
+    assert [item["terms"] for item in ranked] == [2, 1]
+    assert find_in_text("lr = 1e-4\nnothing\n", r"lr\s*=", 0, regex=True)[0]["line"] == 1
+    assert find_in_text("learning rate\n", "learning_rate", 0) == []
 
 
 def test_a_long_read_returns_the_next_offset():
@@ -240,6 +298,13 @@ def test_a_long_read_returns_the_next_offset():
     rest = finish_text("a" * 2000, paged["continue_from"], 800 + 2000)
     assert rest["text"] == "a" * 1500
     assert "truncated" not in rest
+    whole = finish_text("a" * 1000, 0, 80000, reserve=0)
+    assert whole["text"] == "a" * 1000
+    assert "truncated" not in whole
+    capped = finish_text("b" * 90000, 0, 80000, reserve=0)
+    assert len(capped["text"]) == 80000
+    assert capped["continue_from"] == 80000
+    assert capped["total_characters"] == 90000
 
 
 def test_a_notebook_keeps_cells_and_drops_outputs():

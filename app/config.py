@@ -40,6 +40,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    gemini_summary_model: str = "gemini-2.5-flash-lite"
     gemini_embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: int = 768
     database_url: str = "sqlite+aiosqlite:///./bot_system.db"
@@ -86,6 +87,7 @@ class Settings(BaseSettings):
     max_agent_steps: int = 8
     history_message_limit: int = 40
     tool_result_max_chars: int = 15000
+    full_read_max_chars: int = 80000
     input_token_budget: int = 60000
     memory_note_limit: int = 30
     tool_timeout_seconds: float = 30

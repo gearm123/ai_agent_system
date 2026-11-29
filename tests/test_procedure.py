@@ -13,7 +13,7 @@ from app.db.models import AgentRun, Message
 from app.db.repositories import create_conversation
 from app.llm.gemini_client import GeminiClient
 from tests.conftest import make_settings
-from tests.fakes import FakeGemini, RateLimit, ServerError, text_response
+from tests.fakes import FakeGemini, RateLimit, ServerError, call_response, text_response
 from tests.support.factory import seed_companies
 from tests.test_runner import agent_with, registry_with_clock
 
@@ -118,6 +118,227 @@ async def test_a_run_stops_at_the_input_token_budget(session):
     assert run.thinking_tokens == 10
     assert run.cached_tokens == 4
     assert run.call_usage[0]["thinking"] == 10
+
+
+@pytest.mark.asyncio
+async def test_a_promise_continues_the_run_once(session):
+    gemini = FakeGemini([
+        text_response("I will search the Drive again with a broader query."),
+        text_response("Nothing else in Drive matches."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Find the lease.",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert result.reply == "Nothing else in Drive matches."
+    assert "You said you would do search the Drive again with a broader query." in gemini.calls[1]["system_instruction"]
+    assert "Do it now, or give your final answer." in gemini.calls[1]["system_instruction"]
+    rows = list((await session.execute(select(Message).where(Message.role == "model"))).scalars())
+    assert [row.type for row in rows] == ["aside", "text"]
+    assert rows[1].content["text"] == result.reply
+
+
+@pytest.mark.asyncio
+async def test_a_promise_with_words_in_between_continues_once(session):
+    gemini = FakeGemini([
+        text_response("I will now try to read autoNotes4.pdf."),
+        text_response("The policy number is 4401."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What is the policy number?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert "try to read autoNotes4.pdf" in gemini.calls[1]["system_instruction"]
+    assert result.reply == "The policy number is 4401."
+
+
+@pytest.mark.asyncio
+async def test_let_me_know_is_not_a_promise_to_continue(session):
+    gemini = FakeGemini([
+        text_response("Please let me know if you would like me to read any of these notebooks."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Find my thesis notebook",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 1
+    assert result.reply.startswith("Please let me know")
+
+
+@pytest.mark.asyncio
+async def test_zero_find_matches_are_named_like_a_partial_read(session):
+    async def find(ctx, **kwargs):
+        return {
+            "item_id": "file-1",
+            "name": "thesis_pipeline.ipynb",
+            "query": "loss function",
+            "matches": [],
+            "note": "0 matches for these terms; try other terms or read the file,",
+            "text": "",
+            "truncated": True,
+            "continue_from": 0,
+            "total_characters": 69324,
+        }
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="find_in_item_notes",
+        description="Find",
+        parameters={"type": "object", "properties": {"item_id": {"type": "string"}, "query": {"type": "string"}}},
+        implementation=find,
+    ))
+    gemini = FakeGemini([
+        call_response("find_in_item_notes", {"item_id": "file-1", "query": "loss function"}),
+        text_response("The notebook does not mention a loss function."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("find_in_item_notes"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Which loss function?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert "Based on characters 0–0 of 69324 of thesis_pipeline.ipynb." in result.reply
+
+
+@pytest.mark.asyncio
+async def test_read_items_keeps_a_range_on_each_item(session):
+    async def read_many(ctx, **kwargs):
+        return {
+            "items": [
+                {
+                    "item_id": "a",
+                    "name": "one.txt",
+                    "text": "a" * 100,
+                    "truncated": True,
+                    "continue_from": 100,
+                    "total_characters": 400,
+                    "note": "PARTIAL: read characters 0–100 of at least 400; say so or continue",
+                },
+                {
+                    "item_id": "b",
+                    "name": "two.txt",
+                    "text": "full",
+                    "total_characters": 4,
+                },
+            ]
+        }
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="read_items_notes",
+        description="Read",
+        parameters={"type": "object", "properties": {"item_ids": {"type": "array"}}},
+        implementation=read_many,
+    ))
+    gemini = FakeGemini([
+        call_response("read_items_notes", {"item_ids": ["a", "b"]}),
+        text_response("One file is longer."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("read_items_notes"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Compare them.",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert "Based on characters 0–100 of 400 of one.txt." in result.reply
+    assert "two.txt" not in result.reply.split("Based on characters", 1)[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_partial_read_is_named_on_the_reply(session):
+    async def read(ctx, **kwargs):
+        return {
+            "item_id": "file-1",
+            "name": "thesis_pipeline.ipynb",
+            "text": "x" * 100,
+            "truncated": True,
+            "continue_from": 100,
+            "total_characters": 500,
+        }
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="read_item_notes",
+        description="Read",
+        parameters={"type": "object", "properties": {"item_id": {"type": "string"}}},
+        implementation=read,
+    ))
+    gemini = FakeGemini([
+        call_response("read_item_notes", {"item_id": "file-1"}),
+        text_response("The notebook prepares a dataset."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("read_item_notes"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What does the notebook do?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert result.reply == (
+        "The notebook prepares a dataset.\n\n"
+        "Based on characters 0–100 of 500 of thesis_pipeline.ipynb."
+    )
 
 
 @pytest.mark.asyncio

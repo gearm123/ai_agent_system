@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import select
 
 from app.core.permissions import scoped_customer_id
@@ -63,30 +65,55 @@ def public_item(row: dict) -> dict:
     return item
 
 
-def find_in_text(text: str, query: str, context_lines: int = 3, limit: int = 15) -> list[dict]:
-    """Matching lines with surrounding context. Line numbers start at 1."""
-    needle = " ".join(str(query or "").split()).lower()
-    if not needle:
-        return []
+def find_in_text(
+    text: str,
+    query: str,
+    context_lines: int = 3,
+    limit: int = 15,
+    regex: bool = False,
+) -> list[dict]:
+    """Matching lines with surrounding context, best matches first. Line numbers start at 1.
+
+    Terms are whole words, case-insensitive. A regular expression matches the line as written.
+    """
     lines = (text or "").splitlines()
     window = max(0, min(int(context_lines), 10))
+    scored: list[tuple[int, int]] = []
+    if regex:
+        try:
+            pattern = re.compile(str(query or ""), re.IGNORECASE)
+        except re.error:
+            return []
+        for index, line in enumerate(lines):
+            if pattern.search(line):
+                scored.append((1, index))
+    else:
+        terms: list[str] = []
+        for word in re.findall(r"\w+", str(query or ""), flags=re.UNICODE):
+            term = word.lower()
+            if term not in terms:
+                terms.append(term)
+        if not terms:
+            return []
+        for index, line in enumerate(lines):
+            words = {word.lower() for word in re.findall(r"\w+", line, flags=re.UNICODE)}
+            hits = sum(1 for term in terms if term in words)
+            if hits:
+                scored.append((hits, index))
+    scored.sort(key=lambda item: (-item[0], item[1]))
     matches = []
-    for index, line in enumerate(lines):
-        if needle not in line.lower():
-            continue
+    for hits, index in scored[: max(1, int(limit))]:
         start = max(0, index - window)
         end = min(len(lines), index + window + 1)
-        matches.append({"line": index + 1, "excerpt": "\n".join(lines[start:end])})
-        if len(matches) >= limit:
-            break
+        matches.append({"line": index + 1, "terms": hits, "excerpt": "\n".join(lines[start:end])})
     return matches
 
 
-def finish_text(text: str, offset: int | None, limit: int, note: str = "") -> dict:
+def finish_text(text: str, offset: int | None, limit: int, note: str = "", reserve: int = 800) -> dict:
     """Return one window of a long text and where the next window starts."""
     start = max(0, int(offset or 0))
     body = text or ""
-    window = max(500, int(limit) - 800)
+    window = max(500, int(limit) - max(0, int(reserve)))
     chunk = body[start : start + window]
     fields: dict = {"text": chunk}
     notes = [note.strip()] if note and note.strip() else []
@@ -199,12 +226,48 @@ async def merge_catalog_search(ctx: ToolContext, source: str, query: str, result
         ).lower()
         if needle not in blob:
             continue
-        items.append(_paint({}, row))
+        painted = _paint({}, row)
+        painted["_from_catalog"] = True
+        items.append(painted)
         seen.add(row.item_id)
         if len(items) >= 50:
             break
-    result["items"] = items
+    result["items"] = _rank_matches(query, items)
     return result
+
+
+def _rank_matches(query: str, items: list[dict]) -> list[dict]:
+    """Name and summary matches come before matches that exist only in the full text."""
+    needle = " ".join(str(query or "").lower().split())
+    words = [word for word in needle.split() if len(word) >= 3]
+
+    def hits(blob: str) -> bool:
+        if needle and needle in blob:
+            return True
+        return bool(words) and all(word in blob for word in words)
+
+    ranked = []
+    for item in items:
+        name = f"{item.get('name') or ''} {item.get('parent') or ''}".lower()
+        summary = str(item.get("summary") or "").lower()
+        from_catalog = bool(item.pop("_from_catalog", False))
+        if hits(name):
+            reason = "name"
+        elif hits(summary):
+            reason = "summary"
+        elif from_catalog:
+            reason = "catalog"
+        else:
+            reason = "full text"
+        item["matched_because"] = {
+            "name": "Matched in the name.",
+            "summary": "Matched in the summary.",
+            "catalog": "Matched in the catalog.",
+            "full text": "Matched only in the full text.",
+        }[reason]
+        ranked.append(({"name": 0, "summary": 1, "catalog": 2, "full text": 3}[reason], item))
+    ranked.sort(key=lambda pair: pair[0])
+    return [item for _rank, item in ranked]
 
 
 def _paint(item: dict, row: SourceItem | None) -> dict:
@@ -270,24 +333,16 @@ def _passage_allowed(ctx: ToolContext, row: dict) -> bool:
 
 
 async def read_items(ctx: ToolContext, source: str, item_ids: list[str], read_one) -> dict:
+    """Read up to five items. Each item is truncated on its own and keeps a valid result."""
     if not isinstance(item_ids, list) or not item_ids:
         return {"error": "item_ids is required."}
     if len(item_ids) > 5:
         return {"error": "At most 5 items can be read at once."}
-    budget = ctx.settings.tool_result_max_chars
+    limit = ctx.settings.tool_result_max_chars
     items = []
-    truncated = False
     for item_id in item_ids:
-        if budget <= 0:
-            truncated = True
-            break
-        loaded = await read_one(ctx, item_id=str(item_id), max_chars=budget)
-        text = loaded.get("text") or ""
-        if len(text) >= budget:
-            truncated = True
-        budget -= len(text)
+        loaded = await read_one(ctx, item_id=str(item_id), max_chars=limit)
+        if not isinstance(loaded, dict):
+            loaded = {"item_id": str(item_id), "error": "Could not read that item."}
         items.append(loaded)
-    result: dict = {"items": items}
-    if truncated:
-        result["note"] = "Total text was truncated."
-    return result
+    return {"items": items}

@@ -16,7 +16,8 @@ DESCRIPTIONS = {
     "search_items": (
         "Find items in a data source by keywords and filters. Use when the user mentions specific names, "
         "codes, numbers, senders or titles. To browse by type, folder, or date without keywords, use list_items. "
-        "query can be omitted when a filter is set."
+        "query can be omitted when a filter is set. "
+        "If results are poor, retry with synonyms and Hebrew terms before concluding."
     ),
     "list_items": (
         "List items in a data source by filters only (no keywords), with paging. Use this, not search_items, "
@@ -26,14 +27,15 @@ DESCRIPTIONS = {
     "read_item": (
         "Read the content of one item as text, using an item_id returned by another tool. "
         "Use when passages or snippets are not enough. "
+        "Set full to true to read the whole file, up to 80000 characters. "
         "If the result has continue_from, call again with offset set to that value to read the next part."
     ),
     "read_items": (
-        "Read several items at once (up to 5), e.g. to compare quotes or contracts. Total text is size-limited."
+        "Read several items at once (up to 5), e.g. to compare quotes or contracts. "
+        "Each item is truncated on its own and keeps its own character range."
     ),
     "find_in_item": (
-        "Find a term inside a known item and return the matching lines with a few lines of context. "
-        "Use this instead of reading the whole file when you need one value."
+        "Use short terms as they appear in the file, e.g. lr, learning_rate, loss, criterion."
     ),
 }
 
@@ -132,7 +134,11 @@ def parameters(operation: str, sources: list[str]) -> dict:
             "properties": {
                 "source": {"type": "string", "enum": enum},
                 "item_id": {"type": "string"},
-                "query": {"type": "string", "description": "The term or value to find"},
+                "query": {
+                    "type": "string",
+                    "description": "Short terms as they appear in the file, e.g. lr, learning_rate, loss, criterion.",
+                },
+                "regex": {"type": "boolean", "description": "Treat query as a regular expression. Default false."},
                 "context_lines": {"type": "integer", "description": "Lines of context around each match. Default 3."},
             },
             "required": ["source", "item_id", "query"],
@@ -144,7 +150,8 @@ def parameters(operation: str, sources: list[str]) -> dict:
                 "source": {"type": "string", "enum": enum},
                 "item_id": {"type": "string"},
                 "offset": {"type": "integer", "description": "Character offset. Use continue_from from the previous read."},
-                "max_chars": {"type": "integer", "description": "Optional limit, default 15000"},
+                "max_chars": {"type": "integer", "description": "Optional limit, default 15000. A full read can return up to 80000."},
+                "full": {"type": "boolean", "description": "Read the whole file, up to 80000 characters."},
             },
             "required": ["source", "item_id"],
         }

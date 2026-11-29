@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.registry import Registry, ToolSpec
 from app.core.types import AgentConfig
-from app.db.models import CustomerSource, UserSource
+from app.db.models import CustomerSource, KnowledgeChunk, UserSource
 from app.knowledge.basic_schema import (
     OPERATIONS,
     describe_parameters,
@@ -74,6 +74,28 @@ def visible_tools(agent: AgentConfig, sources: list[str], *, records: bool = Tru
     if sources and "describe_source" not in names:
         names.append("describe_source")
     return names
+
+
+async def sources_with_embeddings(session: AsyncSession, customer_id: str, sources: list[str]) -> set[str]:
+    """Sources that already have embedded chunks. Meaning search is declared only for these."""
+    if not sources:
+        return set()
+    rows = await session.execute(
+        select(KnowledgeChunk.source)
+        .where(KnowledgeChunk.customer_id == customer_id, KnowledgeChunk.source.in_(list(sources)))
+        .distinct()
+    )
+    return set(rows.scalars().all())
+
+
+def without_unindexed_knowledge(names: list[str], embedded: set[str]) -> list[str]:
+    """Drop search_knowledge for a source that has no embeddings."""
+    kept = []
+    for name in names:
+        if operation_of(name) == "search_knowledge" and source_of(name) not in embedded:
+            continue
+        kept.append(name)
+    return kept
 
 
 def declarations_for(registry: Registry, names: list[str], sources: list[str]) -> list[ToolSpec]:

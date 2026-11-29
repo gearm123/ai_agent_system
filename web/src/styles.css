@@ -113,6 +113,7 @@ tr:last-child td { border-bottom: 0; }
 .chat-back { display: none; }
 .chat-toolbar { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .chat-agent { border: 0; background: transparent; color: #1c1c1c; font-size: 14px; font-weight: 560; padding: 4px 2px; max-width: min(280px, 100%); }
+.chat-name { flex: 1; min-width: 140px; max-width: 280px; border: 1px solid #e6e6e6; border-radius: 10px; padding: 6px 10px; font: inherit; font-size: 13.5px; background: #fff; color: #1c1c1c; }
 .chat-app .messages { padding: 12px 4px 16px; gap: 22px; }
 .chat-app .bubble { max-width: 100%; padding: 0; background: transparent; }
 .chat-app .bubble.user { max-width: min(78%, 520px); align-self: flex-end; background: #f2f2f0; color: #1c1c1c; border-radius: 18px; padding: 8px 14px; font-size: 14.5px; line-height: 1.45; }

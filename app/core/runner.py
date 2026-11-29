@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import replace
 from typing import Any
 
@@ -22,7 +23,14 @@ from app.core.handoff import (
 from app.core.registry import Registry
 from app.companies import current_company, load_company, overlay
 from app.companies.events import flush_connection_events
-from app.knowledge.access import declarations_for, effective_sources, records_enabled, visible_tools
+from app.knowledge.access import (
+    declarations_for,
+    effective_sources,
+    records_enabled,
+    sources_with_embeddings,
+    visible_tools,
+    without_unindexed_knowledge,
+)
 from app.knowledge.catalog import sources_section
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
@@ -127,7 +135,10 @@ async def run_agent(
     company = await load_company(session, settings, customer_id)
     bound = overlay(settings, company)
     company_token = current_company.set(company)
-    tool_names = visible_tools(agent, sources, records=records_enabled(bound))
+    tool_names = without_unindexed_knowledge(
+        visible_tools(agent, sources, records=records_enabled(bound)),
+        await sources_with_embeddings(session, customer_id, sources),
+    )
     pending: list[str] = []
     delegations: list[dict[str, Any]] = []
     steps: list[StepSummary] = []
@@ -167,12 +178,16 @@ async def run_agent(
             await _say(session, conversation.id, run.id, reply)
         else:
             tool_errors = 0
-            for _ in range(agent.max_steps):
+            extended = False
+            follow_up: str | None = None
+            coverage: dict[str, dict] = {}
+            for step in range(agent.max_steps):
                 if input_tokens >= bound.input_token_budget:
                     reply = (
                         "This run reached its input token budget, so I stopped before reading the rest. "
                         "The answer uses only the parts already retrieved."
                     )
+                    reply = _with_coverage(reply, coverage)
                     await _say(session, conversation.id, run.id, reply)
                     break
                 history = await list_messages(session, conversation.id)
@@ -203,6 +218,12 @@ async def run_agent(
                         context=context or {},
                     ),
                 )
+                if follow_up:
+                    system_instruction = (
+                        f"{system_instruction}\n\nYou said you would do {follow_up}. "
+                        "Do it now, or give your final answer."
+                    )
+                    follow_up = None
                 contents = to_gemini_contents(trimmed)
                 declarations = await prepare_delegate_declarations(
                     session,
@@ -249,8 +270,24 @@ async def run_agent(
                     await _say(session, conversation.id, run.id, reply)
                     break
 
+                calls = [item for item in neutral if item.type == "function_call"]
+                texts = [item.content.get("text") or "" for item in neutral if item.type == "text"]
+                reply = "\n".join(part for part in texts if part).strip()
+                continue_promise = (
+                    not calls
+                    and bool(reply)
+                    and not extended
+                    and step + 1 < agent.max_steps
+                    and _announces_action(reply)
+                )
+                notice = "" if continue_promise or calls or not reply else _coverage_notice(coverage)
+                if notice:
+                    reply = f"{reply}\n\n{notice}".strip()
+
                 for item in neutral:
                     if item.type == "text" and not str(item.content.get("text") or "").strip():
+                        continue
+                    if item.type == "text" and (continue_promise or notice):
                         continue
                     await add_message(
                         session,
@@ -260,8 +297,22 @@ async def run_agent(
                         type=item.type,
                         content=item.content,
                     )
-
-                calls = [item for item in neutral if item.type == "function_call"]
+                if continue_promise:
+                    for item in neutral:
+                        if item.type != "text" or not str(item.content.get("text") or "").strip():
+                            continue
+                        await add_message(
+                            session,
+                            conversation_id=conversation.id,
+                            run_id=run.id,
+                            role=item.role,
+                            type="aside",
+                            content=item.content,
+                        )
+                    follow_up = _announced_action(reply)
+                    extended = True
+                elif notice and reply:
+                    await _say(session, conversation.id, run.id, reply)
                 if calls:
                     ctx = _tool_context(
                         agent=agent,
@@ -307,6 +358,7 @@ async def run_agent(
                                     "approval_ids": list(result.get("approval_ids") or []),
                                 }
                             )
+                        _remember_read(coverage, call_name, clean_args, result)
                         steps.append(
                             StepSummary(
                                 name=call_name,
@@ -339,14 +391,14 @@ async def run_agent(
                                 settings=bound,
                                 run_id=run.id,
                             )
-                        reply = HANDOFF_REPLY
+                        reply = _with_coverage(HANDOFF_REPLY, coverage)
                         status = "with_human"
                         await _say(session, conversation.id, run.id, reply)
                         break
                     continue
 
-                texts = [item.content.get("text") or "" for item in neutral if item.type == "text"]
-                reply = "\n".join(part for part in texts if part).strip()
+                if continue_promise:
+                    continue
                 if not reply:
                     reply = "I could not produce a reply for this request. Please try again."
                     await _say(session, conversation.id, run.id, reply)
@@ -364,7 +416,7 @@ async def run_agent(
                         settings=bound,
                         run_id=run.id,
                     )
-                    reply = HANDOFF_REPLY
+                    reply = _with_coverage(HANDOFF_REPLY, coverage)
                     status = "with_human"
                     await _say(session, conversation.id, run.id, reply)
     except GeminiNotConfigured as exc:
@@ -588,9 +640,114 @@ async def _execute_call(
     else:
         if not isinstance(result, dict):
             result = {"result": result}
-        outcome = (_prepare_result(result, settings.tool_result_max_chars), None, clean)
+        ceiling = settings.tool_result_max_chars
+        if name.startswith("read_items"):
+            ceiling = settings.tool_result_max_chars * 5 + 8000
+        elif name.startswith("read_item"):
+            requested = int(clean.get("max_chars") or 0)
+            if clean.get("full"):
+                ceiling = settings.full_read_max_chars + 4000
+            elif requested > settings.tool_result_max_chars:
+                ceiling = min(requested, settings.full_read_max_chars) + 4000
+        outcome = (_prepare_result(result, ceiling), None, clean)
     await flush_connection_events(ctx.session, ctx.settings)
     return outcome
+
+
+_ACTION = re.compile(
+    r"\b(?:i will|i'll|let me|i'm going to|i am going to)\b"
+    r"(?:\s+\w+){0,6}?\s+(?P<verb>search|try|look|read|check|open|find)\b",
+    re.IGNORECASE,
+)
+
+
+def _announced_action(reply: str) -> str | None:
+    """The action the model said it would take, from the verb through the end of the sentence."""
+    match = _ACTION.search(reply or "")
+    if not match:
+        return None
+    rest = (reply or "")[match.start("verb") :]
+    cut = re.search(r"[!?\n]|\.(?:\s|$)", rest)
+    if cut:
+        rest = rest[: cut.start()]
+    action = " ".join(rest.split())
+    return action or None
+
+
+def _announces_action(reply: str) -> bool:
+    return _announced_action(reply) is not None
+
+
+def _remember_read(coverage: dict[str, dict], name: str, args: dict, result: dict) -> None:
+    """Record every reading tool that stopped short of the whole file, including a term search with no hits."""
+    if not isinstance(result, dict):
+        return
+    label = str(name)
+    if label.startswith("read_items"):
+        for item in result.get("items") or []:
+            if isinstance(item, dict):
+                _remember_one(coverage, {}, item)
+        return
+    if label.startswith("find_in_item"):
+        if str(result.get("note") or "").startswith("0 matches"):
+            _remember_one(coverage, {}, result)
+        return
+    if label.startswith("read_item"):
+        _remember_one(coverage, args, result)
+
+
+def _remember_one(coverage: dict[str, dict], args: dict, result: dict) -> None:
+    if result.get("error") or not isinstance(result.get("text"), str):
+        return
+    item_id = str(result.get("item_id") or (args or {}).get("item_id") or "")
+    if not item_id:
+        return
+    start = int((args or {}).get("offset") or 0)
+    end = int(result["continue_from"]) if result.get("continue_from") is not None else start + len(result["text"])
+    slot = coverage.setdefault(item_id, {"name": str(result.get("name") or item_id), "ranges": [], "total": None})
+    slot["name"] = str(result.get("name") or slot["name"])
+    slot["ranges"].append((start, end))
+    if result.get("total_characters") is not None:
+        slot["total"] = int(result["total_characters"])
+    elif not result.get("truncated") and start == 0:
+        slot["total"] = end
+
+
+def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    ordered = sorted((int(start), int(end)) for start, end in ranges if int(end) > int(start))
+    if not ordered:
+        return []
+    merged = [list(ordered[0])]
+    for start, end in ordered[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [(start, end) for start, end in merged]
+
+
+def _coverage_notice(coverage: dict[str, dict]) -> str:
+    lines = []
+    for slot in coverage.values():
+        total = slot.get("total")
+        ranges = _merge_ranges(slot.get("ranges") or [])
+        if total is not None and not ranges and any(end <= start for start, end in (slot.get("ranges") or [])):
+            lines.append(f"Based on characters 0–0 of {int(total)} of {slot['name']}.")
+            continue
+        if total is None or not ranges:
+            continue
+        if len(ranges) == 1 and ranges[0][0] <= 0 and ranges[0][1] >= int(total):
+            continue
+        for start, end in ranges:
+            lines.append(f"Based on characters {start}–{end} of {total} of {slot['name']}.")
+    return "\n".join(lines)
+
+
+def _with_coverage(reply: str, coverage: dict[str, dict]) -> str:
+    notice = _coverage_notice(coverage)
+    if not notice:
+        return reply
+    return f"{reply}\n\n{notice}".strip()
 
 
 def _add_usage(usage: dict[str, int | None], calls: list[dict[str, int | None]]) -> None:
@@ -606,11 +763,46 @@ def _add_usage(usage: dict[str, int | None], calls: list[dict[str, int | None]])
     )
 
 
+def _shrink_items(result: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Shorten each item's text until the JSON fits. The result stays a valid object, with a PARTIAL note per item."""
+    shrunk = dict(result)
+    shrunk["items"] = [dict(item) if isinstance(item, dict) else item for item in result.get("items") or []]
+    for _ in range(24):
+        if len(json.dumps(shrunk, ensure_ascii=False, default=str)) <= max_chars:
+            return shrunk
+        changed = False
+        for item in shrunk["items"]:
+            text = item.get("text") if isinstance(item, dict) else None
+            if not isinstance(text, str) or len(text) < 400:
+                continue
+            new_len = max(200, int(len(text) * 0.8))
+            if new_len >= len(text):
+                continue
+            start = int(item["continue_from"]) - len(text) if item.get("continue_from") is not None else 0
+            start = max(0, start)
+            item["text"] = text[:new_len]
+            end = start + new_len
+            total = int(item.get("total_characters") or max(end, len(text) + start))
+            item["truncated"] = True
+            item["continue_from"] = end
+            item["total_characters"] = max(total, end)
+            item["note"] = (
+                f"PARTIAL: read characters {start}–{end} of at least {item['total_characters']}; say so or continue"
+            )
+            changed = True
+        if not changed:
+            break
+    return shrunk
+
+
 def _prepare_result(result: dict[str, Any], max_chars: int) -> dict[str, Any]:
     redacted = _redact(result)
     encoded = json.dumps(redacted, ensure_ascii=False, default=str)
     if len(encoded) <= max_chars:
         return redacted
+    items = redacted.get("items")
+    if isinstance(items, list) and any(isinstance(item, dict) and isinstance(item.get("text"), str) for item in items):
+        return _shrink_items(redacted, max_chars)
     text = redacted.get("text")
     if isinstance(text, str) and text:
         shrunk = dict(redacted)

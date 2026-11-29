@@ -1,6 +1,6 @@
 """Agent configuration. Each dict is model, instructions, tools, and data_sources.
 
-The model value is not sent inside the Gemini prompt. The runner uses it only to choose which Gemini model receives the call. data_sources names the company sources this agent may use. The runner adds search_knowledge, search_items, list_items, read_item and read_items for each of those sources, with the source in the tool name.
+The model value is not sent inside the Gemini prompt. The runner uses it only to choose which Gemini model receives the call. data_sources names the company sources this agent may use. The runner adds search_items, list_items, read_item, read_items and find_in_item for each of those sources, with the source in the tool name. It adds search_knowledge only when that source already has embeddings.
 """
 
 OFFICE_ASSISTANT = {
