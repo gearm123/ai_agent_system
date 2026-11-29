@@ -38,7 +38,8 @@ def test_each_source_has_the_five_basic_tools():
         assert "content of one item" in one.description
         assert "continue_from" in one.description
         assert "several items at once" in many.description
-        assert classic.parameters["properties"]["source"]["enum"] == [source]
+        assert "source" not in classic.parameters["properties"]
+        assert "source" not in classic.parameters["required"]
         assert knowledge.parameters["properties"]["sources"]["items"]["enum"] == [source]
 
 
@@ -53,7 +54,7 @@ def test_agent_sources_become_named_tools_and_the_enum_is_only_those_sources():
     assert "search_items_email" not in office
     names = visible_tools(agents["office-assistant"], ["drive"])
     specs = {spec.name: spec for spec in declarations_for(registry, names, ["drive"])}
-    assert specs["search_items_drive"].parameters["properties"]["source"]["enum"] == ["drive"]
+    assert "source" not in specs["search_items_drive"].parameters["properties"]
     assert specs["search_knowledge_drive"].parameters["properties"]["sources"]["items"]["enum"] == ["drive"]
     assert "search_items_uploads" not in specs
     quiet = visible_tools(agents["customer-support"], [])
@@ -208,6 +209,17 @@ async def test_new_mail_and_calendar_sources_stay_quiet_until_configured(session
     description = mail["search_items_gmail"].description
     assert "sender only" in description
     assert "query" not in mail["search_items_gmail"].parameters["required"]
+    assert mail["search_items_gmail"].parameters["properties"]["parent"]["description"] == "The folder."
+    assert "pdf" in mail["search_items_gmail"].parameters["properties"]["item_type"]["enum"]
+    assert "notebook" in mail["search_items_gmail"].parameters["properties"]["item_type"]["enum"]
+    assert (
+        mail["search_items_gmail"].parameters["properties"]["item_type"]["description"]
+        == "Leave empty unless the user asks for a specific file type."
+    )
+    assert "use find_in_item instead" in registry.get("read_item_gmail").description
+    from app.core.schema_validate import filter_and_validate
+
+    assert filter_and_validate(mail["search_items_gmail"].parameters, {"query": "apartment"}) == {"query": "apartment"}
 
 
 def test_an_empty_paycheck_search_also_tries_the_sender_and_hebrew():
@@ -242,6 +254,11 @@ def test_search_ranks_name_and_summary_above_full_text():
         "Matched only in the full text.",
     ]
     assert "_from_catalog" not in ranked[0]
+    from app.tools.basic.common import WEAK_MATCHES, annotate_search
+
+    hinted = annotate_search({"items": [{"name": "a.pdf", "matched_because": "Matched only in the full text."}]})
+    assert hinted["note"] == WEAK_MATCHES
+    assert "note" not in annotate_search({"items": [{"name": "lease.pdf", "matched_because": "Matched in the name."}]})
 
 
 def test_drive_catalog_opens_every_in_scope_document():
@@ -284,6 +301,13 @@ def test_find_in_text_returns_context_around_the_match():
     assert [item["terms"] for item in ranked] == [2, 1]
     assert find_in_text("lr = 1e-4\nnothing\n", r"lr\s*=", 0, regex=True)[0]["line"] == 1
     assert find_in_text("learning rate\n", "learning_rate", 0) == []
+    lines = [f"line {index}" for index in range(25)]
+    lines[12] = "lr = 1"
+    window = find_in_text("\n".join(lines), "lr")[0]["excerpt"].splitlines()
+    assert window[0] == "line 2" and window[-1] == "line 22"
+    notebook = "Code:\nprint('a')\n\nNote:\nlr = 1\nmore"
+    cell = find_in_text(notebook, "lr", notebook=True)[0]["excerpt"]
+    assert cell.startswith("Note:") and "print" not in cell
 
 
 def test_a_long_read_returns_the_next_offset():
@@ -402,3 +426,58 @@ def test_gmail_query_keeps_the_sender_out_of_the_keywords():
     assert gmail_query("subject:payslip has:attachment", None, None, None, "INBOX") == (
         "subject:payslip has:attachment label:INBOX"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_folder_search_stays_in_that_folder_and_reports_the_real_one(session, monkeypatch):
+    from app.db.models import SourceItem
+    from tests.support.drive import MemoryDrive, install
+
+    session.add(Customer(id="plant", name="Plant"))
+    session.add(SourceItem(
+        customer_id="plant", source="drive", item_id="nb",
+        name="thesis_pipeline.ipynb", path="Colab Notebooks", summary="", doc_type="other",
+    ))
+    session.add(SourceItem(
+        customer_id="plant", source="drive", item_id="doc",
+        name="thesis_working.docx", path="My Drive", summary="", doc_type="docx",
+    ))
+    await session.commit()
+    MemoryDrive.reset([
+        {
+            "id": "colab",
+            "name": "Colab Notebooks",
+            "mimeType": "application/vnd.google-apps.folder",
+            "folder_id": "root",
+        },
+        {
+            "id": "nb",
+            "name": "thesis_pipeline.ipynb",
+            "mimeType": "application/vnd.google.colaboratory",
+            "folder_id": "colab",
+            "text": "mask dataset",
+        },
+        {
+            "id": "doc",
+            "name": "thesis_working.docx",
+            "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "folder_id": "root",
+            "text": "mask dataset",
+        },
+    ])
+    install(monkeypatch)
+    registry = Registry()
+    register(registry)
+    ctx = context(
+        make_settings(drive_scope="all"),
+        session=session,
+        customer_id="plant",
+        data_sources=["drive"],
+        registry=registry,
+    )
+    notebooks = await registry.get("search_items_drive").implementation(ctx, query="mask", parent="Colab Notebooks")
+    mine = await registry.get("search_items_drive").implementation(ctx, query="mask", parent="My Drive")
+    assert [item["name"] for item in notebooks["items"]] == ["thesis_pipeline.ipynb"]
+    assert notebooks["items"][0]["parent"] == "Colab Notebooks"
+    assert [item["name"] for item in mine["items"]] == ["thesis_working.docx"]
+    assert mine["items"][0]["parent"] == "My Drive"

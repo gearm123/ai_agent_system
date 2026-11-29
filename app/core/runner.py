@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from dataclasses import replace
 from typing import Any
 
@@ -13,7 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.approvals import queue_approval, summarize_action
-from app.core.context_builder import build_system_instruction, insert_data_sources, load_notes, section_sizes
+from app.core.context_builder import insert_data_sources, instruction_sections, load_notes, section_sizes
+from app.core.run_log import (
+    logged_tokens,
+    record_event,
+    record_gemini_call,
+    record_tool_call,
+    request_document,
+    response_facts,
+)
 from app.core.handoff import (
     HANDOFF_REPLY,
     message_asks_for_a_person,
@@ -35,7 +44,7 @@ from app.knowledge.catalog import sources_section
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
-from app.db.models import Conversation, User
+from app.db.models import Conversation, User, utcnow
 from app.db.repositories import (
     add_message,
     create_conversation,
@@ -46,7 +55,7 @@ from app.db.repositories import (
     touch_conversation,
 )
 from app.llm.gemini_client import GeminiClient, GeminiNotConfigured
-from app.llm.history import from_gemini_response, to_gemini_contents, token_usage, trim_history
+from app.llm.history import from_gemini_response, history_composition, to_gemini_contents, token_usage, trim_history
 from app.tools.input_documents import prepare_documents
 from app.logging_config import conversation_id_var, run_id_var
 
@@ -176,19 +185,141 @@ async def run_agent(
             reply = HANDOFF_REPLY
             status = "with_human"
             await _say(session, conversation.id, run.id, reply)
+            await record_event(
+                session,
+                run_id=run.id,
+                conversation_id=conversation.id,
+                seq=1,
+                kind="escalation",
+                detail={"reason": "customer asked for a person"},
+            )
+            await record_event(
+                session,
+                run_id=run.id,
+                conversation_id=conversation.id,
+                seq=2,
+                kind="final_reply",
+                detail={"source": "escalation", "call_number": 0},
+            )
         else:
             tool_errors = 0
             extended = False
             follow_up: str | None = None
+            nudge: str | None = None
+            searched = False
+            weak_search = False
+            strong_search = False
+            hebrew_query = False
             coverage: dict[str, dict] = {}
+            call_number = 0
+            event_seq = 0
+            pending_trigger: str | None = None
+            final_call = 0
+
+            async def event(kind: str, detail: dict) -> None:
+                nonlocal event_seq
+                event_seq += 1
+                await record_event(
+                    session,
+                    run_id=run.id,
+                    conversation_id=conversation.id,
+                    seq=event_seq,
+                    kind=kind,
+                    detail=detail,
+                )
+
+            async def one_call(
+                *,
+                trigger: str | None,
+                note: str,
+                system_instruction: str,
+                contents: list[Any],
+                declarations: list[Any],
+                sections: dict[str, int],
+                history: dict[str, int],
+                rules_text: str,
+                instructions_text: str,
+                note_ids: list[str],
+            ) -> Any:
+                nonlocal call_number, final_call
+                call_number += 1
+                final_call = call_number
+                if history.get("compacted_results"):
+                    await event(
+                        "compaction",
+                        {
+                            "call_number": call_number,
+                            "compacted": history["compacted_results"],
+                            "full": history["full_results"],
+                        },
+                    )
+                started_at = utcnow()
+                started = time.perf_counter()
+                response = await gemini.generate(
+                    model=agent.model or settings.gemini_model,
+                    system_instruction=system_instruction,
+                    contents=contents,
+                    declarations=declarations,
+                    temperature=None,
+                )
+                duration_ms = int((time.perf_counter() - started) * 1000)
+                neutral_now = from_gemini_response(response)
+                kind, finish, safety = response_facts(response, neutral_now)
+                await record_gemini_call(
+                    session,
+                    run_id=run.id,
+                    conversation_id=conversation.id,
+                    call_number=call_number,
+                    started_at=started_at,
+                    finished_at=utcnow(),
+                    duration_ms=duration_ms,
+                    model=agent.model or settings.gemini_model,
+                    temperature=None,
+                    thinking_budget=None,
+                    tokens=logged_tokens(response),
+                    sections=sections,
+                    history=history,
+                    tool_names=[spec.name for spec in declarations],
+                    rules_text=rules_text,
+                    instructions_text=instructions_text,
+                    declarations=declarations,
+                    note_ids=note_ids,
+                    response_kind=kind,
+                    finish_reason=finish,
+                    safety=safety,
+                    system_note=note,
+                    trigger=trigger,
+                    request_body=request_document(
+                        settings=bound,
+                        model=agent.model or settings.gemini_model,
+                        temperature=None,
+                        thinking_budget=None,
+                        tool_mode="automatic_function_calling_disabled",
+                        system_instruction=system_instruction,
+                        declarations=declarations,
+                        contents=contents,
+                    ),
+                )
+                _add_usage(token_usage(response), call_usage, history["history_messages"], history["history_chars"])
+                if note_ids:
+                    await event("note_used", {"call_number": call_number, "note_ids": note_ids})
+                return response
+
             for step in range(agent.max_steps):
                 if input_tokens >= bound.input_token_budget:
                     reply = (
                         "This run reached its input token budget, so I stopped before reading the rest. "
                         "The answer uses only the parts already retrieved."
                     )
-                    reply = _with_coverage(reply, coverage)
-                    await _say(session, conversation.id, run.id, reply)
+                    plain = reply
+                    reply = _with_coverage(plain, coverage)
+                    await event("token_budget", {"reply": reply})
+                    if reply != plain:
+                        await event("partial_read", {"text": reply[len(plain):].strip()})
+                        await _visible(session, conversation.id, run.id, reply)
+                    else:
+                        await _say(session, conversation.id, run.id, reply)
+                    await event("final_reply", {"source": "token_budget", "call_number": final_call})
                     break
                 history = await list_messages(session, conversation.id)
                 trimmed = trim_history(history, settings.history_message_limit)
@@ -200,31 +331,47 @@ async def run_agent(
                     message=text,
                     limit=settings.memory_note_limit,
                 )
-                system_instruction = insert_data_sources(
-                    build_system_instruction(
-                        agent,
-                        bound,
-                        notes,
-                        user_name=speaker,
-                        user_role=speaker_role,
-                        sources=sources,
-                        tool_names=tool_names,
-                    ),
-                    await sources_section(
-                        session,
-                        agent=agent,
-                        customer_id=customer_id,
-                        sources=sources,
-                        context=context or {},
-                    ),
+                parts = instruction_sections(
+                    agent,
+                    bound,
+                    notes,
+                    user_name=speaker,
+                    user_role=speaker_role,
+                    sources=sources,
+                    tool_names=tool_names,
                 )
+                system_instruction = (
+                    f"{parts['instructions']}\n\n{parts['person']}{parts['clock']}\n\n{parts['rules']}"
+                )
+                if parts["notes"]:
+                    system_instruction = f"{system_instruction}\n\nRelevant notes:\n{parts['notes']}"
+                source_map = await sources_section(
+                    session,
+                    agent=agent,
+                    customer_id=customer_id,
+                    sources=sources,
+                    context=context or {},
+                )
+                system_instruction = insert_data_sources(system_instruction, source_map)
+                call_note = ""
+                call_trigger = None
                 if follow_up:
-                    system_instruction = (
-                        f"{system_instruction}\n\nYou said you would do {follow_up}. "
-                        "Do it now, or give your final answer."
+                    call_note = (
+                        f"You said you would do {follow_up}. Do it now, or give your final answer."
                     )
+                    call_trigger = pending_trigger
+                    system_instruction = f"{system_instruction}\n\n{call_note}"
                     follow_up = None
+                    pending_trigger = None
+                if nudge:
+                    call_note = nudge
+                    call_trigger = pending_trigger
+                    system_instruction = f"{system_instruction}\n\n{call_note}"
+                    nudge = None
+                    pending_trigger = None
                 contents = to_gemini_contents(trimmed)
+                composition = history_composition(trimmed)
+                history_messages, history_chars = composition["history_messages"], composition["history_chars"]
                 declarations = await prepare_delegate_declarations(
                     session,
                     declarations_for(registry, tool_names, sources),
@@ -232,34 +379,55 @@ async def run_agent(
                     user_id=user_id,
                     agents=agents,
                 )
+                sections = {
+                    "instructions": len(parts["instructions"]),
+                    "person": len(parts["person"]),
+                    "clock": len(parts["clock"]),
+                    "rules": len(parts["rules"]),
+                    "data_sources": len(source_map or ""),
+                    "notes": len(parts["notes"]),
+                    "page_context": 0,
+                }
                 if bound.debug_prompts:
                     sizes = section_sizes(system_instruction)
-                    sizes["history_messages"] = len(trimmed)
+                    sizes["history_messages"] = history_messages
+                    sizes["history_chars"] = history_chars
                     prompt_snapshot = {
                         "system_instruction": system_instruction,
-                        "tools": [spec.name for spec in declarations],
+                        "tools": [
+                            {"name": spec.name, "description": spec.description}
+                            for spec in declarations
+                        ],
                         "sections": sizes,
                     }
-                response = await gemini.generate(
-                    model=agent.model or settings.gemini_model,
+                response = await one_call(
+                    trigger=call_trigger,
+                    note=call_note,
                     system_instruction=system_instruction,
                     contents=contents,
                     declarations=declarations,
-                    temperature=None,
+                    sections=sections,
+                    history=composition,
+                    rules_text=parts["rules"],
+                    instructions_text=parts["instructions"],
+                    note_ids=[note.id for note in notes],
                 )
-                _add_usage(token_usage(response), call_usage)
                 neutral = from_gemini_response(response)
                 if not neutral:
-                    response = await gemini.generate(
-                        model=agent.model or settings.gemini_model,
+                    response = await one_call(
+                        trigger="empty_response_retry",
+                        note="",
                         system_instruction=system_instruction,
                         contents=contents,
                         declarations=declarations,
-                        temperature=None,
+                        sections=sections,
+                        history=composition,
+                        rules_text=parts["rules"],
+                        instructions_text=parts["instructions"],
+                        note_ids=[note.id for note in notes],
                     )
-                    _add_usage(token_usage(response), call_usage)
                     neutral = from_gemini_response(response)
-                if call_usage:
+                if any(item.get(key) is not None for item in call_usage for key in ("input", "output", "thinking", "cached")):
                     saw_usage = True
                     input_tokens = sum(item["input"] or 0 for item in call_usage)
                     output_tokens = sum(item["output"] or 0 for item in call_usage)
@@ -268,6 +436,7 @@ async def run_agent(
                 if not neutral:
                     reply = "I could not produce a reply for this request. Please try again."
                     await _say(session, conversation.id, run.id, reply)
+                    await event("final_reply", {"source": "empty", "call_number": final_call})
                     break
 
                 calls = [item for item in neutral if item.type == "function_call"]
@@ -280,14 +449,35 @@ async def run_agent(
                     and step + 1 < agent.max_steps
                     and _announces_action(reply)
                 )
-                notice = "" if continue_promise or calls or not reply else _coverage_notice(coverage)
+                continue_absence = (
+                    not calls
+                    and bool(reply)
+                    and not continue_promise
+                    and not extended
+                    and not searched
+                    and step + 1 < agent.max_steps
+                    and _claims_absence(reply)
+                )
+                continue_hebrew = (
+                    not calls
+                    and bool(reply)
+                    and not continue_promise
+                    and not continue_absence
+                    and not extended
+                    and weak_search
+                    and not strong_search
+                    and not hebrew_query
+                    and step + 1 < agent.max_steps
+                )
+                notice = "" if continue_promise or continue_absence or continue_hebrew or calls or not reply else _coverage_notice(coverage)
                 if notice:
+                    await event("partial_read", {"text": notice})
                     reply = f"{reply}\n\n{notice}".strip()
 
                 for item in neutral:
                     if item.type == "text" and not str(item.content.get("text") or "").strip():
                         continue
-                    if item.type == "text" and (continue_promise or notice):
+                    if item.type == "text" and (continue_promise or continue_absence or continue_hebrew or notice):
                         continue
                     await add_message(
                         session,
@@ -297,7 +487,7 @@ async def run_agent(
                         type=item.type,
                         content=item.content,
                     )
-                if continue_promise:
+                if continue_promise or continue_absence or continue_hebrew:
                     for item in neutral:
                         if item.type != "text" or not str(item.content.get("text") or "").strip():
                             continue
@@ -309,10 +499,22 @@ async def run_agent(
                             type="aside",
                             content=item.content,
                         )
-                    follow_up = _announced_action(reply)
+                    if continue_promise:
+                        follow_up = _announced_action(reply)
+                        pending_trigger = "offer" if _is_offer(reply) else "announced_action"
+                        nudge_text = f"You said you would do {follow_up}. Do it now, or give your final answer."
+                    elif continue_absence:
+                        pending_trigger = "absence"
+                        nudge_text = "You haven't searched yet. Search the relevant sources first, then answer."
+                        nudge = nudge_text
+                    else:
+                        pending_trigger = "hebrew_retry"
+                        nudge_text = "Retry the search with Hebrew terms before answering."
+                        nudge = nudge_text
+                    await event("extra_call", {"trigger": pending_trigger, "system_note": nudge_text})
                     extended = True
                 elif notice and reply:
-                    await _say(session, conversation.id, run.id, reply)
+                    await _visible(session, conversation.id, run.id, reply)
                 if calls:
                     ctx = _tool_context(
                         agent=agent,
@@ -339,8 +541,18 @@ async def run_agent(
                         registry=registry,
                         settings=settings,
                     )
-                    for call, (result, approval_id, clean_args) in zip(calls, outcomes, strict=True):
+                    for call, (result, approval_id, clean_args, duration_ms, started_at, finished_at, sent_chars, truncated_for_model) in zip(calls, outcomes, strict=True):
                         call_name = str(call.content.get("name") or "")
+                        if call_name.startswith(("search_items", "search_knowledge", "list_items", "find_in_item")):
+                            searched = True
+                        if call_name.startswith(("search_items", "search_knowledge")):
+                            if _has_hebrew(str(clean_args.get("query") or "")):
+                                hebrew_query = True
+                            strength = _search_strength(result)
+                            if strength == "weak":
+                                weak_search = True
+                            elif strength == "strong":
+                                strong_search = True
                         if approval_id:
                             pending.append(approval_id)
                         elif result.get("status") == "pending_approval" and result.get("approval_id"):
@@ -376,8 +588,38 @@ async def run_agent(
                                 "id": call.content.get("id"),
                                 "name": call.content.get("name"),
                                 "result": result,
+                                "duration_ms": duration_ms,
                             },
                         )
+                        await record_tool_call(
+                            session,
+                            run_id=run.id,
+                            conversation_id=conversation.id,
+                            gemini_call_number=call_number,
+                            name=call_name,
+                            started_at=started_at,
+                            finished_at=finished_at,
+                            duration_ms=duration_ms,
+                            arguments=clean_args,
+                            result=result,
+                            result_chars=sent_chars,
+                            truncated_before_model=truncated_for_model,
+                        )
+                        if approval_id:
+                            await event("approval", {"approval_id": approval_id, "action": call_name})
+                        if call_name == "save_note":
+                            await event("note_saved", {"text": str(clean_args.get("content") or clean_args.get("text") or "")})
+                        if call_name == "create_reminder":
+                            await event("reminder", {"text": str(clean_args.get("text") or ""), "due_at": str(clean_args.get("due_at") or "")})
+                        if call_name == "delegate_to_agent":
+                            await event(
+                                "delegation",
+                                {
+                                    "agent": str(result.get("agent") or clean_args.get("agent_name") or ""),
+                                    "child_run_id": result.get("run_id"),
+                                    "status": str(result.get("status") or ""),
+                                },
+                            )
                     if handed_off:
                         await session.refresh(conversation)
                     stop_for_errors = trigger != "delegation" and tool_errors >= 2
@@ -391,22 +633,34 @@ async def run_agent(
                                 settings=bound,
                                 run_id=run.id,
                             )
-                        reply = _with_coverage(HANDOFF_REPLY, coverage)
+                        plain = HANDOFF_REPLY
+                        reply = _with_coverage(plain, coverage)
                         status = "with_human"
-                        await _say(session, conversation.id, run.id, reply)
+                        if reply != plain:
+                            await event("partial_read", {"text": reply[len(plain):].strip()})
+                            await _visible(session, conversation.id, run.id, reply)
+                        else:
+                            await _say(session, conversation.id, run.id, reply)
+                        await event("escalation", {"reason": "handed off" if handed_off else "repeated tool errors"})
+                        await event("final_reply", {"source": "escalation", "call_number": final_call})
                         break
                     continue
 
-                if continue_promise:
+                if continue_promise or continue_absence or continue_hebrew:
                     continue
                 if not reply:
                     reply = "I could not produce a reply for this request. Please try again."
                     await _say(session, conversation.id, run.id, reply)
+                    await event("final_reply", {"source": "empty", "call_number": final_call})
+                else:
+                    await event("final_reply", {"source": "gemini", "call_number": final_call})
                 break
             else:
                 if trigger == "delegation":
                     status = "step_limit"
                     error = "the assistant reached its step limit"
+                    await event("step_limit", {})
+                    await event("final_reply", {"source": "step_limit", "call_number": final_call})
                 else:
                     await pass_to_team(
                         session,
@@ -416,9 +670,17 @@ async def run_agent(
                         settings=bound,
                         run_id=run.id,
                     )
-                    reply = _with_coverage(HANDOFF_REPLY, coverage)
+                    plain = HANDOFF_REPLY
+                    reply = _with_coverage(plain, coverage)
                     status = "with_human"
-                    await _say(session, conversation.id, run.id, reply)
+                    if reply != plain:
+                        await event("partial_read", {"text": reply[len(plain):].strip()})
+                        await _visible(session, conversation.id, run.id, reply)
+                    else:
+                        await _say(session, conversation.id, run.id, reply)
+                    await event("step_limit", {})
+                    await event("escalation", {"reason": "the assistant reached its step limit"})
+                    await event("final_reply", {"source": "step_limit", "call_number": final_call})
     except GeminiNotConfigured as exc:
         status = "failed"
         error = str(exc)
@@ -440,7 +702,7 @@ async def run_agent(
             output_tokens=output_tokens if saw_usage else None,
             thinking_tokens=thinking_tokens if saw_usage else None,
             cached_tokens=cached_tokens if saw_usage else None,
-            call_usage=call_usage if saw_usage else None,
+            call_usage=call_usage or None,
             error=error,
             prompt_snapshot=prompt_snapshot,
         )
@@ -549,22 +811,34 @@ async def _run_tool_calls(
     agent: AgentConfig,
     registry: Registry,
     settings: Settings,
-) -> list[tuple[dict[str, Any], str | None, dict[str, Any]]]:
+) -> list[tuple[dict[str, Any], str | None, dict[str, Any], int, Any, Any, int, bool]]:
     """Run several delegate_to_agent calls in one step together. At most three run at once."""
     delegate_at = [
         index
         for index, call in enumerate(calls)
         if str(call.content.get("name") or "") == "delegate_to_agent"
     ]
-    results: list[tuple[dict[str, Any], str | None, dict[str, Any]] | None] = [None] * len(calls)
+    results: list[tuple[dict[str, Any], str | None, dict[str, Any], int, Any, Any, int, bool] | None] = [None] * len(calls)
 
     async def run_at(index: int) -> None:
-        results[index] = await _execute_call(
+        started_at = utcnow()
+        started = time.perf_counter()
+        result, approval_id, clean, sent_chars, truncated_for_model = await _execute_call(
             call_content=calls[index].content,
             ctx=ctx,
             agent=agent,
             registry=registry,
             settings=settings,
+        )
+        results[index] = (
+            result,
+            approval_id,
+            clean,
+            int((time.perf_counter() - started) * 1000),
+            started_at,
+            utcnow(),
+            sent_chars,
+            truncated_for_model,
         )
 
     if len(delegate_at) >= 2:
@@ -591,18 +865,26 @@ async def _execute_call(
     agent: AgentConfig,
     registry: Registry,
     settings: Settings,
-) -> tuple[dict[str, Any], str | None, dict[str, Any]]:
+) -> tuple[dict[str, Any], str | None, dict[str, Any], int, bool]:
     name = str(call_content.get("name") or "")
     raw_args = call_content.get("args") or {}
     if not isinstance(raw_args, dict):
         raw_args = {}
+
+    def packed(result: dict, approval_id: str | None, clean: dict, before: dict | None = None) -> tuple[dict, str | None, dict, int, bool]:
+        sent = len(json.dumps(result, ensure_ascii=False, default=str))
+        raw = len(json.dumps(before or result, ensure_ascii=False, default=str))
+        note = str(result.get("note") or "")
+        truncated = sent < raw or "PARTIAL" in note or bool(result.get("truncated"))
+        return result, approval_id, clean, sent, truncated
+
     spec = registry.get(name)
     if spec is None or name not in visible_tools(agent, ctx.data_sources, records=records_enabled(ctx.settings)):
-        return {"error": f"Tool '{name}' is not allowed for this agent."}, None, raw_args
+        return packed({"error": f"Tool '{name}' is not allowed for this agent."}, None, raw_args)
     try:
         clean = filter_and_validate(spec.parameters, raw_args)
     except SchemaError as exc:
-        return {"error": str(exc)}, None, raw_args
+        return packed({"error": str(exc)}, None, raw_args)
     if spec.effects(clean):
         summary = summarize_action(name, clean)
         if name == "request_approval":
@@ -620,7 +902,7 @@ async def _execute_call(
             context=ctx.context,
             user_id=ctx.user_id,
         )
-        return (
+        return packed(
             {
                 "status": "pending_approval",
                 "approval_id": approval.id,
@@ -633,10 +915,10 @@ async def _execute_call(
     try:
         result = await asyncio.wait_for(spec.implementation(ctx, **clean), timeout=timeout)
     except TimeoutError:
-        outcome = ({"error": f"Tool '{name}' timed out after {timeout:g} seconds."}, None, clean)
+        outcome = packed({"error": f"Tool '{name}' timed out after {timeout:g} seconds."}, None, clean)
     except Exception as exc:
         logger.info("Tool %s failed: %s", name, type(exc).__name__)
-        outcome = ({"error": str(exc)}, None, clean)
+        outcome = packed({"error": str(exc)}, None, clean)
     else:
         if not isinstance(result, dict):
             result = {"result": result}
@@ -649,13 +931,14 @@ async def _execute_call(
                 ceiling = settings.full_read_max_chars + 4000
             elif requested > settings.tool_result_max_chars:
                 ceiling = min(requested, settings.full_read_max_chars) + 4000
-        outcome = (_prepare_result(result, ceiling), None, clean)
+        prepared = _prepare_result(result, ceiling)
+        outcome = packed(prepared, None, clean, result)
     await flush_connection_events(ctx.session, ctx.settings)
     return outcome
 
 
 _ACTION = re.compile(
-    r"\b(?:i will|i'll|let me|i'm going to|i am going to)\b"
+    r"\b(?:i will|i'll|let me|i'm going to|i am going to|would(?: you)? like me to)\b"
     r"(?:\s+\w+){0,6}?\s+(?P<verb>search|try|look|read|check|open|find)\b",
     re.IGNORECASE,
 )
@@ -678,8 +961,55 @@ def _announces_action(reply: str) -> bool:
     return _announced_action(reply) is not None
 
 
+def _is_offer(reply: str) -> bool:
+    match = _ACTION.search(reply or "")
+    if not match:
+        return False
+    return "would" in match.group(0).lower() and "like me to" in match.group(0).lower()
+
+
+_ABSENCE = re.compile(
+    r"\b(?:not found|wasn't found|was not found|were not found|weren't found|"
+    r"isn't available|is not available|not available|unavailable|"
+    r"cannot find|can't find|could not find|couldn't find|"
+    r"cannot be found|can't be found|could not be found)\b",
+    re.IGNORECASE,
+)
+
+
+def _claims_absence(reply: str) -> bool:
+    return _ABSENCE.search(reply or "") is not None
+
+
+def _has_hebrew(text: str) -> bool:
+    return any("\u0590" <= char <= "\u05FF" for char in text or "")
+
+
+def _search_strength(result: dict) -> str | None:
+    """Weak when a search is empty or every hit is only in the full text."""
+    if not isinstance(result, dict) or result.get("error"):
+        return None
+    items = result.get("items")
+    if not isinstance(items, list):
+        return None
+    if not items or all(
+        isinstance(item, dict) and item.get("matched_because") == "Matched only in the full text."
+        for item in items
+    ):
+        return "weak"
+    return "strong"
+
+
+def _history_size(messages: list) -> tuple[int, int]:
+    chars = 0
+    for message in messages:
+        content = getattr(message, "content", None) or {}
+        chars += len(json.dumps(content, ensure_ascii=False, default=str))
+    return len(messages), chars
+
+
 def _remember_read(coverage: dict[str, dict], name: str, args: dict, result: dict) -> None:
-    """Record every reading tool that stopped short of the whole file, including a term search with no hits."""
+    """Record a read that stopped short of the whole file. A term search is not a partial read."""
     if not isinstance(result, dict):
         return
     label = str(name)
@@ -687,10 +1017,6 @@ def _remember_read(coverage: dict[str, dict], name: str, args: dict, result: dic
         for item in result.get("items") or []:
             if isinstance(item, dict):
                 _remember_one(coverage, {}, item)
-        return
-    if label.startswith("find_in_item"):
-        if str(result.get("note") or "").startswith("0 matches"):
-            _remember_one(coverage, {}, result)
         return
     if label.startswith("read_item"):
         _remember_one(coverage, args, result)
@@ -750,15 +1076,21 @@ def _with_coverage(reply: str, coverage: dict[str, dict]) -> str:
     return f"{reply}\n\n{notice}".strip()
 
 
-def _add_usage(usage: dict[str, int | None], calls: list[dict[str, int | None]]) -> None:
-    if not usage:
-        return
+def _add_usage(
+    usage: dict[str, int | None],
+    calls: list[dict[str, int | None]],
+    history_messages: int,
+    history_chars: int,
+) -> None:
+    usage = usage or {}
     calls.append(
         {
             "input": usage.get("input"),
             "output": usage.get("output"),
             "thinking": usage.get("thinking"),
             "cached": usage.get("cached"),
+            "history_messages": history_messages,
+            "history_chars": history_chars,
         }
     )
 
@@ -844,6 +1176,18 @@ def _short(result: dict[str, Any]) -> str:
     if len(text) > 500:
         return text[:500] + "..."
     return text
+
+
+async def _visible(session: AsyncSession, conversation_id: str, run_id: str, reply: str) -> None:
+    """A reply that includes a line added by the runner. Stored as the answer, not a notice."""
+    await add_message(
+        session,
+        conversation_id=conversation_id,
+        run_id=run_id,
+        role="model",
+        type="text",
+        content={"text": reply},
+    )
 
 
 async def _say(session: AsyncSession, conversation_id: str, run_id: str, reply: str) -> None:

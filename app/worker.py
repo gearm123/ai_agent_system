@@ -126,8 +126,16 @@ async def serve(settings: Settings) -> None:
     engine = make_engine(settings)
     factory = make_session_factory(engine)
     logger.info("Worker started id=%s", ctx.worker_id)
+    last_purge = 0.0
     try:
         while True:
+            now = asyncio.get_running_loop().time()
+            if now - last_purge > 3600:
+                from app.core.run_log import purge_review_logs
+
+                async with factory() as session:
+                    await purge_review_logs(session, settings)
+                last_purge = now
             worked = await run_once(factory, ctx)
             if not worked:
                 await asyncio.sleep(max(0.2, settings.worker_poll_seconds))

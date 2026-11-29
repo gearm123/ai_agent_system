@@ -53,6 +53,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await sync_agents(session)
             await seed_local_from_server(session, app.state.settings)
             await ensure_platform_admins(session, app.state.settings)
+            from app.core.run_log import ensure_prices, purge_review_logs
+
+            await ensure_prices(session)
+            await session.commit()
+            await purge_review_logs(session, app.state.settings)
         logger.info("Loaded %s agents", len(app.state.agents))
         yield
         await engine.dispose()

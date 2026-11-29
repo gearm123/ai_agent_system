@@ -1,0 +1,484 @@
+"""Persist enough of each run to reconstruct it later.
+
+Prices live in model_prices. Prompt text lives once per version. A Gemini call
+stores hashes, token counts, and the runner note that was added to that call.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
+from app.db.models import (
+    GeminiCall,
+    ModelPrice,
+    PromptVersion,
+    RunEvent,
+    ToolCallRecord,
+    utcnow,
+)
+
+# Per million tokens. Cached is a tenth of input, matching the published ratio
+# used for these models. Edit the model_prices rows to change later costs.
+DEFAULT_PRICES: dict[str, tuple[float, float, float]] = {
+    "gemini-2.5-flash": (0.30, 0.03, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.01, 0.40),
+    "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
+}
+
+_SECRET = re.compile(
+    r"(?i)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|authorization|bearer)"
+    r"\s*[:=]\s*\S+"
+    r"|AIza[0-9A-Za-z\-_]{20,}"
+    r"|ya29\.[0-9A-Za-z\-_]+"
+)
+
+
+def redact(text: str, extra: list[str] | None = None) -> str:
+    """Replace tokens, passwords, and API keys before a prompt body is stored."""
+    cleaned = _SECRET.sub(_mask, text or "")
+    for secret in extra or []:
+        if secret and len(secret) >= 8:
+            cleaned = cleaned.replace(secret, "[redacted]")
+    return cleaned
+
+
+def _mask(match: re.Match[str]) -> str:
+    text = match.group(0)
+    if re.search(r"[:=]", text):
+        head = re.split(r"[:=]", text, maxsplit=1)[0]
+        return f"{head}=[redacted]"
+    return "[redacted]"
+
+
+def logged_tokens(response: Any) -> dict[str, int | None]:
+    """Token counts. A missing field on a real usage object is 0. No usage object is unknown."""
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        return {"input": None, "output": None, "thinking": None, "cached": None}
+
+    def number(name: str) -> int:
+        value = getattr(usage, name, None)
+        return 0 if value is None else int(value)
+
+    return {
+        "input": number("prompt_token_count"),
+        "output": number("candidates_token_count"),
+        "thinking": number("thoughts_token_count"),
+        "cached": number("cached_content_token_count"),
+    }
+
+
+def response_facts(response: Any, neutral: list[Any]) -> tuple[str, str, list[str]]:
+    """Kind of response, finish reason, and any safety or block flags."""
+    has_calls = any(getattr(item, "type", None) == "function_call" for item in neutral)
+    has_aside = any(getattr(item, "type", None) == "aside" for item in neutral)
+    has_text = any(getattr(item, "type", None) == "text" for item in neutral)
+    if has_calls and (has_aside or has_text):
+        kind = "combination"
+    elif has_calls:
+        kind = "function calls"
+    elif has_aside:
+        kind = "aside"
+    elif has_text:
+        kind = "text"
+    else:
+        kind = "empty"
+    finish = "not returned"
+    candidates = getattr(response, "candidates", None) or []
+    if candidates:
+        raw = getattr(candidates[0], "finish_reason", None)
+        if raw not in (None, ""):
+            finish = str(getattr(raw, "name", raw))
+    flags: list[str] = []
+    feedback = getattr(response, "prompt_feedback", None)
+    if feedback is not None:
+        block = getattr(feedback, "block_reason", None)
+        if block not in (None, "", 0):
+            flags.append(str(getattr(block, "name", block)))
+    if candidates:
+        ratings = getattr(candidates[0], "safety_ratings", None) or []
+        for rating in ratings:
+            blocked = getattr(rating, "blocked", None)
+            if blocked:
+                category = getattr(rating, "category", "")
+                flags.append(str(getattr(category, "name", category) or "blocked"))
+    return kind, finish, flags
+
+
+def call_cost(tokens: dict[str, int | None], price: ModelPrice | None) -> float | None:
+    if price is None or any(tokens.get(key) is None for key in ("input", "output", "thinking", "cached")):
+        return None
+    incoming = int(tokens["input"])
+    cached = int(tokens["cached"])
+    outgoing = int(tokens["output"]) + int(tokens["thinking"])
+    return (
+        (incoming - cached) * price.input_per_million / 1_000_000
+        + cached * price.cached_per_million / 1_000_000
+        + outgoing * price.output_per_million / 1_000_000
+    )
+
+
+def _digest(payload: dict) -> str:
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+async def ensure_prices(session: AsyncSession) -> None:
+    existing = set((await session.execute(select(ModelPrice.model))).scalars().all())
+    for model, (incoming, cached, outgoing) in DEFAULT_PRICES.items():
+        if model in existing:
+            continue
+        session.add(
+            ModelPrice(
+                model=model,
+                input_per_million=incoming,
+                cached_per_million=cached,
+                output_per_million=outgoing,
+            )
+        )
+
+
+async def price_for(session: AsyncSession, model: str) -> ModelPrice | None:
+    await ensure_prices(session)
+    return await session.get(ModelPrice, model)
+
+
+async def ensure_version(session: AsyncSession, *, kind: str, name: str, body: dict) -> str:
+    payload = {"kind": kind, "name": name, "body": body}
+    digest = _digest(payload)
+    if await session.get(PromptVersion, digest) is None:
+        session.add(PromptVersion(content_hash=digest, kind=kind, name=name, body=body))
+    return digest
+
+
+def request_document(
+    *,
+    settings: Settings,
+    model: str,
+    temperature: float | None,
+    thinking_budget: int | None,
+    tool_mode: str,
+    system_instruction: str,
+    declarations: list[Any],
+    contents: list[Any],
+) -> dict | None:
+    if not settings.log_full_prompts:
+        return None
+    secrets = [settings.gemini_api_key, settings.api_key, settings.company_api_token]
+    return {
+        "model": model,
+        "temperature": temperature,
+        "thinking_budget": thinking_budget,
+        "tool_mode": tool_mode,
+        "system_instruction": redact(system_instruction, secrets),
+        "tools": [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.parameters,
+            }
+            for spec in declarations
+        ],
+        "contents": json.loads(redact(json.dumps(_plain_contents(contents), ensure_ascii=False, default=str), secrets)),
+    }
+
+
+def _plain_contents(contents: list[Any]) -> list[dict]:
+    plain: list[dict] = []
+    for content in contents or []:
+        role = getattr(content, "role", None) or (content.get("role") if isinstance(content, dict) else "")
+        parts = getattr(content, "parts", None)
+        if parts is None and isinstance(content, dict):
+            parts = content.get("parts") or []
+        stored: list[dict] = []
+        for part in parts or []:
+            text = getattr(part, "text", None)
+            if text is None and isinstance(part, dict):
+                text = part.get("text")
+            if text:
+                stored.append({"text": text})
+                continue
+            call = getattr(part, "function_call", None)
+            if call is not None:
+                stored.append({"function_call": {"name": str(getattr(call, "name", "") or ""), "args": dict(getattr(call, "args", None) or {})}})
+                continue
+            response = getattr(part, "function_response", None)
+            if response is not None:
+                stored.append({"function_response": {"name": str(getattr(response, "name", "") or "")}})
+        plain.append({"role": str(role or ""), "parts": stored})
+    return plain
+
+
+async def record_gemini_call(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    conversation_id: str,
+    call_number: int,
+    started_at: datetime,
+    finished_at: datetime,
+    duration_ms: int,
+    model: str,
+    temperature: float | None,
+    thinking_budget: int | None,
+    tokens: dict[str, int | None],
+    sections: dict[str, int],
+    history: dict[str, int],
+    tool_names: list[str],
+    rules_text: str,
+    instructions_text: str,
+    declarations: list[Any],
+    note_ids: list[str],
+    response_kind: str,
+    finish_reason: str,
+    safety: list[str],
+    system_note: str,
+    trigger: str | None,
+    request_body: dict | None,
+) -> GeminiCall:
+    rules_hash = await ensure_version(session, kind="rules", name="shared", body={"text": rules_text})
+    instructions_hash = await ensure_version(
+        session, kind="instructions", name="agent", body={"text": instructions_text}
+    )
+    tool_hashes = []
+    for spec in declarations:
+        digest = await ensure_version(
+            session,
+            kind="tool",
+            name=spec.name,
+            body={"description": spec.description, "parameters": spec.parameters},
+        )
+        tool_hashes.append({"name": spec.name, "hash": digest})
+    price = await price_for(session, model)
+    row = GeminiCall(
+        run_id=run_id,
+        conversation_id=conversation_id,
+        call_number=call_number,
+        started_at=started_at,
+        finished_at=finished_at,
+        duration_ms=duration_ms,
+        model=model,
+        temperature=temperature,
+        thinking_budget=thinking_budget,
+        tool_mode="automatic_function_calling_disabled",
+        input_tokens=tokens.get("input"),
+        output_tokens=tokens.get("output"),
+        thinking_tokens=tokens.get("thinking"),
+        cached_tokens=tokens.get("cached"),
+        instructions_chars=int(sections.get("instructions") or 0),
+        person_chars=int(sections.get("person") or 0),
+        clock_chars=int(sections.get("clock") or 0),
+        rules_chars=int(sections.get("rules") or 0),
+        data_sources_chars=int(sections.get("data_sources") or 0),
+        notes_chars=int(sections.get("notes") or 0),
+        page_context_chars=int(sections.get("page_context") or 0),
+        history_messages=int(history.get("history_messages") or 0),
+        history_chars=int(history.get("history_chars") or 0),
+        compacted_results=int(history.get("compacted_results") or 0),
+        full_results=int(history.get("full_results") or 0),
+        tool_names=list(tool_names),
+        rules_hash=rules_hash,
+        instructions_hash=instructions_hash,
+        tool_hashes=tool_hashes,
+        note_ids=list(note_ids),
+        response_kind=response_kind,
+        finish_reason=finish_reason or "not returned",
+        safety=list(safety),
+        system_note=system_note or "",
+        trigger=trigger,
+        cost=call_cost(tokens, price),
+        request_body=request_body,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def record_tool_call(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    conversation_id: str,
+    gemini_call_number: int,
+    name: str,
+    started_at: datetime,
+    finished_at: datetime,
+    duration_ms: int,
+    arguments: dict,
+    result: dict,
+    result_chars: int,
+    truncated_before_model: bool,
+) -> ToolCallRecord:
+    error = str(result.get("error")) if isinstance(result, dict) and result.get("error") else None
+    row = ToolCallRecord(
+        run_id=run_id,
+        conversation_id=conversation_id,
+        gemini_call_number=gemini_call_number,
+        name=name,
+        started_at=started_at,
+        finished_at=finished_at,
+        duration_ms=duration_ms,
+        arguments=arguments or {},
+        error=error,
+        summary=summarize_tool(name, arguments or {}, result if isinstance(result, dict) else {}),
+        result_chars=result_chars,
+        truncated_before_model=truncated_before_model,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def record_event(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    conversation_id: str,
+    seq: int,
+    kind: str,
+    detail: dict,
+) -> None:
+    session.add(
+        RunEvent(
+            run_id=run_id,
+            conversation_id=conversation_id,
+            seq=seq,
+            kind=kind,
+            detail=detail,
+            created_at=utcnow(),
+        )
+    )
+    await session.flush()
+
+
+def summarize_tool(name: str, arguments: dict, result: dict) -> dict:
+    """One shape for search, find, and read results."""
+    if result.get("error"):
+        return {"error": str(result.get("error"))}
+    if name.startswith(("search_items", "search_knowledge", "list_items")):
+        return _search_summary(arguments, result)
+    if name.startswith("find_in_item"):
+        return _find_summary(arguments, result)
+    if name.startswith("read_items"):
+        return _reads_summary(result)
+    if name.startswith("read_item"):
+        return _read_summary(result)
+    return {"keys": sorted(result.keys())}
+
+
+def _has_hebrew(text: str) -> bool:
+    return any("\u0590" <= char <= "\u05FF" for char in text or "")
+
+
+def _why(value: str | None) -> str:
+    text = value or ""
+    if "name" in text.lower() and "full text" not in text.lower():
+        return "name"
+    if "summary" in text.lower():
+        return "summary"
+    if "catalog" in text.lower():
+        return "catalog"
+    if "full text" in text.lower():
+        return "full text"
+    return text or "not returned"
+
+
+def _search_summary(arguments: dict, result: dict) -> dict:
+    items = result.get("items") if isinstance(result.get("items"), list) else []
+    expansion = result.get("expanded_query") or result.get("expansion") or result.get("expanded_terms") or []
+    if isinstance(expansion, str):
+        expansion = [expansion]
+    return {
+        "count": len(items),
+        "items": [
+            {
+                "name": item.get("name") or "",
+                "date": item.get("date") or "",
+                "folder": item.get("parent") or "",
+                "matched": _why(item.get("matched_because")),
+            }
+            for item in items
+            if isinstance(item, dict)
+        ],
+        "notes": [str(result["note"])] if result.get("note") else [],
+        "hebrew_query": _has_hebrew(str(arguments.get("query") or "")),
+        "expansion": list(expansion),
+    }
+
+
+def _find_summary(arguments: dict, result: dict) -> dict:
+    matches = result.get("matches") if isinstance(result.get("matches"), list) else []
+    lines = [match.get("line") for match in matches if isinstance(match, dict)]
+    total = result.get("total_characters")
+    return {
+        "terms": str(arguments.get("query") or result.get("query") or ""),
+        "matches": len(matches),
+        "lines": lines,
+        "total_characters": total,
+    }
+
+
+def _read_summary(result: dict) -> dict:
+    text = result.get("text") if isinstance(result.get("text"), str) else ""
+    note = str(result.get("note") or "")
+    truncated = "PARTIAL" in note or bool(result.get("truncated")) or result.get("continue_from") is not None
+    total = result.get("total_characters")
+    if total is None and not truncated:
+        total = len(text)
+    if truncated and result.get("continue_from") is not None:
+        end = int(result["continue_from"])
+        start = int(result.get("offset") or 0)
+    elif total is not None:
+        start, end = 0, int(total)
+    else:
+        start, end = 0, len(text)
+    return {
+        "name": result.get("name") or "",
+        "start": start,
+        "end": end,
+        "total_characters": total,
+        "truncated": truncated,
+        "continue_from": result.get("continue_from"),
+    }
+
+
+def _reads_summary(result: dict) -> dict:
+    items = result.get("items") if isinstance(result.get("items"), list) else []
+    return {"items": [_read_summary(item) if isinstance(item, dict) else {} for item in items]}
+
+
+async def apply_call_totals(session: AsyncSession, run) -> None:
+    """Fill the run totals from its gemini_calls rows."""
+    rows = list(
+        (await session.execute(select(GeminiCall).where(GeminiCall.run_id == run.id).order_by(GeminiCall.call_number))).scalars().all()
+    )
+    if not rows:
+        return
+    run.model_duration_ms = sum(int(row.duration_ms or 0) for row in rows)
+    if all(row.input_tokens is not None for row in rows):
+        run.input_tokens = sum(int(row.input_tokens or 0) for row in rows)
+        run.output_tokens = sum(int(row.output_tokens or 0) for row in rows)
+        run.thinking_tokens = sum(int(row.thinking_tokens or 0) for row in rows)
+        run.cached_tokens = sum(int(row.cached_tokens or 0) for row in rows)
+    if all(row.cost is not None for row in rows):
+        run.cost = float(sum(row.cost or 0 for row in rows))
+
+
+async def purge_review_logs(session: AsyncSession, settings: Settings) -> None:
+    """Drop detailed rows after the retention window, and prompt bodies sooner."""
+    now = datetime.now(timezone.utc)
+    detail_cutoff = now - timedelta(days=max(1, settings.review_log_days))
+    body_cutoff = now - timedelta(days=max(1, settings.full_prompt_days))
+    await session.execute(update(GeminiCall).where(GeminiCall.started_at < body_cutoff).values(request_body=None))
+    await session.execute(delete(GeminiCall).where(GeminiCall.started_at < detail_cutoff))
+    await session.execute(delete(ToolCallRecord).where(ToolCallRecord.started_at < detail_cutoff))
+    await session.execute(delete(RunEvent).where(RunEvent.created_at < detail_cutoff))
+    await session.commit()

@@ -9,6 +9,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -274,6 +275,8 @@ class AgentRun(Base):
     call_usage: Mapped[list | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     prompt_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    model_duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -442,6 +445,9 @@ class SourceItem(Base):
     mime_type: Mapped[str | None] = mapped_column(String(200), nullable=True)
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    text_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    analysis_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    analysis_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -577,4 +583,123 @@ class Reminder(Base):
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     recurrence: Mapped[str | None] = mapped_column(String(20), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ModelPrice(Base):
+    """Prices per million tokens for one model. Change a row to change later costs."""
+
+    __tablename__ = "model_prices"
+
+    model: Mapped[str] = mapped_column(String(80), primary_key=True)
+    input_per_million: Mapped[float] = mapped_column(Float)
+    cached_per_million: Mapped[float] = mapped_column(Float)
+    output_per_million: Mapped[float] = mapped_column(Float)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PromptVersion(Base):
+    """One version of shared rules, one agent's instructions, or one tool declaration."""
+
+    __tablename__ = "prompt_versions"
+    __table_args__ = (Index("ix_prompt_versions_kind_name", "kind", "name"),)
+
+    content_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(200))
+    body: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GeminiCall(Base):
+    """One request to Gemini and the response metadata. The row is the review record."""
+
+    __tablename__ = "gemini_calls"
+    __table_args__ = (
+        Index("ix_gemini_calls_run", "run_id", "call_number"),
+        Index("ix_gemini_calls_conversation", "conversation_id"),
+        Index("ix_gemini_calls_started", "started_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"), index=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    call_number: Mapped[int] = mapped_column(Integer)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    model: Mapped[str] = mapped_column(String(80))
+    temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
+    thinking_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tool_mode: Mapped[str] = mapped_column(String(80), default="automatic_function_calling_disabled")
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    thinking_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cached_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    instructions_chars: Mapped[int] = mapped_column(Integer, default=0)
+    person_chars: Mapped[int] = mapped_column(Integer, default=0)
+    clock_chars: Mapped[int] = mapped_column(Integer, default=0)
+    rules_chars: Mapped[int] = mapped_column(Integer, default=0)
+    data_sources_chars: Mapped[int] = mapped_column(Integer, default=0)
+    notes_chars: Mapped[int] = mapped_column(Integer, default=0)
+    page_context_chars: Mapped[int] = mapped_column(Integer, default=0)
+    history_messages: Mapped[int] = mapped_column(Integer, default=0)
+    history_chars: Mapped[int] = mapped_column(Integer, default=0)
+    compacted_results: Mapped[int] = mapped_column(Integer, default=0)
+    full_results: Mapped[int] = mapped_column(Integer, default=0)
+    tool_names: Mapped[list] = mapped_column(JSON, default=list)
+    rules_hash: Mapped[str] = mapped_column(String(64), default="")
+    instructions_hash: Mapped[str] = mapped_column(String(64), default="")
+    tool_hashes: Mapped[list] = mapped_column(JSON, default=list)
+    note_ids: Mapped[list] = mapped_column(JSON, default=list)
+    response_kind: Mapped[str] = mapped_column(String(32), default="empty")
+    finish_reason: Mapped[str] = mapped_column(String(80), default="not returned")
+    safety: Mapped[list] = mapped_column(JSON, default=list)
+    system_note: Mapped[str] = mapped_column(Text, default="")
+    trigger: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    request_body: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class ToolCallRecord(Base):
+    """One tool execution, with the arguments and a structured result summary."""
+
+    __tablename__ = "tool_calls"
+    __table_args__ = (
+        Index("ix_tool_calls_run", "run_id"),
+        Index("ix_tool_calls_conversation", "conversation_id"),
+        Index("ix_tool_calls_started", "started_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"), index=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    gemini_call_number: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(120))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    arguments: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    result_chars: Mapped[int] = mapped_column(Integer, default=0)
+    truncated_before_model: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class RunEvent(Base):
+    """A runner decision, in the order it happened."""
+
+    __tablename__ = "run_events"
+    __table_args__ = (
+        Index("ix_run_events_run", "run_id", "seq"),
+        Index("ix_run_events_conversation", "conversation_id"),
+        Index("ix_run_events_created", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"), index=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(40))
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

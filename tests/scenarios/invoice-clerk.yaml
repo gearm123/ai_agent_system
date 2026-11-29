@@ -9,6 +9,8 @@
         query: Alumco invoice
         source: drive
     - text: Invoice 557 from Alumco is 48,200 ILS, which is 4% above the purchase order. Mismatch. No action requested.
+    # The search hits full text only, so the runner asks for one Hebrew retry before this answer stands.
+    - text: Invoice 557 from Alumco is 48,200 ILS, which is 4% above the purchase order. Mismatch. No action requested.
   expect:
     tools_called: [search_items_drive]
     tools_not_called: [email_send, drive_move_file]

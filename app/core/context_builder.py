@@ -56,12 +56,14 @@ def shared_rules(*, knowledge: bool) -> str:
         "Never present titles as a summary.\n"
         "- Do not describe tool errors or your process. Retry, or explain the result plainly.\n"
         "- Never end with a promise to do something; if another search or read would help, do it now.\n"
+        "- Never show internal item IDs; refer to items by name, sender and date.\n"
+        "- When several items match and you pick one, say which one and why, and mention the others briefly.\n"
         "- If a source is not in your tools, say you do not have access to it. Do not search a different source for it.\n"
         "- Actions that change something go through approval."
     )
 
 
-def build_system_instruction(
+def instruction_sections(
     agent: AgentConfig,
     settings: Settings,
     notes: list[MemoryNote],
@@ -69,7 +71,8 @@ def build_system_instruction(
     user_role: str = "",
     sources: list[str] | None = None,
     tool_names: list[str] | None = None,
-) -> str:
+) -> dict[str, str]:
+    """The pieces of the system instruction, before the data-source map is inserted."""
     text = agent.instructions
     text = text.replace("{company_name}", settings.company_name)
     description = (settings.company_description or "").strip()
@@ -91,14 +94,42 @@ def build_system_instruction(
         role = f" ({user_role.strip()})" if user_role.strip() else ""
         person = f"You're talking with {user_name.strip()}{role}.\n"
     knowledge = any(str(name).startswith("search_knowledge_") for name in chosen_tools)
-    text = f"{text}\n\n{person}Current date and time: {_clock(settings.timezone)}\n\n{shared_rules(knowledge=knowledge)}"
+    rules = shared_rules(knowledge=knowledge)
     caution = _role_guidance(agent.name)
     if caution:
-        text = f"{text}\n\n{caution}"
-    if not notes:
+        rules = f"{rules}\n\n{caution}"
+    note_lines = "\n".join(f"- {note.content}" for note in notes)
+    return {
+        "instructions": text,
+        "person": person,
+        "clock": f"Current date and time: {_clock(settings.timezone)}",
+        "rules": rules,
+        "notes": note_lines,
+    }
+
+
+def build_system_instruction(
+    agent: AgentConfig,
+    settings: Settings,
+    notes: list[MemoryNote],
+    user_name: str = "",
+    user_role: str = "",
+    sources: list[str] | None = None,
+    tool_names: list[str] | None = None,
+) -> str:
+    parts = instruction_sections(
+        agent,
+        settings,
+        notes,
+        user_name=user_name,
+        user_role=user_role,
+        sources=sources,
+        tool_names=tool_names,
+    )
+    text = f"{parts['instructions']}\n\n{parts['person']}{parts['clock']}\n\n{parts['rules']}"
+    if not parts["notes"]:
         return text
-    lines = "\n".join(f"- {note.content}" for note in notes)
-    return f"{text}\n\nRelevant notes:\n{lines}"
+    return f"{text}\n\nRelevant notes:\n{parts['notes']}"
 
 
 def _office_guidance(sources: list[str], tool_names: list[str]) -> str:

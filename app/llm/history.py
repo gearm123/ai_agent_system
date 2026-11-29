@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from contextvars import ContextVar
 from typing import Any
@@ -36,6 +37,40 @@ def _is_user_turn(message: Any) -> bool:
     if role == "user" and kind in {"text", "event"}:
         return True
     return role == "staff" and kind == "text"
+
+
+def history_composition(messages: list[Any]) -> dict[str, int]:
+    """What of this window is actually sent: message count, size, and tool-result compaction."""
+    current = _latest_run(messages)
+    compacted = 0
+    full = 0
+    sent: list[Any] = []
+    for message in messages:
+        if getattr(message, "type", None) in {"notice", "aside", "note"}:
+            continue
+        content = getattr(message, "content", None) or {}
+        if (
+            getattr(message, "role", None) == "model"
+            and getattr(message, "type", None) == "text"
+            and str(content.get("text") or "").startswith("I could not complete this request.")
+        ):
+            continue
+        sent.append(message)
+        if getattr(message, "type", None) == "function_response":
+            run_id = getattr(message, "run_id", None)
+            if current and run_id and run_id != current:
+                compacted += 1
+            else:
+                full += 1
+    chars = 0
+    for message in sent:
+        chars += len(json.dumps(getattr(message, "content", None) or {}, ensure_ascii=False, default=str))
+    return {
+        "history_messages": len(sent),
+        "history_chars": chars,
+        "compacted_results": compacted,
+        "full_results": full,
+    }
 
 
 def to_gemini_contents(messages: list[Any]) -> list[types.Content]:

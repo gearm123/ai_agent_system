@@ -177,9 +177,10 @@ async def test_a_promise_with_words_in_between_continues_once(session):
 
 
 @pytest.mark.asyncio
-async def test_let_me_know_is_not_a_promise_to_continue(session):
+async def test_an_offer_to_read_continues_once(session):
     gemini = FakeGemini([
         text_response("Please let me know if you would like me to read any of these notebooks."),
+        text_response("The notebook uses a dice loss."),
     ])
     result = await run_agent(
         session=session,
@@ -196,12 +197,174 @@ async def test_let_me_know_is_not_a_promise_to_continue(session):
         context=None,
         trigger="chat",
     )
-    assert len(gemini.calls) == 1
-    assert result.reply.startswith("Please let me know")
+    assert len(gemini.calls) == 2
+    assert "read any of these notebooks" in gemini.calls[1]["system_instruction"]
+    assert result.reply == "The notebook uses a dice loss."
 
 
 @pytest.mark.asyncio
-async def test_zero_find_matches_are_named_like_a_partial_read(session):
+async def test_an_absence_without_a_search_gets_one_more_call(session):
+    gemini = FakeGemini([
+        text_response("I cannot find a policy number."),
+        text_response("The policy number is 4401."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What is my car insurance policy number?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert "You haven't searched yet. Search the relevant sources first, then answer." in gemini.calls[1]["system_instruction"]
+    assert result.reply == "The policy number is 4401."
+
+
+@pytest.mark.asyncio
+async def test_an_absence_after_a_search_is_the_reply(session):
+    async def search(ctx, **kwargs):
+        return {"items": [{"name": "policy.pdf", "matched_because": "Matched in the name."}]}
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="search_items_notes",
+        description="Search",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+        implementation=search,
+    ))
+    gemini = FakeGemini([
+        call_response("search_items_notes", {"query": "policy"}),
+        text_response("I cannot find a policy number."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("search_items_notes"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What is my car insurance policy number?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert result.reply == "I cannot find a policy number."
+
+
+@pytest.mark.asyncio
+async def test_weak_searches_without_hebrew_are_retried_once(session):
+    async def search(ctx, **kwargs):
+        return {"items": [{"name": "notes.pdf", "matched_because": "Matched only in the full text."}]}
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="search_items_notes",
+        description="Search",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+        implementation=search,
+    ))
+    gemini = FakeGemini([
+        call_response("search_items_notes", {"query": "apartment OR rental"}),
+        text_response("I found a few loose matches."),
+        text_response("Nothing in Hebrew either."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("search_items_notes"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Find documents about my apartment or rental",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 3
+    assert "Retry the search with Hebrew terms before answering." in gemini.calls[2]["system_instruction"]
+    assert result.reply == "Nothing in Hebrew either."
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_already_used_hebrew_is_not_retried(session):
+    async def search(ctx, **kwargs):
+        return {"items": []}
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="search_items_notes",
+        description="Search",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+        implementation=search,
+    ))
+    gemini = FakeGemini([
+        call_response("search_items_notes", {"query": "דירה"}),
+        text_response("I could not find a rental document."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("search_items_notes"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Find documents about my apartment or rental",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert result.reply == "I could not find a rental document."
+
+
+@pytest.mark.asyncio
+async def test_an_offer_to_search_continues_once(session):
+    gemini = FakeGemini([
+        text_response("Would you like me to try searching with different keywords or in a different source?"),
+        text_response("I searched again."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Find documents about my apartment or rental",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert "try searching with different keywords or in a different source" in gemini.calls[1]["system_instruction"]
+    assert result.reply == "I searched again."
+
+
+@pytest.mark.asyncio
+async def test_a_term_search_does_not_add_a_partial_read_line(session):
     async def find(ctx, **kwargs):
         return {
             "item_id": "file-1",
@@ -241,7 +404,8 @@ async def test_zero_find_matches_are_named_like_a_partial_read(session):
         context=None,
         trigger="chat",
     )
-    assert "Based on characters 0–0 of 69324 of thesis_pipeline.ipynb." in result.reply
+    assert result.reply == "The notebook does not mention a loss function."
+    assert "Based on characters" not in result.reply
 
 
 @pytest.mark.asyncio
@@ -339,6 +503,8 @@ async def test_a_partial_read_is_named_on_the_reply(session):
         "The notebook prepares a dataset.\n\n"
         "Based on characters 0–100 of 500 of thesis_pipeline.ipynb."
     )
+    stored = list((await session.execute(select(Message).where(Message.role == "model", Message.type == "text"))).scalars())
+    assert stored[-1].content["text"] == result.reply
 
 
 @pytest.mark.asyncio

@@ -248,7 +248,7 @@ async def test_runner_sends_sources_after_the_rules_and_hides_other_folders(sess
     assert "delegate_to_agent" not in names
     assert "search_items_drive" in names
     assert "search_items_email" not in names
-    assert call["declarations"][names.index("search_items_drive")].parameters["properties"]["source"]["enum"] == ["drive"]
+    assert "source" not in call["declarations"][names.index("search_items_drive")].parameters["properties"]
     assert call["contents"][0].role == "user"
     assert call["contents"][0].parts[0].text == "Where is the Alumco invoice?"
     assert_request_hides_internals(call, ["test-key"])

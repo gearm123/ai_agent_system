@@ -8,7 +8,17 @@ from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.knowledge.access import DATA_SOURCES
 from app.tools.basic import drive, email, gmail, google_calendar, outlook_calendar, outlook_mail, uploads, website
-from app.tools.basic.common import attach_catalog, find_in_text, finish_text, merge_catalog_search, read_items, search_knowledge
+from app.tools.basic.common import (
+    NO_MATCHES,
+    SHORT_FILE,
+    annotate_search,
+    attach_catalog,
+    find_in_text,
+    finish_text,
+    merge_catalog_search,
+    read_items,
+    search_knowledge,
+)
 from app.tools.basic.describe import describe_source
 from app.knowledge.basic_schema import DESCRIPTIONS, describe_parameters, parameters, tool_name
 
@@ -145,7 +155,9 @@ def _search(bound: str):
         if refused:
             return refused
         found = await _SEARCH[bound](ctx, query=query, **kwargs)
-        return await merge_catalog_search(ctx, bound, query, found)
+        return annotate_search(
+            await merge_catalog_search(ctx, bound, query, found, parent=kwargs.get("parent"))
+        )
 
     return run
 
@@ -224,27 +236,30 @@ def _find(bound: str):
             return {"error": "Could not read that item."}
         if found.get("error"):
             return found
-        window = 3 if context_lines is None else context_lines
+        window = 10 if context_lines is None else context_lines
         body = str(found.get("text") or "")
+        name = str(found.get("name") or "")
+        kind = str(found.get("item_type") or "")
+        notebook = name.lower().endswith(".ipynb") or "ipynb" in kind or kind == "application/vnd.google.colaboratory"
         if regex:
             try:
                 re.compile(str(query))
             except re.error:
                 return {"error": "That is not a valid regular expression."}
-        matches = find_in_text(body, query, window, regex=bool(regex))
+        matches = find_in_text(body, query, window, regex=bool(regex), notebook=notebook)
         result = {
             "source": bound,
             "item_id": item_id,
             "name": found.get("name"),
             "query": query,
+            "search": "full text",
             "total_characters": len(body),
             "matches": matches,
         }
-        if not matches:
-            result["note"] = "0 matches for these terms; try other terms or read the file,"
-            result["text"] = ""
-            result["truncated"] = True
-            result["continue_from"] = 0
+        if not matches and len(body) < 20000:
+            result["note"] = SHORT_FILE
+        elif not matches:
+            result["note"] = NO_MATCHES
         return result
 
     return run

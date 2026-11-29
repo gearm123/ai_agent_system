@@ -81,6 +81,12 @@ class MemoryDrive:
 
 
 def _query_matches(item: dict, query: str) -> bool:
+    if "mimeType = 'application/vnd.google-apps.folder'" in query:
+        if item.get("mimeType") != "application/vnd.google-apps.folder":
+            return False
+    named = re.search(r"name = '([^']*)'", query)
+    if named and (item.get("name") or "") != named.group(1):
+        return False
     parents = re.findall(r"'([^']+)' in parents", query)
     if parents and item.get("folder_id") not in parents:
         return False

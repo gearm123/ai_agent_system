@@ -406,6 +406,9 @@ async def finish_run(
     run.error = error
     if prompt_snapshot is not None:
         run.prompt_snapshot = prompt_snapshot
+    from app.core.run_log import apply_call_totals
+
+    await apply_call_totals(session, run)
     run.finished_at = utcnow()
     await session.commit()
     await session.refresh(run)

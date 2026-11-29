@@ -40,7 +40,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
-    gemini_summary_model: str = "gemini-2.5-flash-lite"
+    gemini_summary_model: str = "gemini-3.5-flash-lite"
     gemini_embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: int = 768
     database_url: str = "sqlite+aiosqlite:///./bot_system.db"
@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     drive_folders_json: str = "{}"
     drive_scope: str = "selected"
     debug_prompts: bool = False
+    log_full_prompts: bool = False
+    review_log_days: int = 90
+    full_prompt_days: int = 14
     imap_host: str = ""
     imap_user: str = ""
     imap_password: str = ""

@@ -19,6 +19,7 @@ MIME_TYPES = {
     "txt": "text/plain",
     "google_doc": "application/vnd.google-apps.document",
     "google_sheet": "application/vnd.google-apps.spreadsheet",
+    "notebook": "application/vnd.google.colaboratory",
 }
 
 
@@ -32,7 +33,11 @@ def _mime(item_type: str | None) -> str | None:
 
 def _kind(mime: str | None, name: str) -> str:
     lowered = (name or "").lower()
+    if (mime or "") == MIME_TYPES["notebook"] or lowered.endswith(".ipynb"):
+        return "notebook"
     for label, value in MIME_TYPES.items():
+        if label == "notebook":
+            continue
         if mime == value or lowered.endswith("." + label):
             return label
     return mime or ""
@@ -121,8 +126,13 @@ async def _query(
     if not client.configured():
         return {"error": "Drive is not configured"}
     try:
-        if parent and ctx.settings.drive_folders and scope == "selected":
+        if parent and scope == "selected" and ctx.settings.drive_folders:
             folder_ids = [client.folder_id(parent)]
+        elif parent and scope == "all":
+            folder_id = await asyncio.to_thread(_named_folder_id, client, parent)
+            if not folder_id:
+                return {"items": []}
+            folder_ids = [folder_id]
         elif scope == "selected":
             folder_ids = list(allowed_folder_ids(ctx).values())
         else:
@@ -134,15 +144,15 @@ async def _query(
     if scope == "all" and not folder_ids and not google_refresh():
         return {"error": "Drive is not configured"}
     mime = _mime(item_type)
-    if item_type and mime is None:
-        return {"items": []}
     clauses = ["trashed = false"]
     if folder_ids:
         clauses.insert(0, "(" + " or ".join(f"'{item}' in parents" for item in folder_ids) + ")")
     if words:
         safe = words.replace("\\", "\\\\").replace("'", "\\'")
         clauses.append(f"(fullText contains '{safe}' or name contains '{safe}')")
-    if mime:
+    if (item_type or "").lower() == "notebook":
+        clauses.append("(mimeType = 'application/vnd.google.colaboratory' or name contains '.ipynb')")
+    elif mime:
         clauses.append(f"mimeType = '{mime}'")
     if date_from:
         clauses.append(f"modifiedTime > '{date_from}T00:00:00Z'")
@@ -170,7 +180,6 @@ async def _query(
                     "date": (item.get("modifiedTime") or "")[:10],
                     "item_type": _kind(item.get("mimeType"), item.get("name") or ""),
                     "author": owner,
-                    "parent": parent,
                 }
             )
         )
@@ -178,3 +187,23 @@ async def _query(
     if token:
         result["next_cursor"] = token
     return result
+
+
+def _named_folder_id(client: GoogleDriveClient, parent: str) -> str | None:
+    """The Drive id for a folder name. My Drive is the root."""
+    cleaned = (parent or "").strip().strip("/")
+    if not cleaned:
+        return None
+    if cleaned.lower() in {"my drive", "mydrive", "root"}:
+        return "root"
+    safe = cleaned.replace("\\", "\\\\").replace("'", "\\'")
+    files, _token = client.query_page(
+        "mimeType = 'application/vnd.google-apps.folder' and "
+        f"name = '{safe}' and trashed = false",
+        10,
+        None,
+    )
+    for item in files:
+        if (item.get("name") or "").lower() == cleaned.lower():
+            return item.get("id")
+    return None

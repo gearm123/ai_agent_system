@@ -33,6 +33,7 @@ from app.knowledge.catalog import (
     delete_catalog,
     describe_item,
     known_item_ids,
+    mark_analysis,
     save_catalog,
     save_listing,
 )
@@ -149,12 +150,28 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                 seen.add(item_id)
                 await save_listing(session, customer_id=customer_id, source=source, item=listing)
             if not entry["analyze"]:
+                await mark_analysis(
+                    session,
+                    customer_id=customer_id,
+                    source=source,
+                    item_id=item_id,
+                    status="skipped",
+                    reason=str(entry.get("skip_reason") or "not selected"),
+                )
                 continue
             _progress(f"drive: opening {listing.get('name') or item_id}")
             try:
                 item = await asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"])
             except Exception as exc:
                 logger.warning("Could not read a %s item: %s", source, exc)
+                await mark_analysis(
+                    session,
+                    customer_id=customer_id,
+                    source=source,
+                    item_id=item_id,
+                    status="failed",
+                    reason=str(exc)[:500],
+                )
                 failed += 1
                 await _touch(session, customer_id, source, found, processed, failed, started)
                 continue
@@ -175,8 +192,25 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                 and int(item.get("size") or 0) > CONTENT_BYTES
             )
             if oversized:
+                await mark_analysis(
+                    session,
+                    customer_id=customer_id,
+                    source=source,
+                    item_id=item_id,
+                    status="skipped",
+                    reason="size",
+                    text_chars=len(item.get("text") or ""),
+                )
                 continue
             logger.warning("Could not read %s %s: %s", source, item_id, item.get("error") or "read failed")
+            await mark_analysis(
+                session,
+                customer_id=customer_id,
+                source=source,
+                item_id=item_id,
+                status="failed",
+                reason=str(item.get("error") or "read failed")[:500],
+            )
             failed += 1
             await _touch(session, customer_id, source, found, processed, failed, started)
             continue
@@ -186,6 +220,15 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
             str(item.get("listing_mime") or ""),
             text,
         ):
+            await mark_analysis(
+                session,
+                customer_id=customer_id,
+                source=source,
+                item_id=item_id,
+                status="skipped",
+                reason="size",
+                text_chars=len(text),
+            )
             continue
         image = item.pop("image", None)
         mime = item.pop("mime", None)
@@ -211,6 +254,15 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                         described = _plain_entry(item)
                     else:
                         failed += 1
+                        await mark_analysis(
+                            session,
+                            customer_id=customer_id,
+                            source=source,
+                            item_id=item_id,
+                            status="failed",
+                            reason="summary failed",
+                            text_chars=len(text),
+                        )
                         await _touch(session, customer_id, source, found, processed, failed, started)
                         continue
                 await save_catalog(
@@ -222,9 +274,27 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                     content_hash=digest,
                 )
             processed += 1
+            await mark_analysis(
+                session,
+                customer_id=customer_id,
+                source=source,
+                item_id=item_id,
+                status="analyzed",
+                reason="",
+                text_chars=len(text),
+            )
             _progress(f"{source}: saved {item.get('name') or item_id} ({processed} saved, {failed} failed)")
         except Exception as exc:
             logger.warning("Catalog item failed customer=%s source=%s item=%s: %s", customer_id, source, item_id, exc)
+            await mark_analysis(
+                session,
+                customer_id=customer_id,
+                source=source,
+                item_id=item_id,
+                status="failed",
+                reason=str(exc)[:500],
+                text_chars=len(text),
+            )
             failed += 1
         image = None
         await _touch(session, customer_id, source, found, processed, failed, started)
@@ -430,12 +500,16 @@ def _select_reads(plan: list[dict], chosen: dict[str, str], done: set[str]) -> N
         parents = [str(item) for item in (meta.get("parents") or []) if item]
         entry["analyze"] = False
         if not _is_document(name, mime):
+            entry["skip_reason"] = "type"
             continue
         if size is not None and size > CONTENT_BYTES and not _sized_by_extracted_text(name, mime):
+            entry["skip_reason"] = "size"
             continue
         if chosen and not any(parent in chosen for parent in parents):
+            entry["skip_reason"] = "folder"
             continue
         entry["analyze"] = True
+        entry["skip_reason"] = ""
 
 
 def _outcome(processed: int, failed: int) -> str:

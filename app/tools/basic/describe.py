@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.core.permissions import folder_allowed, scoped_customer_id
 from app.core.types import ToolContext
 from app.knowledge.catalog import describe_view
+from app.tools.basic.common import FOLDER_ONLY, append_note
 
 
 async def describe_source(ctx: ToolContext, source: str, path: str | None = None) -> dict:
@@ -24,7 +25,7 @@ async def describe_source(ctx: ToolContext, source: str, path: str | None = None
         if error:
             return error
         buyer = scoped or ""
-    return await describe_view(
+    view = await describe_view(
         ctx.session,
         ctx.settings,
         customer_id=ctx.customer_id,
@@ -33,3 +34,6 @@ async def describe_source(ctx: ToolContext, source: str, path: str | None = None
         drive_folders=list(ctx.permissions.drive_folders) if limited else None,
         buyer=buyer,
     )
+    if (path or "").strip() and isinstance(view, dict) and not view.get("error"):
+        append_note(view, FOLDER_ONLY)
+    return view

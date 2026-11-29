@@ -7,6 +7,24 @@ from __future__ import annotations
 
 OPERATIONS = ("search_knowledge", "search_items", "list_items", "read_item", "read_items", "find_in_item")
 
+ITEM_TYPES = (
+    "pdf",
+    "docx",
+    "xlsx",
+    "csv",
+    "txt",
+    "google_doc",
+    "google_sheet",
+    "slides",
+    "photo",
+    "email",
+    "web_page",
+    "event",
+    "attachment",
+    "notebook",
+    "other",
+)
+
 DESCRIPTIONS = {
     "search_knowledge": (
         "Search company documents by meaning. Use for questions about a topic, policy, procedure or content "
@@ -25,6 +43,8 @@ DESCRIPTIONS = {
         "or the attachments of an email (parent = the email's item_id)."
     ),
     "read_item": (
+        "For a specific value or setting in a known file, use find_in_item instead; "
+        "read the whole file only for summaries, reviews and comparisons. "
         "Read the content of one item as text, using an item_id returned by another tool. "
         "Use when passages or snippets are not enough. "
         "Set full to true to read the whole file, up to 80000 characters. "
@@ -55,6 +75,14 @@ def describe_parameters(sources: list[str]) -> dict:
             },
         },
         "required": ["source"],
+    }
+
+
+def _item_type_field() -> dict:
+    return {
+        "type": "string",
+        "enum": list(ITEM_TYPES),
+        "description": "Leave empty unless the user asks for a specific file type.",
     }
 
 
@@ -90,7 +118,7 @@ def parameters(operation: str, sources: list[str]) -> dict:
                 },
                 "date_from": {"type": "string", "description": "ISO date, optional"},
                 "date_to": {"type": "string", "description": "ISO date, optional"},
-                "item_type": {"type": "string", "description": "e.g. pdf, docx, email, web_page (optional)"},
+                "item_type": _item_type_field(),
                 "top_k": {"type": "integer", "description": "Number of passages, default 5, max 15"},
             },
             "required": ["query"],
@@ -99,67 +127,65 @@ def parameters(operation: str, sources: list[str]) -> dict:
         return {
             "type": "object",
             "properties": {
-                "source": {"type": "string", "enum": enum},
                 "query": {
                     "type": "string",
                     "description": "Keywords. Omit this and use list_items when browsing by type, folder, or date only.",
                 },
                 "date_from": {"type": "string", "description": "ISO date, optional. For mail this is after:"},
                 "date_to": {"type": "string", "description": "ISO date, optional. For mail this is before:"},
-                "item_type": {"type": "string"},
-                "parent": {"type": "string", "description": "Folder, mailbox or section to search in"},
+                "item_type": _item_type_field(),
+                "parent": {"type": "string", "description": "The folder."},
                 "author": {"type": "string", "description": "Owner or sender. For mail, pass the person here, not inside query."},
                 "limit": {"type": "integer", "description": "Default 10, max 50"},
             },
-            "required": ["source"],
+            "required": [],
         }
     if operation == "list_items":
         return {
             "type": "object",
             "properties": {
-                "source": {"type": "string", "enum": enum},
-                "parent": {"type": "string"},
+                "parent": {"type": "string", "description": "The folder."},
                 "date_from": {"type": "string"},
                 "date_to": {"type": "string"},
-                "item_type": {"type": "string"},
+                "item_type": _item_type_field(),
                 "author": {"type": "string"},
                 "limit": {"type": "integer", "description": "Default 25, max 100"},
                 "cursor": {"type": "string", "description": "From the previous call, to get the next page"},
             },
-            "required": ["source"],
+            "required": [],
         }
     if operation == "find_in_item":
         return {
             "type": "object",
             "properties": {
-                "source": {"type": "string", "enum": enum},
                 "item_id": {"type": "string"},
                 "query": {
                     "type": "string",
                     "description": "Short terms as they appear in the file, e.g. lr, learning_rate, loss, criterion.",
                 },
                 "regex": {"type": "boolean", "description": "Treat query as a regular expression. Default false."},
-                "context_lines": {"type": "integer", "description": "Lines of context around each match. Default 3."},
+                "context_lines": {
+                    "type": "integer",
+                    "description": "Lines of context around a match in code or text. Default 10. A notebook returns the whole cell.",
+                },
             },
-            "required": ["source", "item_id", "query"],
+            "required": ["item_id", "query"],
         }
     if operation == "read_item":
         return {
             "type": "object",
             "properties": {
-                "source": {"type": "string", "enum": enum},
                 "item_id": {"type": "string"},
                 "offset": {"type": "integer", "description": "Character offset. Use continue_from from the previous read."},
                 "max_chars": {"type": "integer", "description": "Optional limit, default 15000. A full read can return up to 80000."},
                 "full": {"type": "boolean", "description": "Read the whole file, up to 80000 characters."},
             },
-            "required": ["source", "item_id"],
+            "required": ["item_id"],
         }
     return {
         "type": "object",
         "properties": {
-            "source": {"type": "string", "enum": enum},
             "item_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
         },
-        "required": ["source", "item_ids"],
+        "required": ["item_ids"],
     }

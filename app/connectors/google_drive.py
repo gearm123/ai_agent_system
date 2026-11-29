@@ -15,7 +15,7 @@ from app.companies import (
 from app.config import Settings
 
 DRIVE_SCOPE = ["https://www.googleapis.com/auth/drive"]
-MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 GOOGLE_DOC = "application/vnd.google-apps.document"
 GOOGLE_SHEET = "application/vnd.google-apps.spreadsheet"

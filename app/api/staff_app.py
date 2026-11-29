@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -163,6 +164,11 @@ class WidgetIn(BaseModel):
     active: bool = True
 
 
+class ReviewIn(BaseModel):
+    titles: list[str] = Field(default_factory=list)
+    conversation_ids: list[str] = Field(default_factory=list)
+
+
 class WidgetPatch(BaseModel):
     agent_name: str | None = None
     allowed_origins: list[str] | None = None
@@ -231,6 +237,27 @@ async def switch_company(
     actor.customer_id = company.id
     await session.commit()
     return await profile(session, request)
+
+
+@router.post("/staff/review")
+async def staff_review(
+    body: ReviewIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    actor, _user = await _ready(request, session, "admin")
+    from app.review.export import export_review
+
+    config = await session.get(CustomerConfig, actor.customer_id)
+    zone = (config.timezone if config and config.timezone else "") or request.app.state.settings.timezone
+    text = await export_review(
+        session,
+        customer_id=actor.customer_id,
+        titles=body.titles,
+        conversation_ids=body.conversation_ids,
+        timezone_name=zone,
+    )
+    return Response(content=text, media_type="text/markdown; charset=utf-8")
 
 
 @router.get("/staff/agents")

@@ -68,16 +68,19 @@ def public_item(row: dict) -> dict:
 def find_in_text(
     text: str,
     query: str,
-    context_lines: int = 3,
+    context_lines: int = 10,
     limit: int = 15,
     regex: bool = False,
+    notebook: bool = False,
 ) -> list[dict]:
-    """Matching lines with surrounding context, best matches first. Line numbers start at 1.
+    """Matching lines, best matches first. Line numbers start at 1.
 
+    A notebook returns the whole cell. Other text returns the surrounding lines, up to ten on each side.
     Terms are whole words, case-insensitive. A regular expression matches the line as written.
     """
     lines = (text or "").splitlines()
     window = max(0, min(int(context_lines), 10))
+    cells = _notebook_cells(lines) if notebook else []
     scored: list[tuple[int, int]] = []
     if regex:
         try:
@@ -102,11 +105,38 @@ def find_in_text(
                 scored.append((hits, index))
     scored.sort(key=lambda item: (-item[0], item[1]))
     matches = []
-    for hits, index in scored[: max(1, int(limit))]:
-        start = max(0, index - window)
-        end = min(len(lines), index + window + 1)
+    for hits, index in scored[: max(0, int(limit))]:
+        start, end = _excerpt_span(lines, index, window, cells)
         matches.append({"line": index + 1, "terms": hits, "excerpt": "\n".join(lines[start:end])})
     return matches
+
+
+def _notebook_cells(lines: list[str]) -> list[tuple[int, int]]:
+    """Spans of cells written as 'Code:' or 'Note:' blocks."""
+    starts = [
+        index
+        for index, line in enumerate(lines)
+        if line in {"Code:", "Note:"} and (index == 0 or lines[index - 1] == "")
+    ]
+    spans = []
+    for number, start in enumerate(starts):
+        end = starts[number + 1] if number + 1 < len(starts) else len(lines)
+        while end > start and lines[end - 1] == "":
+            end -= 1
+        spans.append((start, end))
+    return spans
+
+
+def _excerpt_span(
+    lines: list[str],
+    index: int,
+    window: int,
+    cells: list[tuple[int, int]],
+) -> tuple[int, int]:
+    for start, end in cells:
+        if start <= index < end:
+            return start, end
+    return max(0, index - window), min(len(lines), index + window + 1)
 
 
 def finish_text(text: str, offset: int | None, limit: int, note: str = "", reserve: int = 800) -> dict:
@@ -205,16 +235,34 @@ async def attach_catalog(ctx: ToolContext, source: str, result: dict) -> dict:
     return result
 
 
-async def merge_catalog_search(ctx: ToolContext, source: str, query: str, result: dict) -> dict:
+async def merge_catalog_search(
+    ctx: ToolContext,
+    source: str,
+    query: str,
+    result: dict,
+    parent: str | None = None,
+) -> dict:
     """Keep the source's own hits, and add catalog hits on name, path, summary, and entities."""
     result = await attach_catalog(ctx, source, result)
     if not isinstance(result, dict) or result.get("error") or not (query or "").strip():
+        if isinstance(result, dict) and parent:
+            result["items"] = [
+                item
+                for item in list(result.get("items") or [])
+                if _folder_matches(str(item.get("parent") or ""), parent, missing_ok=True)
+            ]
         return result
-    items = list(result.get("items") or [])
+    items = [
+        item
+        for item in list(result.get("items") or [])
+        if _folder_matches(str(item.get("parent") or ""), parent, missing_ok=True)
+    ]
     seen = {str(item.get("item_id") or "") for item in items}
     needle = query.strip().lower()
     for row in await _catalog_rows(ctx.session, ctx.customer_id, source):
         if row.item_id in seen or not _catalog_visible(ctx, source, row):
+            continue
+        if not _folder_matches(row.path or "", parent, missing_ok=False):
             continue
         blob = " ".join(
             [
@@ -270,16 +318,58 @@ def _rank_matches(query: str, items: list[dict]) -> list[dict]:
     return [item for _rank, item in ranked]
 
 
+WEAK_MATCHES = "Weak matches only. Retry with synonyms and Hebrew terms before concluding."
+FOLDER_ONLY = "This covers one folder; use search_items to search all of the source."
+SHORT_FILE = "No matches. The file is short; read it to confirm."
+NO_MATCHES = "0 matches for these terms; try other terms or read the file,"
+
+
+def append_note(result: dict, sentence: str) -> None:
+    note = str(result.get("note") or "").strip()
+    if sentence in note:
+        return
+    result["note"] = f"{note} {sentence}".strip() if note else sentence
+
+
+def annotate_search(result: dict) -> dict:
+    """An empty search, or one whose hits are only in the full text, asks for another try."""
+    if not isinstance(result, dict) or result.get("error"):
+        return result
+    items = result.get("items")
+    if not isinstance(items, list):
+        return result
+    only_full_text = all(
+        isinstance(item, dict) and item.get("matched_because") == "Matched only in the full text."
+        for item in items
+    )
+    if not items or only_full_text:
+        append_note(result, WEAK_MATCHES)
+    return result
+
+
 def _paint(item: dict, row: SourceItem | None) -> dict:
     item["summary"] = row.summary if row else ""
     item["doc_type"] = row.doc_type if row else ""
     item["key_dates"] = row.key_dates or {} if row else {}
+    if row and (row.path or ""):
+        item["parent"] = row.path
     if row and not item.get("item_id"):
         item["item_id"] = row.item_id
         item["name"] = row.name
         item["date"] = row.item_date
-        item["parent"] = row.path
     return item
+
+
+def _folder_matches(path: str, parent: str | None, *, missing_ok: bool) -> bool:
+    folder = (parent or "").strip().strip("/")
+    if not folder:
+        return True
+    stored = (path or "").strip()
+    if not stored:
+        return missing_ok
+    lowered = stored.lower()
+    wanted = folder.lower()
+    return lowered == wanted or lowered.startswith(wanted + "/")
 
 
 def _catalog_visible(ctx: ToolContext, source: str, row: SourceItem) -> bool:

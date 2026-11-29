@@ -268,10 +268,36 @@ async def save_catalog(
     if "size" in item:
         row.size_bytes = item.get("size")
     row.content_hash = content_hash
+    row.text_chars = len(item.get("text") or "")
+    row.analysis_status = "analyzed"
+    row.analysis_reason = ""
     row.updated_at = utcnow()
     flag_modified(row, "entities")
     flag_modified(row, "key_dates")
     await session.commit()
+
+
+async def mark_analysis(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    source: str,
+    item_id: str,
+    status: str,
+    reason: str,
+    text_chars: int | None = None,
+) -> None:
+    """Record whether a catalog item was analyzed, skipped, or failed."""
+    if not item_id:
+        return
+    row = await session.get(SourceItem, (customer_id, source, item_id))
+    if row is None:
+        return
+    row.analysis_status = status
+    row.analysis_reason = reason[:500]
+    if text_chars is not None:
+        row.text_chars = text_chars
+    row.updated_at = utcnow()
 
 
 async def build_source_map(session: AsyncSession, gemini, model: str, customer_id: str, source: str, status: str) -> None:

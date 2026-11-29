@@ -36,6 +36,8 @@ def test_system_instruction_is_the_agent_text_plus_notes():
     assert "Never report catalog counts as indexed." in text
     assert "For comparisons, reviews or questions about what a file contains, read the whole file." in text
     assert "Never end with a promise to do something; if another search or read would help, do it now." in text
+    assert "Never show internal item IDs; refer to items by name, sender and date." in text
+    assert "When several items match and you pick one, say which one and why, and mention the others briefly." in text
     assert "use find_in_item first; use read_item for whole content." in text
     assert "call search_knowledge" not in text
     assert "Zero matches from find_in_item are not a full read." in text
