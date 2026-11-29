@@ -22,7 +22,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.companies import drive_folders_are_limited
 from app.config import Settings
 from app.core.types import AgentConfig
-from app.db.models import SourceItem, SourceMap, SourceSync, UploadedItem, utcnow
+from app.db.models import CustomerConnection, SourceItem, SourceMap, SourceSync, UploadedItem, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,6 @@ DOC_TYPES = (
     "unknown",
 )
 PREVIEW_CHARS = 3000
-SMALL_SOURCE = 50
 CHAR_BUDGET = 6000
 SHORT_LABELS = {
     "drive": "Drive",
@@ -52,6 +51,26 @@ SHORT_LABELS = {
     "outlook_mail": "Outlook",
     "outlook_calendar": "Outlook Calendar",
 }
+TOOL_PHRASE = {
+    "drive": "Drive tools",
+    "email": "email tools",
+    "website": "website tools",
+    "uploads": "upload tools",
+    "gmail": "Gmail tools",
+    "google_calendar": "calendar tools",
+    "outlook_mail": "Outlook mail tools",
+    "outlook_calendar": "calendar tools",
+}
+MAIL_SOURCES = {"email", "gmail", "outlook_mail"}
+EVENT_SOURCES = {"google_calendar", "outlook_calendar"}
+PLATFORM_OF = {
+    "drive": "google",
+    "gmail": "google",
+    "google_calendar": "google",
+    "outlook_mail": "microsoft",
+    "outlook_calendar": "microsoft",
+}
+RECENT_LIMIT = 5
 
 _CACHE: dict[tuple, str] = {}
 _CACHE_LIMIT = 200
@@ -242,7 +261,7 @@ async def save_catalog(
     row.doc_type = entry.get("doc_type") or "unknown"
     row.entities = entry.get("entities") or {"organizations": [], "people": [], "numbers": []}
     row.key_dates = entry.get("key_dates") or {}
-    row.owner_id = item.get("owner_id")
+    row.owner_id = item.get("owner_id") or item.get("author")
     row.item_date = item.get("item_date")
     if item.get("listing_mime"):
         row.mime_type = str(item["listing_mime"])[:200]
@@ -430,58 +449,91 @@ async def _source_section(session, *, agent: AgentConfig, customer_id: str, sour
     updated = stored.updated_at.isoformat() if stored is not None and stored.updated_at else ""
     folders = tuple(agent.permissions.drive_folders)
     limited = drive_folders_are_limited()
-    key = (customer_id, agent.name, source, status, sync.items if sync else 0, sync.processed if sync else 0, sync.failed if sync else 0, updated, folders, limited, buyer)
+    access = await _access(session, customer_id, source)
+    key = (customer_id, agent.name, source, status, access, sync.items if sync else 0, sync.processed if sync else 0, sync.failed if sync else 0, updated, folders, limited, buyer)
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
-    text = await _render_source(session, agent, customer_id, source, buyer, sync, stored)
+    text = await _render_source(session, agent, customer_id, source, buyer, sync, stored, access)
     if len(_CACHE) >= _CACHE_LIMIT:
         _CACHE.clear()
     _CACHE[key] = text
     return text
 
 
-async def _render_source(session, agent, customer_id, source, buyer, sync: SourceSync | None, stored: SourceMap | None) -> str:
+async def _access(session, customer_id: str, source: str) -> str:
+    """Connected means the live tools can be called. Index status is separate."""
+    platform = PLATFORM_OF.get(source)
+    if platform is None:
+        return "connected"
+    row = await session.get(CustomerConnection, (customer_id, platform))
+    if row is not None and row.status == "needs_reconnect":
+        return "unavailable"
+    return "connected"
+
+
+async def _render_source(session, agent, customer_id, source, buyer, sync: SourceSync | None, stored: SourceMap | None, access: str) -> str:
     label = SHORT_LABELS.get(source, source)
     status = sync.status if sync else "idle"
-    if status in {"pending", "running"}:
+    if access == "unavailable":
+        return f"{label}: unavailable."
+    if status == "running":
         found = sync.items if sync else 0
         processed = sync.processed if sync else 0
         if status == "running" and found:
-            return f"{label}: indexing in progress ({processed:,} of {found:,} files); results may be incomplete."
-        return f"{label}: indexing in progress; results may be incomplete."
-    if status in {"failed", "error"}:
-        return f"{label}: unavailable."
+            return (
+                f"{label}: connected; indexing in progress ({processed:,} of {found:,} files). "
+                "Use this source's tools for a current list."
+            )
+        return f"{label}: connected; indexing in progress. Use this source's tools for a current list."
     rows = await _visible_rows(session, agent, customer_id, source, buyer)
     if not rows:
-        if status in {"ready", "ok"}:
-            return f"{label}: no files indexed yet."
-        return f"{label}: no catalog yet."
-    if len(rows) <= SMALL_SOURCE:
-        lines = [label]
-        for row in rows:
-            place = f" ({row.path})" if row.path else ""
-            kind = f" [{row.doc_type}]" if row.doc_type else ""
-            size = _size_text(row.size_bytes)
-            summary = f" {row.summary}" if row.summary else ""
-            lines.append(f"  - {row.name}{place}{kind}{size}{summary}".rstrip())
-        return "\n".join(lines)
+        phrase = TOOL_PHRASE.get(source, f"{label} tools")
+        return f"{label}: connected; use the {phrase} (not indexed for meaning search)."
+    noun = "messages" if source in MAIL_SOURCES else "events" if source in EVENT_SOURCES else "files"
+    lines = [f"{label}: connected. {len(rows):,} {noun} indexed."]
     descriptions = {}
-    if stored is not None and isinstance(stored.body, dict) and not buyer:
+    if source not in MAIL_SOURCES | EVENT_SOURCES and stored is not None and isinstance(stored.body, dict) and not buyer:
         for folder in stored.body.get("folders") or []:
             descriptions[folder.get("path")] = folder.get("description") or ""
     grouped = _group(rows, descriptions)
-    lines = [label]
     for folder in grouped["folders"]:
         lines.append(_folder_text(folder))
-    if grouped["entities"]:
-        lines.append("  Entities: " + ", ".join(f"{item['name']} ({item['kind']}, {item['count']})" for item in grouped["entities"]))
-    if grouped["recent"]:
-        lines.append("  Recent:")
-        for item in grouped["recent"]:
-            summary = f" — {item['summary']}" if item.get("summary") else ""
-            lines.append(f"  • {item['name']}{summary}")
-    return "\n".join(lines)
+    lines.append("  Recent:")
+    for row in _newest(rows, RECENT_LIMIT):
+        lines.append(_recent_line(row, source))
+    return _with_refresh_note("\n".join(lines), status)
+
+
+def _newest(rows: list[SourceItem], limit: int) -> list[SourceItem]:
+    return sorted(rows, key=lambda row: row.item_date or row.updated_at.isoformat() if row.updated_at else "", reverse=True)[:limit]
+
+
+def _recent_line(row: SourceItem, source: str) -> str:
+    """Sender, subject, and date. The stored summary is never copied into the prompt."""
+    when = (row.item_date or "")[:16]
+    sender = (row.owner_id or "").strip()
+    if not sender:
+        people = (row.entities or {}).get("people") or []
+        sender = str(people[0]).strip() if people else ""
+    if source in MAIL_SOURCES:
+        parts = [row.name or row.item_id]
+        if sender:
+            parts.append(sender)
+        if when:
+            parts.append(when)
+        return "  • " + " — ".join(parts)
+    if source in EVENT_SOURCES:
+        parts = [part for part in (row.name or row.item_id, when) if part]
+        return "  • " + " — ".join(parts)
+    place = f" ({row.path})" if row.path else ""
+    return f"  • {row.name or row.item_id}{place}" + (f" {when}" if when else "")
+
+
+def _with_refresh_note(text: str, status: str) -> str:
+    if status not in {"failed", "error"}:
+        return text
+    return text + "\n  The last refresh did not finish. Use this source's tools for a current list."
 
 
 async def _visible_rows(session, agent: AgentConfig, customer_id: str, source: str, buyer: str) -> list[SourceItem]:
@@ -526,16 +578,6 @@ def _group(rows: list[SourceItem], descriptions: dict[str, str]) -> dict:
             }
         )
     return {"folders": folders, "entities": _entities(rows), "recent": _recent(rows, 10)}
-
-
-def _size_text(size: int | None) -> str:
-    if size is None:
-        return ""
-    if size < 1024:
-        return f" {size} B"
-    if size < 1024 * 1024:
-        return f" {round(size / 1024)} KB"
-    return f" {size / (1024 * 1024):.1f} MB"
 
 
 def _folder_text(folder: dict) -> str:

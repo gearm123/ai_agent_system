@@ -23,7 +23,7 @@ from app.db.session import make_engine, make_session_factory
 from app.llm.gemini_client import GeminiClient
 from app.logging_config import setup_logging
 from app.queue.handlers import WorkerContext, dispatch
-from app.queue.jobs import claim_job, fail_job, finish_job, release_stale
+from app.queue.jobs import claim_job, fail_job, finish_job, release_stale, release_stale_syncs
 from app.queue.schedules import enqueue_due_schedules, ensure_sync_schedules
 from app.tools import register_all
 
@@ -47,6 +47,7 @@ def build_context(settings: Settings) -> WorkerContext:
 async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> bool:
     async with factory() as session:
         await release_stale(session, ctx.settings.worker_stale_seconds)
+        await release_stale_syncs(session)
         await enqueue_due_reminders(session)
         await ensure_sync_schedules(session, ctx.settings)
         await enqueue_due_schedules(session)

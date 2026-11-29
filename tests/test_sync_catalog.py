@@ -181,6 +181,30 @@ async def test_sync_catalogs_changes_and_deletes(session, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_an_empty_listing_keeps_the_catalog(session, monkeypatch):
+    await seed_companies(session)
+    session.add(
+        SourceItem(
+            customer_id="acme_test",
+            source="drive",
+            item_id="keep",
+            name="keep.txt",
+            summary="A kept file.",
+            doc_type="other",
+        )
+    )
+    await session.commit()
+    monkeypatch.setattr("app.knowledge.sync._drive_plan", lambda settings: ([], False))
+    report = await sync_customer(session, make_settings(), CatalogGemini([]), "acme_test", "drive")
+    assert report["sources"]["drive"]["removed"] == 0
+    assert report["sources"]["drive"]["items"] == 0
+    kept = await session.get(SourceItem, ("acme_test", "drive", "keep"))
+    assert kept is not None
+    status = await session.get(SourceSync, ("acme_test", "drive"))
+    assert status.status == "failed"
+
+
+@pytest.mark.asyncio
 async def test_a_failed_file_does_not_stop_the_sync(session, monkeypatch):
     await seed_companies(session)
     class Flaky(MemoryDrive):

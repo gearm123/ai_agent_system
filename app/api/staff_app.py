@@ -37,6 +37,8 @@ from app.db.repositories import (
     connection_rows,
     create_conversation,
     customer_agent_names,
+    delete_owned_chats,
+    delete_owned_conversation,
     customer_source_names,
     list_approvals,
     list_messages,
@@ -240,10 +242,11 @@ async def staff_agents(request: Request, session: AsyncSession = Depends(get_ses
 async def staff_conversations(
     request: Request,
     q: str = Query(default=""),
+    agent: str = Query(default=""),
     session: AsyncSession = Depends(get_session),
 ) -> list[dict]:
     actor, _user = await _ready(request, session, "chat")
-    result = await session.execute(
+    stmt = (
         select(Conversation)
         .where(
             Conversation.customer_id == actor.customer_id,
@@ -253,6 +256,10 @@ async def staff_conversations(
         .order_by(Conversation.updated_at.desc())
         .limit(50)
     )
+    chosen = agent.strip()
+    if chosen:
+        stmt = stmt.where(Conversation.agent_name == chosen)
+    result = await session.execute(stmt)
     needle = q.strip().lower()
     rows = []
     for item in result.scalars():
@@ -291,6 +298,33 @@ async def staff_new_conversation(
         title=None,
     )
     return {"id": conversation.id}
+
+
+@router.delete("/staff/conversations")
+async def staff_delete_conversations(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "chat")
+    return await delete_owned_chats(session, customer_id=actor.customer_id, user_id=actor.user_id)
+
+
+@router.delete("/staff/conversations/{conversation_id}")
+async def staff_delete_conversation(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "chat")
+    removed = await delete_owned_conversation(
+        session,
+        customer_id=actor.customer_id,
+        user_id=actor.user_id,
+        conversation_id=conversation_id,
+    )
+    if not removed:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return {"deleted": True}
 
 
 @router.get("/staff/conversations/{conversation_id}/messages")

@@ -203,3 +203,28 @@ async def test_new_mail_and_calendar_sources_stay_quiet_until_configured(session
     assert "search_items_gmail" in triage and "read_item_outlook_mail" in triage
     office = visible_tools(agents["office-assistant"], ["google_calendar", "outlook_calendar"])
     assert "list_items_google_calendar" in office and "read_item_outlook_calendar" in office
+    mail = {spec.name: spec for spec in declarations_for(registry, ["search_items_gmail"], ["gmail"])}
+    description = mail["search_items_gmail"].description
+    assert "sender only" in description
+    assert "query" not in mail["search_items_gmail"].parameters["required"]
+
+
+def test_an_empty_paycheck_search_also_tries_the_sender_and_hebrew():
+    from app.tools.basic.gmail import broader_mail_queries
+
+    assert broader_mail_queries("paycheck", "Yaron Davidi") == [
+        ("", "Yaron Davidi", "sender only"),
+        ("תלוש", "Yaron Davidi", "Hebrew term"),
+        ("תלוש", None, "Hebrew term without the sender"),
+    ]
+
+
+def test_gmail_query_keeps_the_sender_out_of_the_keywords():
+    from app.connectors.gmail import gmail_query
+
+    assert gmail_query("תלוש", "Yaron Davidi", "2026-01-01", "2026-02-01", None) == (
+        'תלוש from:"Yaron Davidi" after:2026/01/01 before:2026/02/02'
+    )
+    assert gmail_query("subject:payslip has:attachment", None, None, None, "INBOX") == (
+        "subject:payslip has:attachment label:INBOX"
+    )

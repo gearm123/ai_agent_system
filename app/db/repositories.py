@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.loader import agent_table_rows
@@ -200,6 +200,85 @@ async def create_conversation(
     await session.commit()
     await session.refresh(conversation)
     return conversation
+
+
+async def conversation_family(session: AsyncSession, customer_id: str, roots: list[str]) -> list[str]:
+    """A chat plus the delegated threads that hang off it."""
+    found = {item for item in roots if item}
+    frontier = list(found)
+    while frontier:
+        result = await session.execute(
+            select(Conversation.id).where(
+                Conversation.customer_id == customer_id,
+                Conversation.parent_conversation_id.in_(frontier),
+            )
+        )
+        frontier = [item for item in result.scalars() if item not in found]
+        found.update(frontier)
+    return list(found)
+
+
+async def erase_conversations(session: AsyncSession, ids: list[str]) -> int:
+    """Delete chats and the messages, runs, and approvals that belong to them."""
+    if not ids:
+        return 0
+    await session.execute(delete(Message).where(Message.conversation_id.in_(ids)))
+    await session.execute(
+        delete(Approval).where(
+            or_(Approval.conversation_id.in_(ids), Approval.parent_conversation_id.in_(ids))
+        )
+    )
+    await session.execute(update(AgentRun).where(AgentRun.conversation_id.in_(ids)).values(parent_run_id=None))
+    await session.execute(delete(AgentRun).where(AgentRun.conversation_id.in_(ids)))
+    await session.execute(update(Conversation).where(Conversation.id.in_(ids)).values(parent_conversation_id=None))
+    await session.execute(delete(Conversation).where(Conversation.id.in_(ids)))
+    await session.commit()
+    return len(ids)
+
+
+async def delete_owned_conversation(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    user_id: str,
+    conversation_id: str,
+) -> bool:
+    conversation = await session.get(Conversation, conversation_id)
+    if (
+        conversation is None
+        or conversation.customer_id != customer_id
+        or conversation.user_id != user_id
+        or conversation.parent_conversation_id is not None
+    ):
+        return False
+    await erase_conversations(session, await conversation_family(session, customer_id, [conversation.id]))
+    return True
+
+
+async def delete_owned_chats(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    user_id: str,
+) -> dict[str, int]:
+    """Remove this person's chats and the memory notes the agent uses for the company."""
+    result = await session.execute(
+        select(Conversation.id).where(
+            Conversation.customer_id == customer_id,
+            Conversation.user_id == user_id,
+            Conversation.parent_conversation_id.is_(None),
+        )
+    )
+    ids = await conversation_family(session, customer_id, list(result.scalars()))
+    removed = await erase_conversations(session, ids)
+    notes = await session.execute(
+        delete(MemoryNote).where(
+            MemoryNote.customer_id == customer_id,
+            or_(MemoryNote.user_id == user_id, MemoryNote.user_id.is_(None)),
+        )
+    )
+    await session.commit()
+    return {"conversations": removed, "notes": notes.rowcount or 0}
 
 
 async def touch_conversation(session: AsyncSession, conversation: Conversation, title: str | None = None) -> None:

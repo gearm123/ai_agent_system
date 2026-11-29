@@ -31,7 +31,8 @@ export function Approvals() {
   }, [scope]);
 
   return (
-    <div>
+    <div className="page">
+      <h2>{t("approvals")}</h2>
       <div className="tabs">
         <button type="button" className={scope === "pending" ? "active" : ""} onClick={() => setScope("pending")}>{t("pending")}</button>
         <button type="button" className={scope === "history" ? "active" : ""} onClick={() => setScope("history")}>{t("history")}</button>

@@ -23,14 +23,16 @@ export function Reports() {
   const max = Math.max(1, ...usage.agents.map((item) => item.input_tokens + item.output_tokens));
 
   return (
-    <div>
+    <div className="page">
+      <h2>{t("reports")}</h2>
       <div className="tabs">
-        <button type="button" onClick={() => setTab("briefings")}>{t("briefings")}</button>
-        <button type="button" onClick={() => { setTab("activity"); loadRuns(); }}>{t("activity")}</button>
-        <button type="button" onClick={() => setTab("usage")}>{t("usage")}</button>
+        <button type="button" className={tab === "briefings" ? "active" : ""} onClick={() => setTab("briefings")}>{t("briefings")}</button>
+        <button type="button" className={tab === "activity" ? "active" : ""} onClick={() => { setTab("activity"); loadRuns(); }}>{t("activity")}</button>
+        <button type="button" className={tab === "usage" ? "active" : ""} onClick={() => setTab("usage")}>{t("usage")}</button>
       </div>
       {tab === "briefings" ? (
         <div className="cards">
+          {outputs.length === 0 ? <p className="empty">{t("emptyReports")}</p> : null}
           {outputs.map((item) => (
             <article key={item.id} className="card">
               <strong>{item.title}</strong>
@@ -48,12 +50,16 @@ export function Reports() {
             <input placeholder="status" value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })} />
             <input type="date" value={filters.date_from} onChange={(event) => setFilters({ ...filters, date_from: event.target.value })} />
             <input type="date" value={filters.date_to} onChange={(event) => setFilters({ ...filters, date_to: event.target.value })} />
-            <button type="button" onClick={loadRuns}>{t("search")}</button>
+            <button type="button" onClick={loadRuns}>{t("find")}</button>
           </div>
           <table>
+            <thead>
+              <tr><th>Started</th><th>Agent</th><th>User</th><th>Status</th><th>Tokens</th></tr>
+            </thead>
             <tbody>
+              {runs.length === 0 ? <tr><td colSpan={5}>{t("emptyReports")}</td></tr> : null}
               {runs.map((run) => (
-                <tr key={run.id}><td>{run.started_at}</td><td>{run.agent_name}</td><td>{run.user_id}</td><td>{run.status}</td><td>{run.input_tokens + run.output_tokens}</td></tr>
+                <tr key={run.id}><td>{run.started_at ? new Date(run.started_at).toLocaleString() : ""}</td><td>{run.agent_name}</td><td>{run.user_id}</td><td><span className={"pill " + run.status}>{run.status}</span></td><td>{run.input_tokens + run.output_tokens}</td></tr>
               ))}
             </tbody>
           </table>

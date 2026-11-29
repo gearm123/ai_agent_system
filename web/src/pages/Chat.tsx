@@ -20,55 +20,121 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   const [open, setOpen] = useState<OpenThread | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
-  const [showSteps, setShowSteps] = useState(false);
   const [sending, setSending] = useState(false);
+  const [activity, setActivity] = useState("");
+  const sendingRef = useRef(false);
+  const [switching, setSwitching] = useState(false);
   const [pending, setPending] = useState("");
   const [pane, setPane] = useState<"list" | "thread">(() => (window.matchMedia("(max-width: 800px)").matches ? "list" : "thread"));
   const bottom = useRef<HTMLDivElement>(null);
 
-  function loadThreads() {
-    api<Thread[]>("/staff/conversations?q=").then(setThreads).catch((reason: Error) => setError(reason.message));
+  const agentRef = useRef("");
+
+  function savedChat(name: string) {
+    if (embedded || !name) return "";
+    try {
+      const map = JSON.parse(localStorage.getItem("staff-chats") || "{}") as Record<string, string>;
+      return map[name] || "";
+    } catch {
+      return "";
+    }
   }
 
-  function remember(id: string) {
-    if (!embedded && id) localStorage.setItem("staff-chat", id);
+  function remember(id: string, name: string) {
+    if (embedded || !id || !name) return;
+    localStorage.setItem("staff-chat", id);
+    localStorage.setItem("staff-agent", name);
+    let map: Record<string, string> = {};
+    try { map = JSON.parse(localStorage.getItem("staff-chats") || "{}"); } catch { map = {}; }
+    map[name] = id;
+    localStorage.setItem("staff-chats", JSON.stringify(map));
+  }
+
+  function forget(id: string) {
+    if (embedded) return;
+    if (localStorage.getItem("staff-chat") === id) localStorage.removeItem("staff-chat");
+    let map: Record<string, string> = {};
+    try { map = JSON.parse(localStorage.getItem("staff-chats") || "{}"); } catch { map = {}; }
+    for (const key of Object.keys(map)) {
+      if (map[key] === id) delete map[key];
+    }
+    localStorage.setItem("staff-chats", JSON.stringify(map));
+  }
+
+  async function loadThreads(name: string) {
+    const rows = await api<Thread[]>(`/staff/conversations?agent=${encodeURIComponent(name)}`);
+    if (agentRef.current === name) setThreads(rows);
+    return rows;
   }
 
   useEffect(() => {
-    Promise.all([
-      api<Agent[]>("/staff/agents"),
-      api<Thread[]>("/staff/conversations?q="),
-    ]).then(([rows, chats]) => {
+    let cancel = false;
+    api<Agent[]>("/staff/agents").then(async (rows) => {
+      if (cancel) return;
       setAgents(rows);
+      const stored = embedded ? "" : localStorage.getItem("staff-agent") || "";
+      let name = rows.find((item) => item.name === stored)?.name || "";
+      const savedId = embedded ? "" : localStorage.getItem("staff-chat") || "";
+      if (!name && savedId) {
+        const recent = await api<Thread[]>("/staff/conversations?q=");
+        const match = recent.find((item) => item.id === savedId);
+        if (match && rows.some((item) => item.name === match.agent_name)) name = match.agent_name;
+      }
+      name = name || rows.find((item) => item.name === "office-assistant")?.name || rows[0]?.name || "";
+      if (cancel || !name) return;
+      agentRef.current = name;
+      setAgent(name);
+      if (!embedded) localStorage.setItem("staff-agent", name);
+      const chats = await api<Thread[]>(`/staff/conversations?agent=${encodeURIComponent(name)}`);
+      if (cancel || agentRef.current !== name) return;
       setThreads(chats);
-      const saved = embedded ? "" : localStorage.getItem("staff-chat") || "";
-      const match = chats.find((item) => item.id === saved) || chats[0];
-      if (match) {
-        setCurrent(match.id);
-        setAgent(match.agent_name);
-        remember(match.id);
-      } else {
-        setAgent(rows.find((item) => item.name === "office-assistant")?.name || rows[0]?.name || "");
+      const picked = chats.find((item) => item.id === (savedChat(name) || savedId)) || chats[0];
+      if (picked) {
+        setCurrent(picked.id);
+        remember(picked.id, name);
       }
     }).catch((reason: Error) => setError(reason.message));
+    return () => { cancel = true; };
   }, []);
 
   useEffect(() => {
     if (!current) return;
-    const load = () => api<OpenThread>(`/staff/conversations/${current}/messages`).then(setOpen).catch(() => undefined);
+    const load = () => {
+      if (sendingRef.current) return;
+      api<OpenThread>(`/staff/conversations/${current}/messages`).then(setOpen).catch(() => undefined);
+    };
     load();
     const timer = window.setInterval(load, 4000);
     return () => window.clearInterval(timer);
   }, [current]);
 
+  useEffect(() => {
+    if (!sending || !current) return;
+    let stop = false;
+    const look = () => {
+      api<OpenThread>(`/staff/conversations/${current}/messages`).then((data) => {
+        if (!stop) setActivity(actionLabel(data.messages, t, agents));
+      }).catch(() => undefined);
+    };
+    look();
+    const timer = window.setInterval(look, 700);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+      setActivity("");
+    };
+  }, [sending, current, agents, t]);
+
   async function send(event: FormEvent) {
     event.preventDefault();
     const value = text.trim();
-    const speaking = threads.find((item) => item.id === current)?.agent_name || agent;
-    if (!value || !speaking) return;
+    const speaking = agentRef.current || agent;
+    if (!value || !speaking || switching) return;
     setText("");
     setError("");
     setPending(value);
+    setActivity("");
+    sendingRef.current = true;
     setSending(true);
     let id = current;
     try {
@@ -76,7 +142,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
         const created = await api<{ id: string }>("/staff/conversations", { method: "POST", body: JSON.stringify({ agent_name: speaking }) });
         id = created.id;
         setCurrent(id);
-        remember(id);
+        remember(id, speaking);
       }
       const file = (document.getElementById("file") as HTMLInputElement).files?.[0];
       const documents = file ? [await readFile(file)] : [];
@@ -85,13 +151,15 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
         method: "POST",
         body: JSON.stringify({ agent_name: speaking, message: value, documents }),
       });
-      loadThreads();
+      loadThreads(speaking);
       setOpen(await api<OpenThread>(`/staff/conversations/${id}/messages`));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Request failed");
       if (id) setOpen(await api<OpenThread>(`/staff/conversations/${id}/messages`).catch(() => null));
     } finally {
+      sendingRef.current = false;
       setSending(false);
+      setActivity("");
       setPending("");
     }
   }
@@ -100,9 +168,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [open, pending, sending]);
 
-  const steps = (open?.messages || []).filter((message) => message.type === "function_call" || message.type === "function_response" || message.type === "delegation");
-  const threadAgent = threads.find((item) => item.id === current)?.agent_name || agent;
-  const speakerTitle = agents.find((item) => item.name === threadAgent)?.title || t("agent");
+  const speakerTitle = agents.find((item) => item.name === agent)?.title || t("agent");
 
   function speaker(role: string) {
     if (role === "user") return t("you");
@@ -111,19 +177,76 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   }
 
   function selectThread(thread: Thread) {
-    setCurrent(thread.id);
+    agentRef.current = thread.agent_name;
     setAgent(thread.agent_name);
+    setCurrent(thread.id);
     setOpen(null);
     setPane("thread");
-    remember(thread.id);
+    remember(thread.id, thread.agent_name);
+  }
+
+  async function chooseAgent(name: string) {
+    if (!name || name === agentRef.current || sending) return;
+    agentRef.current = name;
+    setAgent(name);
+    if (!embedded) localStorage.setItem("staff-agent", name);
+    setCurrent("");
+    setOpen(null);
+    setPane("thread");
+    setSwitching(true);
+    setError("");
+    try {
+      const rows = await loadThreads(name);
+      if (agentRef.current !== name) return;
+      const picked = rows.find((item) => item.id === savedChat(name)) || rows[0];
+      if (picked) {
+        setCurrent(picked.id);
+        remember(picked.id, name);
+      } else if (!embedded) {
+        localStorage.removeItem("staff-chat");
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Request failed");
+    } finally {
+      if (agentRef.current === name) setSwitching(false);
+    }
   }
 
   function startChat() {
     setCurrent("");
     setOpen(null);
     setPane("thread");
-    setAgent(agents.find((item) => item.name === "office-assistant")?.name || agent);
     if (!embedded) localStorage.removeItem("staff-chat");
+  }
+
+  async function removeThread(id: string) {
+    if (!window.confirm(t("confirmDelete"))) return;
+    setError("");
+    try {
+      await api(`/staff/conversations/${id}`, { method: "DELETE" });
+      const next = threads.filter((item) => item.id !== id);
+      setThreads(next);
+      forget(id);
+      if (current === id) {
+        const fallback = next[0];
+        if (fallback) selectThread(fallback);
+        else startChat();
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Request failed");
+    }
+  }
+
+  async function clearChats() {
+    if (!threads.length || !window.confirm(t("confirmClear"))) return;
+    setError("");
+    try {
+      await api("/staff/conversations", { method: "DELETE" });
+      setThreads([]);
+      startChat();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Request failed");
+    }
   }
 
   return (
@@ -134,21 +257,32 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             <ComposeIcon />
             {t("newChat")}
           </button>
+          {threads.length ? (
+            <button className="chat-clear" type="button" onClick={clearChats}>{t("clearChats")}</button>
+          ) : null}
           {threads.map((thread) => (
-            <button className={thread.id === current ? "chat-row active" : "chat-row"} key={thread.id} type="button" onClick={() => selectThread(thread)}>
-              <strong>{thread.title || agents.find((item) => item.name === thread.agent_name)?.title || thread.agent_name}</strong>
-              <time>{age(thread.updated_at)}</time>
-            </button>
+            <div className={thread.id === current ? "chat-row active" : "chat-row"} key={thread.id}>
+              <button className="chat-open" type="button" onClick={() => selectThread(thread)}>
+                <strong>{thread.title || agents.find((item) => item.name === thread.agent_name)?.title || thread.agent_name}</strong>
+                <time>{age(thread.updated_at)}</time>
+              </button>
+              <button className="chat-delete" type="button" aria-label={t("deleteChat")} onClick={() => removeThread(thread.id)}>×</button>
+            </div>
           ))}
         </aside>
       )}
       <section className="chat-stage">
         <div className="chat-column">
-          {embedded ? null : <button className="chat-back" type="button" onClick={() => setPane("list")}>{t("threads")}</button>}
+          <div className="chat-toolbar">
+            {embedded ? null : <button className="chat-back" type="button" onClick={() => setPane("list")}>{t("threads")}</button>}
+            <select className="chat-agent" aria-label={t("agent")} value={agent} disabled={!agent || sending || switching} onChange={(event) => chooseAgent(event.target.value)}>
+              {agents.map((item) => <option key={item.name} value={item.name}>{item.title}</option>)}
+            </select>
+          </div>
           {open?.handled_by === "human" ? <div className="banner">{t("banner")}</div> : null}
           <div className="messages">
             {(open?.messages || []).filter((message) => message.type === "text" || message.type === "event" || message.type === "notice").map((message) => (
-              <div key={message.id} className={"bubble " + message.role} dir="auto">
+              <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">
                 {message.role === "staff" ? <small>{speaker(message.role)}</small> : null}
                 <div>{String(message.content.text || "")}</div>
               </div>
@@ -158,16 +292,10 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
                 <div>{pending}</div>
               </div>
             ) : null}
-            {sending ? <div className="status" role="status">{speakerTitle} {t("working")}</div> : null}
+            {sending ? <Thinking label={activity || t("thinking")} /> : null}
             {(open?.approvals || []).map((item) => <div key={item.id} className="banner">{item.summary} · {item.status}</div>)}
             <div ref={bottom} />
           </div>
-          {steps.length ? (
-            <div className="steps">
-              <button className="ghost" type="button" onClick={() => setShowSteps(!showSteps)}>{t("steps")}</button>
-              {showSteps ? steps.map((step) => <pre key={step.id}>{step.type}: {JSON.stringify(step.content)}</pre>) : null}
-            </div>
-          ) : null}
           {error ? <p className="error">{error}</p> : null}
           <form className="composer" onSubmit={send}>
             <input id="file" type="file" hidden />
@@ -176,7 +304,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
               rows={1}
               placeholder={current ? t("followUp") : t("placeholder")}
               value={text}
-              disabled={sending}
+              disabled={sending || switching}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -185,15 +313,105 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
                 }
               }}
             />
-            <select className="agent-chip" aria-label={t("agent")} value={threadAgent} disabled={Boolean(current) || sending} onChange={(event) => setAgent(event.target.value)}>
-              {agents.map((item) => <option key={item.name} value={item.name}>{item.title}</option>)}
-            </select>
-            {text.trim() ? <button className="send" type="submit" disabled={sending} aria-label={t("send")}>↑</button> : null}
+            {text.trim() ? <button className="send" type="submit" disabled={sending || switching} aria-label={t("send")}>↑</button> : null}
           </form>
         </div>
       </section>
     </div>
   );
+}
+
+function Thinking({ label }: { label: string }) {
+  return (
+    <div className="thinking" role="status" aria-live="polite">
+      <span className="thinking-mark" aria-hidden="true" />
+      <span className="thinking-label">{label}</span>
+    </div>
+  );
+}
+
+function fill(template: string, values: Record<string, string>) {
+  return template.replace(/\{(\w+)\}/g, (_match, key: string) => values[key] || "");
+}
+
+function actionLabel(messages: Msg[], t: (key: "thinking" | "searching" | "searchingFor" | "checking" | "reading" | "savingNote" | "searchingNotes" | "calculating" | "passingOn" | "askingAgent" | "checkingTime" | "checkingInvoices" | "lookingUpOrder" | "lookingUpCustomer" | "lookingUpPurchase" | "summarizing" | "calendar" | "mail" | "uploads" | "website" | "files") => string, agents: Agent[]) {
+  const call = pendingCall(messages);
+  if (!call) return t("thinking");
+  const name = String(call.content.name || "");
+  const args = (call.content.args || {}) as Record<string, unknown>;
+  const fixed: Record<string, "savingNote" | "searchingNotes" | "calculating" | "passingOn" | "checkingTime" | "checkingInvoices" | "lookingUpOrder" | "lookingUpCustomer" | "lookingUpPurchase" | "summarizing"> = {
+    save_note: "savingNote",
+    search_notes: "searchingNotes",
+    calculate: "calculating",
+    escalate_to_human: "passingOn",
+    get_current_datetime: "checkingTime",
+    get_open_invoices: "checkingInvoices",
+    get_order: "lookingUpOrder",
+    search_orders: "lookingUpOrder",
+    get_customer: "lookingUpCustomer",
+    search_customers: "lookingUpCustomer",
+    get_purchase_order: "lookingUpPurchase",
+    search_purchase_orders: "lookingUpPurchase",
+    get_business_summary: "summarizing",
+  };
+  if (fixed[name]) return t(fixed[name]);
+  if (name === "delegate_to_agent") {
+    const who = String(args.agent_name || "");
+    return fill(t("askingAgent"), { agent: agents.find((item) => item.name === who)?.title || who });
+  }
+  const tool = splitTool(name);
+  if (!tool) return t("thinking");
+  const where = tool.source ? sourceLabel(tool.source, t) : t("files");
+  const what = brief(args);
+  if (tool.op === "read_item" || tool.op === "read_items") return fill(t("reading"), { where });
+  if (tool.op === "list_items") return fill(t("checking"), { where });
+  if (what) return fill(t("searchingFor"), { where, what });
+  return fill(t("searching"), { where });
+}
+
+function pendingCall(messages: Msg[]) {
+  let lastUser = -1;
+  messages.forEach((message, index) => {
+    if (message.role === "user" && (message.type === "text" || message.type === "event")) lastUser = index;
+  });
+  const slice = messages.slice(lastUser + 1);
+  const answered = new Set(
+    slice.filter((message) => message.type === "function_response").map((message) => String(message.content.id || "")),
+  );
+  for (let index = slice.length - 1; index >= 0; index -= 1) {
+    const message = slice[index];
+    if (message.type !== "function_call") continue;
+    const id = String(message.content.id || "");
+    if (!id || !answered.has(id)) return message;
+  }
+  return null;
+}
+
+function splitTool(name: string) {
+  const operations = ["search_knowledge", "search_items", "list_items", "read_items", "read_item"];
+  for (const op of operations) {
+    if (name === op) return { op, source: "" };
+    if (name.startsWith(op + "_")) return { op, source: name.slice(op.length + 1) };
+  }
+  return null;
+}
+
+function sourceLabel(source: string, t: (key: "calendar" | "mail" | "uploads" | "website" | "files") => string) {
+  if (source === "gmail") return "Gmail";
+  if (source === "drive") return "Drive";
+  if (source === "google_calendar" || source === "outlook_calendar") return t("calendar");
+  if (source === "outlook_mail" || source === "email") return t("mail");
+  if (source === "uploads") return t("uploads");
+  if (source === "website") return t("website");
+  return source;
+}
+
+function brief(args: Record<string, unknown>) {
+  const author = String(args.author || "").trim();
+  const query = String(args.query || "").trim();
+  const text = [query, author].filter(Boolean).join(" · ");
+  if (!text) return "";
+  return text.length > 48 ? text.slice(0, 45) + "…" : text;
 }
 
 function age(iso: string) {

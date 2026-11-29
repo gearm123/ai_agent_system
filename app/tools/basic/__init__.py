@@ -52,7 +52,7 @@ def register(registry: Registry) -> None:
         ))
         registry.register(ToolSpec(
             name=tool_name("search_items", source),
-            description=DESCRIPTIONS["search_items"],
+            description=_description("search_items", source),
             parameters=parameters("search_items", [source]),
             implementation=_search(source),
         ))
@@ -112,8 +112,19 @@ def _knowledge(bound: str):
     return run
 
 
+def _description(operation: str, source: str) -> str:
+    text = DESCRIPTIONS[operation]
+    if operation == "search_items" and source in {"gmail", "email", "outlook_mail"}:
+        text += (
+            " Mail search matches every word. Put the sender in author, not in query. "
+            "query may use subject: or has:attachment. If nothing is found, search again with fewer words, "
+            "the sender only, or a synonym in the user's language before asking the user."
+        )
+    return text
+
+
 def _search(bound: str):
-    async def run(ctx: ToolContext, query: str, source: str | None = None, **kwargs) -> dict:
+    async def run(ctx: ToolContext, query: str = "", source: str | None = None, **kwargs) -> dict:
         refused = _refuse(bound, source)
         if refused:
             return refused

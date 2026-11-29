@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from app.llm.history import from_gemini_response, to_gemini_contents, trim_history
+from app.llm.keyboard import english_from_hebrew_layout
 
 
 def message(role, kind, **content):
@@ -111,4 +112,17 @@ def test_from_gemini_response_reads_text_and_calls():
     assert messages[0].type == "function_call"
     assert messages[0].content["name"] == "calculate"
     assert messages[0].content["id"] == "c1"
+    assert messages[1].type == "aside"
     assert messages[1].content["text"] == "working"
+    hidden = to_gemini_contents([message("user", "text", text="go"), messages[1]])
+    assert "working" not in " ".join(part.text or "" for item in hidden for part in item.parts)
+
+
+def test_hebrew_keyboard_english_is_shown_to_the_model_with_the_original():
+    typed = "בשמ טםו דקק צט עצשןך קצשןךד מם'?"
+    assert english_from_hebrew_layout(typed) == "can you see my gmail emails now?"
+    contents = to_gemini_contents([message("user", "text", text=typed)])
+    text = contents[0].parts[0].text
+    assert typed in text
+    assert "English keys: can you see my gmail emails now?" in text
+    assert english_from_hebrew_layout("מה שלומך היום") is None

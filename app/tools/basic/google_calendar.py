@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from app.connectors.google_calendar import CalendarClient
 from app.connectors.google_workspace import GoogleNotConfigured
@@ -60,10 +62,22 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
     return event
 
 
+def _from_today(ctx: ToolContext, query: str, date_from: str | None, date_to: str | None) -> tuple[str | None, str | None]:
+    """An undated browse starts today. A keyword search can still look at older events."""
+    if query or date_from or date_to:
+        return date_from, date_to
+    try:
+        zone = ZoneInfo((ctx.settings.timezone or "").strip() or "UTC")
+    except Exception:
+        zone = ZoneInfo("UTC")
+    return datetime.now(zone).date().isoformat(), date_to
+
+
 async def _events(ctx, query, date_from, date_to, parent, author, limit, cursor) -> dict:
     client = CalendarClient(ctx.settings)
     if not client.configured():
         return NOT_CONFIGURED
+    date_from, date_to = _from_today(ctx, query, date_from, date_to)
     try:
         rows, token = await asyncio.to_thread(
             client.search, query, date_from, date_to, parent or "primary", limit, cursor

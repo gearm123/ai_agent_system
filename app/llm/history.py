@@ -8,6 +8,7 @@ from typing import Any
 from google.genai import types
 
 from app.core.types import NeutralMessage
+from app.llm.keyboard import layout_note
 
 
 def trim_history(messages: list[Any], limit: int) -> list[Any]:
@@ -19,7 +20,7 @@ def trim_history(messages: list[Any], limit: int) -> list[Any]:
     """
     if limit <= 0:
         return []
-    visible = [message for message in messages if getattr(message, "type", None) != "note"]
+    visible = [message for message in messages if getattr(message, "type", None) not in {"note", "aside"}]
     window = list(visible) if len(visible) <= limit else list(visible[-limit:])
     while window and not _is_user_turn(window[0]):
         window.pop(0)
@@ -47,7 +48,7 @@ def to_gemini_contents(messages: list[Any]) -> list[types.Content]:
         parts = []
 
     for message in messages:
-        if getattr(message, "type", None) == "notice":
+        if getattr(message, "type", None) in {"notice", "aside"}:
             continue
         content = getattr(message, "content", None) or {}
         if (
@@ -83,7 +84,7 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
     kind = message.type
     content = message.content or {}
     if role == "user" and kind == "text":
-        return "user", types.Part.from_text(text=str(content.get("text") or ""))
+        return "user", types.Part.from_text(text=layout_note(str(content.get("text") or "")))
     if role == "user" and kind == "event":
         body = str(content.get("text") or "")
         return "user", types.Part.from_text(text=f"[System event] {body}")
@@ -125,6 +126,8 @@ def from_gemini_response(response: Any) -> list[NeutralMessage]:
         content = getattr(candidates[0], "content", None)
         parts = list(getattr(content, "parts", None) or [])
     messages: list[NeutralMessage] = []
+    calls: list[NeutralMessage] = []
+    texts: list[str] = []
     for part in parts:
         function_call = getattr(part, "function_call", None)
         if function_call is not None and getattr(function_call, "name", None):
@@ -132,7 +135,7 @@ def from_gemini_response(response: Any) -> list[NeutralMessage]:
             if not isinstance(args, dict):
                 args = dict(args)
             call_id = getattr(function_call, "id", None) or str(uuid.uuid4())
-            messages.append(
+            calls.append(
                 NeutralMessage(
                     role="model",
                     type="function_call",
@@ -142,7 +145,15 @@ def from_gemini_response(response: Any) -> list[NeutralMessage]:
             continue
         text = getattr(part, "text", None)
         if text:
-            messages.append(NeutralMessage(role="model", type="text", content={"text": text}))
+            texts.append(text)
+    if calls:
+        messages.extend(calls)
+        # Text returned with a tool call is the model's process, not the answer.
+        for text in texts:
+            messages.append(NeutralMessage(role="model", type="aside", content={"text": text}))
+        return messages
+    for text in texts:
+        messages.append(NeutralMessage(role="model", type="text", content={"text": text}))
     if not messages:
         text = getattr(response, "text", None)
         if text:

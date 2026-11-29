@@ -9,7 +9,8 @@ export function Admin({ page }: { page: string }) {
   const tabs = ["users", "agents", "sources", "policies", "schedules", "widgets", "settings"];
   if (me.platform_admin) tabs.push("companies");
   return (
-    <div>
+    <div className="page">
+      <h2>{t("admin")}</h2>
       <div className="tabs">
         {tabs.map((name) => <NavLink key={name} to={"/admin/" + name}>{t(name as "users")}</NavLink>)}
       </div>
@@ -67,7 +68,7 @@ function Agents() {
           <p>{row.model}</p>
           <button type="button" onClick={() => api(`/staff/agents/${row.name}`, { method: "PUT", body: JSON.stringify({ enabled: !row.enabled }) }).then(load)}>{row.enabled ? "Disable" : "Enable"}</button>
           <button className="ghost" type="button" onClick={() => setOpen(open === row.name ? "" : row.name)}>View</button>
-          {open === row.name ? <pre>{row.instructions}\n{row.tools.join(", ")}</pre> : null}
+          {open === row.name ? <pre>{`${row.instructions}\n${row.tools.join(", ")}`}</pre> : null}
         </article>
       ))}
     </div>

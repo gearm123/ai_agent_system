@@ -179,9 +179,12 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
             elif need_catalog:
                 described = await describe_item(gemini, model, item, text, image, mime)
                 if not described.get("generated"):
-                    failed += 1
-                    await _touch(session, customer_id, source, found, processed, failed, started)
-                    continue
+                    if getattr(gemini, "structured_extract", None) is None:
+                        described = _plain_entry(item)
+                    else:
+                        failed += 1
+                        await _touch(session, customer_id, source, found, processed, failed, started)
+                        continue
                 await save_catalog(
                     session,
                     customer_id=customer_id,
@@ -216,7 +219,11 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
             failed += 1
         image = None
         await _touch(session, customer_id, source, found, processed, failed, started)
-    removed_ids = sorted((set(existing) | await known_item_ids(session, customer_id, source)) - seen)
+    known = await known_item_ids(session, customer_id, source)
+    removed_ids = sorted((set(existing) | known) - seen)
+    # An empty listing is a failed refresh, not proof that the source is empty.
+    if not seen and (existing or known):
+        removed_ids = []
     if removed_ids:
         await session.execute(
             delete(KnowledgeChunk).where(
@@ -235,6 +242,8 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
         await delete_catalog(session, customer_id, source, removed_ids)
         await session.commit()
     outcome = _outcome(processed, failed)
+    if not seen and (existing or known) and not processed:
+        outcome = "failed"
     try:
         await build_source_map(session, gemini, model, customer_id, source, outcome)
     except Exception:
@@ -420,12 +429,13 @@ def _outcome(processed: int, failed: int) -> str:
 
 
 def _plain_entry(item: dict) -> dict:
-    text = " ".join(str(item.get("text") or "").split())
-    summary = text[:500] or str(item.get("name") or "")
+    """Subject or title only. The message body stays in the embedding, not the catalog summary."""
+    summary = " ".join(str(item.get("name") or "").split())[:200]
+    author = " ".join(str(item.get("author") or "").split())[:80]
     return {
         "summary": summary,
         "doc_type": item.get("item_type") or "other",
-        "entities": {"organizations": [], "people": [], "numbers": []},
+        "entities": {"organizations": [], "people": [author] if author else [], "numbers": []},
         "key_dates": {},
         "generated": True,
     }

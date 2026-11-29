@@ -60,15 +60,16 @@ export function Inbox() {
   }
 
   return (
-    <div className="panel">
+    <div className="panel inbox">
       <aside className="list">
         <div className="tabs">
           {(["unassigned", "mine", "all"] as const).map((name) => (
             <button key={name} type="button" className={tab === name ? "active" : ""} onClick={() => setTab(name)}>{t(name)}</button>
           ))}
         </div>
+        {rows.length === 0 ? <p className="empty">{t("emptyInbox")}</p> : null}
         {rows.map((row) => (
-          <button className="ghost" key={row.id} type="button" onClick={() => open(row.id)}>
+          <button className={current?.id === row.id ? "queue-row active" : "queue-row"} key={row.id} type="button" onClick={() => open(row.id)}>
             <strong>{row.title || row.agent_name}</strong>
             <div>{t("waiting")} {Math.round((row.waiting_seconds || 0) / 60)}m</div>
           </button>
@@ -86,7 +87,7 @@ export function Inbox() {
                 </div>
               ))}
             </div>
-            <div className="row">
+            <div className="row toolbar">
               <button type="button" onClick={() => act(`/conversations/${current.id}/claim`)}>{t("claim")}</button>
               <button className="ghost" type="button" onClick={() => act(`/conversations/${current.id}/release`)}>{t("release")}</button>
               <button className="ghost" type="button" onClick={() => act(`/conversations/${current.id}/return-to-agent`)}>{t("returnAgent")}</button>
@@ -102,7 +103,7 @@ export function Inbox() {
               <button type="submit">{t("note")}</button>
             </form>
           </>
-        ) : null}
+        ) : <p className="empty">{t("pickConversation")}</p>}
         {error ? <p className="error">{error}</p> : null}
       </section>
     </div>

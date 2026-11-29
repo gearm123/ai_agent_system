@@ -15,12 +15,13 @@ DESCRIPTIONS = {
     ),
     "search_items": (
         "Find items in a data source by keywords and filters. Use when the user mentions specific names, "
-        "codes, numbers, senders or titles."
+        "codes, numbers, senders or titles. To browse by type, folder, or date without keywords, use list_items. "
+        "query can be omitted when a filter is set."
     ),
     "list_items": (
-        "List items in a data source by filters only (no keywords), with paging. Use to get ALL items matching "
-        "a condition, e.g. all files in a folder, all emails from last week, or the attachments of an email "
-        "(parent = the email's item_id)."
+        "List items in a data source by filters only (no keywords), with paging. Use this, not search_items, "
+        "to browse by type, folder, or date. Examples: all files in a folder, all emails from last week, "
+        "or the attachments of an email (parent = the email's item_id)."
     ),
     "read_item": (
         "Read the full content of one item as text, using an item_id returned by another tool. "
@@ -92,15 +93,18 @@ def parameters(operation: str, sources: list[str]) -> dict:
             "type": "object",
             "properties": {
                 "source": {"type": "string", "enum": enum},
-                "query": {"type": "string", "description": "Keywords to match in names and content"},
-                "date_from": {"type": "string"},
-                "date_to": {"type": "string"},
+                "query": {
+                    "type": "string",
+                    "description": "Keywords. Omit this and use list_items when browsing by type, folder, or date only.",
+                },
+                "date_from": {"type": "string", "description": "ISO date, optional. For mail this is after:"},
+                "date_to": {"type": "string", "description": "ISO date, optional. For mail this is before:"},
                 "item_type": {"type": "string"},
                 "parent": {"type": "string", "description": "Folder, mailbox or section to search in"},
-                "author": {"type": "string", "description": "Owner or sender"},
+                "author": {"type": "string", "description": "Owner or sender. For mail, pass the person here, not inside query."},
                 "limit": {"type": "integer", "description": "Default 10, max 50"},
             },
-            "required": ["source", "query"],
+            "required": ["source"],
         }
     if operation == "list_items":
         return {

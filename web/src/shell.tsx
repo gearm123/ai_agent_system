@@ -9,7 +9,6 @@ export function Shell() {
   const location = useLocation();
   const focusChat = location.pathname === "/chat";
   const [me, setMe] = useState<Me | null>(null);
-  const [open, setOpen] = useState(false);
   const [notes, setNotes] = useState<{ unread: number; notifications: { id: string; body: string }[] }>({ unread: 0, notifications: [] });
   const [showNotes, setShowNotes] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -41,25 +40,14 @@ export function Shell() {
 
   return (
     <div className={focusChat ? "shell chat-focus" : "shell"}>
-      {focusChat ? null : (
-        <aside className={open ? "sidebar open" : "sidebar"}>
-          {sections.filter(([key]) => me.sections.includes(key)).map(([key, path]) => (
-            <NavLink key={key} to={path} onClick={() => setOpen(false)}>{t(key)}</NavLink>
-          ))}
-        </aside>
-      )}
       <div className="main">
-        <header className={focusChat ? "topbar chat-top" : "topbar"}>
-          {focusChat ? null : <button className="ghost menu-toggle" type="button" onClick={() => setOpen(!open)}>☰</button>}
-          {focusChat ? (
-            <nav className="section-nav">
-              {sections.filter(([key]) => me.sections.includes(key)).map(([key, path]) => (
-                <NavLink key={key} to={path}>{t(key)}</NavLink>
-              ))}
-            </nav>
-          ) : null}
-          {focusChat ? null : (me.company?.logo || me.branding.logo ? <img src={me.company?.logo || me.branding.logo} alt="" /> : null)}
-          {focusChat ? null : <h1>{me.company?.name || me.branding.name}</h1>}
+        <header className="topbar">
+          <nav className="section-nav">
+            {sections.filter(([key]) => me.sections.includes(key)).map(([key, path]) => (
+              <NavLink key={key} to={path}>{t(key)}</NavLink>
+            ))}
+          </nav>
+          <span className="company-name">{me.company?.name || me.branding.name}</span>
           {me.platform_admin ? (
             <select value={me.company?.id || ""} onChange={(event) => { if (!event.target.value) return; api("/auth/switch", { method: "POST", body: JSON.stringify({ company_id: event.target.value }) }).then(() => window.location.reload()); }}>
               <option value="">Platform</option>

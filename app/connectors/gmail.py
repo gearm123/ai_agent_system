@@ -36,21 +36,13 @@ class GmailClient:
         limit: int,
         page_token: str | None,
     ) -> tuple[list[dict[str, Any]], str | None]:
-        parts = [query] if query else []
-        if author:
-            parts.append(f"from:{author}")
-        if date_from:
-            parts.append("after:" + date_from.replace("-", "/"))
-        if date_to:
-            parts.append("before:" + _next_day(date_to).replace("-", "/"))
-        if label:
-            parts.append(f"label:{label}")
+        built = gmail_query(query, author, date_from, date_to, label)
         kwargs: dict[str, Any] = {
             "userId": "me",
             "maxResults": max(1, min(limit, 50)),
         }
-        if parts:
-            kwargs["q"] = " ".join(parts)
+        if built:
+            kwargs["q"] = built
         if page_token:
             kwargs["pageToken"] = page_token
         response = self._api().users().messages().list(**kwargs).execute()
@@ -130,9 +122,33 @@ def _walk(part: dict[str, Any], texts: list[str], attachments: list[dict[str, st
         _walk(child, texts, attachments)
 
 
+def gmail_query(
+    query: str | None,
+    author: str | None,
+    date_from: str | None,
+    date_to: str | None,
+    label: str | None,
+) -> str:
+    """Gmail q syntax. The sender and dates are separate from the keyword words."""
+    parts = [query.strip()] if query and query.strip() else []
+    sender = (author or "").strip()
+    if sender.lower().startswith("from:"):
+        parts.append(sender)
+    elif sender:
+        cleaned = sender.replace('"', "")
+        parts.append(f'from:"{cleaned}"' if any(character.isspace() for character in cleaned) else f"from:{cleaned}")
+    if date_from:
+        parts.append("after:" + date_from.replace("-", "/"))
+    if date_to:
+        parts.append("before:" + _next_day(date_to).replace("-", "/"))
+    if label:
+        parts.append(f"label:{label}")
+    return " ".join(parts)
+
+
 def _next_day(iso: str) -> str:
     year, month, day = (int(part) for part in iso.split("-"))
     return (date(year, month, day) + timedelta(days=1)).isoformat()
 
 
-__all__ = ["GmailClient", "GoogleNotConfigured"]
+__all__ = ["GmailClient", "GoogleNotConfigured", "gmail_query"]

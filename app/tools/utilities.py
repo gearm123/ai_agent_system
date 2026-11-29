@@ -13,7 +13,7 @@ from app.core.types import ToolContext
 def register(registry: Registry) -> None:
     registry.register(ToolSpec(
         name="get_current_datetime",
-        description="Return the current date and time in the company timezone.",
+        description="The current date and time is already in your instructions. Call this only when another tool needs that value as an argument.",
         parameters={"type": "object", "properties": {}},
         implementation=get_current_datetime,
     ))

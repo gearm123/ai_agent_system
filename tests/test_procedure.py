@@ -63,6 +63,46 @@ async def test_every_call_in_one_step_runs_and_the_run_stores_tokens(session):
 
 
 @pytest.mark.asyncio
+async def test_text_beside_a_tool_call_is_not_the_reply(session):
+    call = SimpleNamespace(name="get_current_datetime", args={}, id="a")
+    mixed = SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(
+                    parts=[
+                        SimpleNamespace(text="My previous attempt failed because I used the wrong tool.", function_call=None),
+                        SimpleNamespace(text=None, function_call=call),
+                    ]
+                )
+            )
+        ],
+        usage_metadata=SimpleNamespace(prompt_token_count=4, candidates_token_count=2),
+        text=None,
+    )
+    gemini = FakeGemini([mixed, text_response("It is Monday.")])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What time is it?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert result.reply == "It is Monday."
+    rows = list((await session.execute(select(Message).order_by(Message.seq))).scalars())
+    visible = [row.content.get("text") for row in rows if row.type == "text" and row.role == "model"]
+    assert visible == ["It is Monday."]
+    assert any(row.type == "aside" for row in rows)
+
+
+@pytest.mark.asyncio
 async def test_a_tool_exception_is_returned_and_the_loop_continues(session):
     registry = Registry()
 

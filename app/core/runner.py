@@ -139,10 +139,12 @@ async def run_agent(
     error: str | None = None
     prompt_snapshot = None
     speaker = ""
+    speaker_role = ""
     if user_id:
         person = await session.get(User, user_id)
         if person is not None and person.name:
             speaker = person.name.strip()
+            speaker_role = (person.role or "").strip()
 
     try:
         if conversation.handled_by == "human":
@@ -174,7 +176,7 @@ async def run_agent(
                     limit=settings.memory_note_limit,
                 )
                 system_instruction = insert_data_sources(
-                    build_system_instruction(agent, bound, notes, user_name=speaker),
+                    build_system_instruction(agent, bound, notes, user_name=speaker, user_role=speaker_role),
                     await sources_section(
                         session,
                         agent=agent,

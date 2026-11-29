@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Job, utcnow
+from app.db.models import Job, SourceSync, utcnow
 
 EXECUTE_APPROVAL = "execute_approval"
 NOTIFY = "notify"
@@ -119,6 +119,23 @@ async def fail_job(session: AsyncSession, job_id: str, error: str) -> None:
         job.status = "queued"
         job.run_after = utcnow() + timedelta(seconds=30 * job.attempts)
     await session.commit()
+
+
+async def release_stale_syncs(session: AsyncSession) -> None:
+    """A dead worker leaves a source marked running, which blocks the next refresh."""
+    from app.knowledge.trigger import _busy
+
+    result = await session.execute(select(SourceSync).where(SourceSync.status == "running"))
+    changed = False
+    for row in result.scalars():
+        if await _busy(session, row.customer_id, row.source):
+            continue
+        row.status = "failed"
+        row.error = "The worker stopped before this refresh finished."
+        row.finished_at = utcnow()
+        changed = True
+    if changed:
+        await session.commit()
 
 
 async def release_stale(session: AsyncSession, older_than_seconds: int) -> None:

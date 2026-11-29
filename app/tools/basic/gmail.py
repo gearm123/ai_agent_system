@@ -79,6 +79,27 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
     }
 
 
+def broader_mail_queries(query: str | None, author: str | None) -> list[tuple[str, str | None, str]]:
+    """Follow-up searches when every word matched nothing."""
+    words = {word.strip(".,").lower() for word in (query or "").split()}
+    attempts: list[tuple[str, str | None, str]] = []
+    if author and query:
+        attempts.append(("", author, "sender only"))
+    if words & {"paycheck", "payslip", "salary", "wage", "wages"}:
+        attempts.append(("תלוש", author, "Hebrew term"))
+        if author:
+            attempts.append(("תלוש", None, "Hebrew term without the sender"))
+    unique: list[tuple[str, str | None, str]] = []
+    seen = {(query or "", author)}
+    for item in attempts:
+        key = (item[0], item[1])
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
 async def _messages(ctx, query, date_from, date_to, parent, author, limit, cursor) -> dict:
     label = None
     if parent and not _is_message_id(parent):
@@ -113,6 +134,19 @@ async def _messages(ctx, query, date_from, date_to, parent, author, limit, curso
     }
     if token:
         result["next_cursor"] = token
+    if result["items"] or result.get("error") or cursor:
+        return result
+    for next_query, next_author, reason in broader_mail_queries(query, author):
+        wider = await _messages(ctx, next_query, date_from, date_to, parent, next_author, limit, None)
+        if wider.get("error"):
+            return wider
+        if wider.get("items"):
+            wider["note"] = f"No message matched every word. These are from a broader search ({reason})."
+            return wider
+    result["note"] = (
+        "No messages matched. Gmail requires every word. "
+        "Search again with fewer words, the sender only in author, a date range, or a Hebrew synonym."
+    )
     return result
 
 
