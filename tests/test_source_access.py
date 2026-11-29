@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from app.agents.loader import load_agents
@@ -47,6 +49,8 @@ def test_agent_sources_become_named_tools_and_the_enum_is_only_those_sources():
     registry = Registry()
     register_all(registry)
     agents = load_agents(registry)
+    assert "create_reminder" in agents["office-assistant"].tools
+    assert "list_reminders" in agents["office-assistant"].tools
     office = visible_tools(agents["office-assistant"], ["drive", "uploads"])
     assert "search_items_drive" in office and "search_items_uploads" in office
     assert "search_knowledge_drive" in office and "read_items_drive" in office
@@ -308,6 +312,15 @@ def test_find_in_text_returns_context_around_the_match():
     notebook = "Code:\nprint('a')\n\nNote:\nlr = 1\nmore"
     cell = find_in_text(notebook, "lr", notebook=True)[0]["excerpt"]
     assert cell.startswith("Note:") and "print" not in cell
+    merged = find_in_text("Code:\nalpha lr\nbeta lr and loss\n", "lr loss", notebook=True)
+    assert len(merged) == 1
+    assert merged[0]["terms"] == 2
+    from app.tools.basic.common import fit_find_result
+
+    wide = fit_find_result({"matches": [{"line": index, "terms": 1, "excerpt": "x" * 500} for index in range(40)]})
+    assert len(json.dumps(wide)) <= 8000
+    assert wide["omitted"] > 0
+    assert "matches omitted" in wide["note"]
 
 
 def test_a_long_read_returns_the_next_offset():
@@ -481,3 +494,78 @@ async def test_a_folder_search_stays_in_that_folder_and_reports_the_real_one(ses
     assert notebooks["items"][0]["parent"] == "Colab Notebooks"
     assert [item["name"] for item in mine["items"]] == ["thesis_working.docx"]
     assert mine["items"][0]["parent"] == "My Drive"
+
+
+def test_an_unknown_item_id_lists_known_items_and_a_name_resolves():
+    from app.tools.basic.common import resolve_against
+
+    known = [{"name": "notes.ipynb", "item_id": "abc123456789", "source": "drive", "folder": "Colab Notebooks", "date": "2026-08-28"}]
+    assert resolve_against("abc123456789", known) == ("abc123456789", None)
+    assert resolve_against("notes.ipynb", known) == ("abc123456789", None)
+    resolved, error = resolve_against("item_2026-08-28_notebook_3", known)
+    assert resolved == ""
+    assert error["error"] == "Unknown item_id. Known items in this conversation: notes.ipynb (abc123456789)"
+    assert resolve_against("fresh-id", []) == ("fresh-id", None)
+
+
+def test_drive_search_or_keeps_each_hebrew_and_english_term():
+    from app.tools.basic.drive import _text_clause
+    from tests.support.drive import _query_matches
+
+    query = _text_clause("חשבונית OR invoice")
+    assert "חשבונית" in query and "invoice" in query and " or " in query
+    assert _query_matches({"name": "doc", "text": "חשבונית מס"}, query)
+    assert _query_matches({"name": "invoice.pdf", "text": "total"}, query)
+    assert not _query_matches({"name": "other", "text": "notes"}, query)
+
+
+@pytest.mark.asyncio
+async def test_a_weak_english_search_returns_both_term_sets():
+    from types import SimpleNamespace
+
+    from app.tools.basic.common import expand_weak_search
+
+    queries: list[str] = []
+
+    async def again(text: str) -> dict:
+        queries.append(text)
+        return {"items": [{"name": "פוליסה.pdf", "matched_because": "Matched in the name."}]}
+
+    class Lite:
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        async def expand_terms(self, query: str):
+            self.queries.append(query)
+            return SimpleNamespace(text='["ביטוח רכב", "פוליסה"]', candidates=[], usage_metadata=None)
+
+    lite = Lite()
+    ctx = context(make_settings(), gemini=lite, run_id="", session=None)
+    first = {"items": [{"name": "ticket.pdf", "matched_because": "Matched only in the full text."}]}
+    result = await expand_weak_search(ctx, "car insurance", first, again)
+    assert lite.queries == ["car insurance"]
+    assert queries == ["ביטוח רכב OR פוליסה"]
+    assert result["searches"][0]["terms"] == "car insurance"
+    assert result["searches"][0]["items"][0]["name"] == "ticket.pdf"
+    assert result["searches"][1]["terms"] == "ביטוח רכב OR פוליסה"
+    assert result["searches"][1]["items"][0]["name"] == "פוליסה.pdf"
+    assert result["expanded_terms"] == ["ביטוח רכב", "פוליסה"]
+
+
+@pytest.mark.asyncio
+async def test_a_hebrew_or_strong_search_is_not_expanded():
+    from app.tools.basic.common import expand_weak_search
+
+    async def again(text: str) -> dict:
+        raise AssertionError(text)
+
+    class Lite:
+        async def expand_terms(self, query: str):
+            raise AssertionError(query)
+
+    ctx = context(make_settings(), gemini=Lite(), run_id="", session=None)
+    weak = {"items": []}
+    hebrew = await expand_weak_search(ctx, "ביטוח", weak, again)
+    assert hebrew == weak
+    strong = {"items": [{"name": "policy.pdf", "matched_because": "Matched in the name."}]}
+    assert await expand_weak_search(ctx, "car insurance", strong, again) == strong

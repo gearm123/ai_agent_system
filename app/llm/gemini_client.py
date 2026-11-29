@@ -69,6 +69,24 @@ class GeminiClient:
             config=types.GenerateContentConfig(**config_kwargs),
         )
 
+    async def expand_terms(self, query: str) -> Any:
+        """One Flash-Lite call. The response text is a JSON array of Hebrew terms and synonyms."""
+        if self._client is None:
+            raise GeminiNotConfigured("GEMINI_API_KEY is not configured.")
+        return await self.generate(
+            model=self.settings.gemini_expansion_model,
+            system_instruction=(
+                "Suggest search terms for documents and email. "
+                "Return only a JSON array of 3 to 6 short terms: Hebrew translations and close synonyms. "
+                "No sentences."
+            ),
+            contents=[
+                types.Content(role="user", parts=[types.Part.from_text(text=query)]),
+            ],
+            declarations=[],
+            temperature=0,
+        )
+
     async def structured_extract(
         self,
         *,

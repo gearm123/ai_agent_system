@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from app.companies import google_refresh
 from app.connectors.google_drive import DriveNotConfigured, GoogleDriveClient
@@ -147,9 +148,9 @@ async def _query(
     clauses = ["trashed = false"]
     if folder_ids:
         clauses.insert(0, "(" + " or ".join(f"'{item}' in parents" for item in folder_ids) + ")")
-    if words:
-        safe = words.replace("\\", "\\\\").replace("'", "\\'")
-        clauses.append(f"(fullText contains '{safe}' or name contains '{safe}')")
+    text_clause = _text_clause(words)
+    if text_clause:
+        clauses.append(text_clause)
     if (item_type or "").lower() == "notebook":
         clauses.append("(mimeType = 'application/vnd.google.colaboratory' or name contains '.ipynb')")
     elif mime:
@@ -187,6 +188,20 @@ async def _query(
     if token:
         result["next_cursor"] = token
     return result
+
+
+def _text_clause(words: str) -> str:
+    """One contains-group per term. OR splits terms, including Hebrew, instead of searching for the word OR."""
+    parts = [part.strip() for part in re.split(r"\s+OR\s+", words or "", flags=re.IGNORECASE) if part.strip()]
+    groups = []
+    for part in parts:
+        safe = part.replace("\\", "\\\\").replace("'", "\\'")
+        groups.append(f"(fullText contains '{safe}' or name contains '{safe}')")
+    if not groups:
+        return ""
+    if len(groups) == 1:
+        return groups[0]
+    return "(" + " or ".join(groups) + ")"
 
 
 def _named_folder_id(client: GoogleDriveClient, parent: str) -> str | None:

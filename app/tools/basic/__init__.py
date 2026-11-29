@@ -13,10 +13,13 @@ from app.tools.basic.common import (
     SHORT_FILE,
     annotate_search,
     attach_catalog,
+    expand_weak_search,
     find_in_text,
     finish_text,
+    fit_find_result,
     merge_catalog_search,
     read_items,
+    resolve_item_reference,
     search_knowledge,
 )
 from app.tools.basic.describe import describe_source
@@ -154,10 +157,14 @@ def _search(bound: str):
         refused = _refuse(bound, source)
         if refused:
             return refused
-        found = await _SEARCH[bound](ctx, query=query, **kwargs)
-        return annotate_search(
-            await merge_catalog_search(ctx, bound, query, found, parent=kwargs.get("parent"))
-        )
+
+        async def once(text: str) -> dict:
+            found = await _SEARCH[bound](ctx, query=text, **kwargs)
+            return annotate_search(
+                await merge_catalog_search(ctx, bound, text, found, parent=kwargs.get("parent"))
+            )
+
+        return await expand_weak_search(ctx, query or "", await once(query or ""), once)
 
     return run
 
@@ -211,6 +218,9 @@ def _read(bound: str):
         refused = _refuse(bound, source)
         if refused:
             return refused
+        item_id, error = await resolve_item_reference(ctx, item_id)
+        if error:
+            return error
         found = await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
         return _page_result(ctx, found, offset, max_chars, full=bool(full))
 
@@ -231,6 +241,9 @@ def _find(bound: str):
             return refused
         if not str(query or "").strip():
             return {"error": "Say what to find."}
+        item_id, error = await resolve_item_reference(ctx, item_id)
+        if error:
+            return error
         found = await _READ[bound](ctx, item_id=item_id, max_chars=None)
         if not isinstance(found, dict):
             return {"error": "Could not read that item."}
@@ -260,7 +273,7 @@ def _find(bound: str):
             result["note"] = SHORT_FILE
         elif not matches:
             result["note"] = NO_MATCHES
-        return result
+        return fit_find_result(result)
 
     return run
 
@@ -272,6 +285,9 @@ def _reads(bound: str):
             return refused
 
         async def one(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
+            item_id, error = await resolve_item_reference(ctx, item_id)
+            if error:
+                return error
             found = await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
             return _page_result(ctx, found, 0, max_chars)
 

@@ -27,6 +27,7 @@ def shared_rules(*, knowledge: bool) -> str:
         "Zero matches from find_in_item are not a full read.\n"
         "- If one search method returns nothing or is unavailable, try another before answering, "
         "including English and Hebrew terms, and say where you looked.\n"
+        "- For personal documents or numbers (policies, contracts, IDs), search both Drive and Gmail.\n"
         "- Never report catalog counts as indexed. Use 'Your data sources' to see what is connected and what is indexed. "
         "A connected source is reachable with its tools even when it is not indexed for meaning search. "
         "The recent list is as of the last sync, not a live listing."
@@ -57,8 +58,11 @@ def shared_rules(*, knowledge: bool) -> str:
         "- Do not describe tool errors or your process. Retry, or explain the result plainly.\n"
         "- Never end with a promise to do something; if another search or read would help, do it now.\n"
         "- Never show internal item IDs; refer to items by name, sender and date.\n"
-        "- When several items match and you pick one, say which one and why, and mention the others briefly.\n"
-        "- If a source is not in your tools, say you do not have access to it. Do not search a different source for it.\n"
+        "- When answering from earlier turns, make sure what was read covers the question; "
+        "if a file was read only partly, read the rest or say so.\n"
+        "- When a reference could mean several items, say which one you mean and mention the others.\n"
+        "- If the user asks about a specific system you are not connected to, say you don't have access. "
+        "For any information request, first search your connected sources.\n"
         "- Actions that change something go through approval."
     )
 

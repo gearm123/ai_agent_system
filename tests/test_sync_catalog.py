@@ -325,7 +325,7 @@ async def test_connected_drive_without_a_folder_map_is_cataloged(session, monkey
     assert report["sources"]["drive"]["processed"] == 1
     assert report["sources"]["drive"]["chunks"] == 0
     assert gemini.extract_calls
-    assert gemini.extract_calls[0]["model"] == "gemini-3.5-flash-lite"
+    assert {call["model"] for call in gemini.extract_calls} == {"gemini-2.5-flash-lite"}
     assert gemini.embed_calls == []
     row = await session.get(SourceItem, ("open_drive", "drive", "notes-1"))
     assert row is not None

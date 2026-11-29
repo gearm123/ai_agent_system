@@ -2,12 +2,21 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 
+function money(value: number | null) {
+  return value == null ? "missing" : `$${value}`;
+}
+
+function modelCosts(models: { model: string; cost: number | null }[] | undefined) {
+  if (!models || !models.length) return "none";
+  return models.map((item) => `${item.model} ${money(item.cost)}`).join(", ");
+}
+
 export function Reports() {
   const { t } = useI18n();
   const [tab, setTab] = useState<"briefings" | "activity" | "usage">("briefings");
   const [outputs, setOutputs] = useState<{ id: string; title: string; agent_name: string; created_at: string; snippet: string }[]>([]);
-  const [runs, setRuns] = useState<{ id: string; agent_name: string; user_id: string; status: string; started_at: string; input_tokens: number; output_tokens: number }[]>([]);
-  const [usage, setUsage] = useState<{ month: string; estimated_cost: number; agents: { agent_name: string; runs: number; input_tokens: number; output_tokens: number; estimated_cost: number }[] }>({ month: "", estimated_cost: 0, agents: [] });
+  const [runs, setRuns] = useState<{ id: string; agent_name: string; user_id: string; status: string; started_at: string; input_tokens: number; output_tokens: number; cost: number | null; models: { model: string; cost: number | null }[] }[]>([]);
+  const [usage, setUsage] = useState<{ month: string; estimated_cost: number | null; models: { model: string; input_tokens: number; output_tokens: number; cost: number | null }[]; agents: { agent_name: string; runs: number; input_tokens: number; output_tokens: number; estimated_cost: number | null; models: { model: string; cost: number | null }[] }[] }>({ month: "", estimated_cost: null, models: [], agents: [] });
   const [filters, setFilters] = useState({ agent: "", user_id: "", status: "", date_from: "", date_to: "" });
 
   useEffect(() => {
@@ -20,7 +29,7 @@ export function Reports() {
     api<typeof runs>(`/staff/reports/runs?${query.toString()}`).then(setRuns).catch(() => undefined);
   }
 
-  const max = Math.max(1, ...usage.agents.map((item) => item.input_tokens + item.output_tokens));
+  const max = Math.max(1, ...usage.models.map((item) => item.input_tokens + item.output_tokens));
 
   return (
     <div className="page">
@@ -54,12 +63,12 @@ export function Reports() {
           </div>
           <table>
             <thead>
-              <tr><th>Started</th><th>Agent</th><th>User</th><th>Status</th><th>Tokens</th></tr>
+              <tr><th>Started</th><th>Agent</th><th>User</th><th>Status</th><th>Tokens</th><th>Cost by model</th></tr>
             </thead>
             <tbody>
-              {runs.length === 0 ? <tr><td colSpan={5}>{t("emptyReports")}</td></tr> : null}
+              {runs.length === 0 ? <tr><td colSpan={6}>{t("emptyReports")}</td></tr> : null}
               {runs.map((run) => (
-                <tr key={run.id}><td>{run.started_at ? new Date(run.started_at).toLocaleString() : ""}</td><td>{run.agent_name}</td><td>{run.user_id}</td><td><span className={"pill " + run.status}>{run.status}</span></td><td>{run.input_tokens + run.output_tokens}</td></tr>
+                <tr key={run.id}><td>{run.started_at ? new Date(run.started_at).toLocaleString() : ""}</td><td>{run.agent_name}</td><td>{run.user_id}</td><td><span className={"pill " + run.status}>{run.status}</span></td><td>{run.input_tokens + run.output_tokens}</td><td>{modelCosts(run.models)}</td></tr>
               ))}
             </tbody>
           </table>
@@ -67,12 +76,17 @@ export function Reports() {
       ) : null}
       {tab === "usage" ? (
         <div className="card">
-          <strong>{usage.month} · ${usage.estimated_cost}</strong>
+          <strong>{usage.month} · {money(usage.estimated_cost)}</strong>
           <div className="bars">
+            {usage.models.map((item) => (
+              <div key={item.model}>
+                <span>{item.model} · {money(item.cost)}</span>
+                <div className="bar"><span style={{ width: `${((item.input_tokens + item.output_tokens) / max) * 100}%` }} /></div>
+              </div>
+            ))}
             {usage.agents.map((item) => (
               <div key={item.agent_name}>
-                <span>{item.agent_name} · {item.runs} · ${item.estimated_cost}</span>
-                <div className="bar"><span style={{ width: `${((item.input_tokens + item.output_tokens) / max) * 100}%` }} /></div>
+                <span>{item.agent_name} · {item.runs} · {money(item.estimated_cost)} · {modelCosts(item.models)}</span>
               </div>
             ))}
           </div>

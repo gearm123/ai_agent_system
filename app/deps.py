@@ -25,8 +25,12 @@ class Actor:
 async def get_session(request: Request):
     factory = request.app.state.session_factory
     async with factory() as session:
-        yield session
-        await session.commit()
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
 
 
 async def identify(

@@ -124,7 +124,15 @@ def test_old_tool_results_are_shortened_and_the_current_run_stays_full():
         "function_response",
         id="1",
         name="read_item_drive",
-        result={"name": "thesis_pipeline.ipynb", "item_type": "application/vnd.google.colaboratory", "text": "x" * 5000},
+        result={
+            "name": "thesis_pipeline.ipynb",
+            "source": "drive",
+            "parent": "Colab Notebooks",
+            "date": "2026-08-28",
+            "item_id": "nb-12345678",
+            "item_type": "application/vnd.google.colaboratory",
+            "text": "x" * 5000,
+        },
     )
     old.run_id = "run-old"
     current = message(
@@ -144,7 +152,7 @@ def test_old_tool_results_are_shortened_and_the_current_run_stays_full():
         ]
     )
     old_response = contents[1].parts[0].function_response.response
-    assert "thesis_pipeline.ipynb" in old_response["note"]
+    assert "thesis_pipeline.ipynb | drive | Colab Notebooks | 2026-08-28 | nb-12345678" in old_response["note"]
     assert "x" * 20 not in old_response["note"]
     assert contents[3].parts[0].function_response.response["items"][0]["name"] == "Welcome"
 

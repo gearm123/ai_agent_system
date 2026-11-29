@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import re
+import time
 
 from sqlalchemy import select
 
 from app.core.permissions import scoped_customer_id
 from app.core.types import ToolContext
-from app.db.models import SourceItem
+from app.db.models import Message, SourceItem, utcnow
 from app.knowledge.index import QUERY_TASK, search_chunks
 from app.llm.gemini_client import GeminiNotConfigured
+
+logger = logging.getLogger(__name__)
 
 NOT_BUILT = "No embeddings for this source; use search_items, which searches names and summaries."
 
@@ -69,7 +74,7 @@ def find_in_text(
     text: str,
     query: str,
     context_lines: int = 10,
-    limit: int = 15,
+    limit: int | None = None,
     regex: bool = False,
     notebook: bool = False,
 ) -> list[dict]:
@@ -104,11 +109,139 @@ def find_in_text(
             if hits:
                 scored.append((hits, index))
     scored.sort(key=lambda item: (-item[0], item[1]))
+    if cells:
+        best: dict[tuple[int, int], tuple[int, int]] = {}
+        for hits, index in scored:
+            span = next((item for item in cells if item[0] <= index < item[1]), (index, index + 1))
+            current = best.get(span)
+            if current is None or hits > current[0] or (hits == current[0] and index < current[1]):
+                best[span] = (hits, index)
+        scored = sorted(best.values(), key=lambda item: (-item[0], item[1]))
+    chosen = scored if limit is None else scored[: max(0, int(limit))]
     matches = []
-    for hits, index in scored[: max(0, int(limit))]:
+    for hits, index in chosen:
         start, end = _excerpt_span(lines, index, window, cells)
         matches.append({"line": index + 1, "terms": hits, "excerpt": "\n".join(lines[start:end])})
     return matches
+
+
+def fit_find_result(result: dict, max_chars: int = 8000) -> dict:
+    """Keep the find result valid JSON at or under max_chars, and count what was left out."""
+    matches = [dict(item) for item in result.get("matches") or [] if isinstance(item, dict)]
+    omitted = 0
+
+    def packed(rows: list[dict], count: int) -> dict:
+        body = dict(result)
+        body["matches"] = rows
+        if count:
+            body["omitted"] = count
+            note = str(body.get("note") or "").strip()
+            extra = f"{count} matches omitted."
+            body["note"] = f"{note} {extra}".strip() if note else extra
+        return body
+
+    while matches and len(json.dumps(packed(matches, omitted), ensure_ascii=False)) > max_chars:
+        excerpt = str(matches[-1].get("excerpt") or "")
+        if len(excerpt) > 80:
+            matches[-1]["excerpt"] = excerpt[: max(40, len(excerpt) // 2)]
+            continue
+        matches.pop()
+        omitted += 1
+    return packed(matches, omitted)
+
+
+_ITEM_NOTE = re.compile(
+    r"(?P<name>[^|\n]+?) \| (?P<source>[^|\n]*?) \| (?P<folder>[^|\n]*?) \| "
+    r"(?P<date>[^|\n]*?) \| (?P<item_id>[^|\n\]]+)"
+)
+
+
+def collect_known_items(messages: list) -> list[dict]:
+    """Items a conversation has already returned, newest identity kept once."""
+    found: list[dict] = []
+    seen: set[str] = set()
+
+    def add(name: str, item_id: str, source: str = "", folder: str = "", date: str = "") -> None:
+        item_id = item_id.strip().rstrip("]")
+        name = name.strip()
+        if not item_id and not name:
+            return
+        key = item_id or name.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        found.append({
+            "name": name,
+            "item_id": item_id,
+            "source": source.strip(),
+            "folder": folder.strip(),
+            "date": date.strip()[:10],
+        })
+
+    def take(item: dict) -> None:
+        if not isinstance(item, dict):
+            return
+        add(
+            str(item.get("name") or ""),
+            str(item.get("item_id") or ""),
+            str(item.get("source") or ""),
+            str(item.get("parent") or item.get("folder") or ""),
+            str(item.get("date") or ""),
+        )
+        children = item.get("items")
+        if isinstance(children, list):
+            for child in children:
+                take(child)
+        groups = item.get("searches")
+        if isinstance(groups, list):
+            for group in groups:
+                if isinstance(group, dict):
+                    take(group)
+        note = item.get("note")
+        if isinstance(note, str):
+            for match in _ITEM_NOTE.finditer(note):
+                add(match.group("name"), match.group("item_id"), match.group("source"), match.group("folder"), match.group("date"))
+
+    for message in messages:
+        content = getattr(message, "content", None) or {}
+        if getattr(message, "type", None) != "function_response":
+            continue
+        result = content.get("result")
+        if isinstance(result, dict):
+            take(result)
+    return found
+
+
+def unknown_item_message(known: list[dict]) -> str:
+    shown = [f"{item['name']} ({item['item_id']})" for item in known if item.get("item_id")]
+    return "Unknown item_id. Known items in this conversation: " + ", ".join(shown)
+
+
+def resolve_against(value: str, known: list[dict]) -> tuple[str, dict | None]:
+    """Use a known id as-is, or a unique item name. An unknown id lists the known items."""
+    text = str(value or "").strip()
+    identified = [item for item in known if item.get("item_id")]
+    if not identified:
+        return text, None
+    if any(item["item_id"] == text for item in identified):
+        return text, None
+    named = [item for item in identified if item.get("name") and item["name"].lower() == text.lower()]
+    if len(named) == 1:
+        return named[0]["item_id"], None
+    return "", {"error": unknown_item_message(identified)}
+
+
+async def resolve_item_reference(ctx: ToolContext, value: str) -> tuple[str, dict | None]:
+    if not ctx.conversation_id:
+        return str(value or ""), None
+    rows = list(
+        (
+            await ctx.session.execute(
+                select(Message).where(Message.conversation_id == ctx.conversation_id).order_by(Message.seq)
+            )
+        ).scalars().all()
+    )
+    return resolve_against(str(value or ""), collect_known_items(rows))
 
 
 def _notebook_cells(lines: list[str]) -> list[tuple[int, int]]:
@@ -329,6 +462,119 @@ def append_note(result: dict, sentence: str) -> None:
     if sentence in note:
         return
     result["note"] = f"{note} {sentence}".strip() if note else sentence
+
+
+def _has_hebrew(text: str) -> bool:
+    return any("\u0590" <= char <= "\u05FF" for char in text or "")
+
+
+def search_is_weak(result: dict) -> bool:
+    """Empty, or every hit is only in the full text. An error is not a weak search."""
+    if not isinstance(result, dict) or result.get("error"):
+        return False
+    items = result.get("items")
+    if not isinstance(items, list):
+        return False
+    return not items or all(
+        isinstance(item, dict) and item.get("matched_because") == "Matched only in the full text."
+        for item in items
+    )
+
+
+def terms_from_text(text: str) -> list[str]:
+    """The JSON array of terms from a Flash-Lite expansion, capped and de-duplicated."""
+    match = re.search(r"\[[\s\S]*?\]", text or "")
+    if not match:
+        return []
+    try:
+        loaded = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(loaded, list):
+        return []
+    terms: list[str] = []
+    seen: set[str] = set()
+    for item in loaded:
+        term = str(item).replace("'", "").strip()
+        key = term.casefold()
+        if not term or key in seen:
+            continue
+        seen.add(key)
+        terms.append(term)
+        if len(terms) >= 8:
+            break
+    return terms
+
+
+def _labeled(terms: str, result: dict) -> dict:
+    items = result.get("items") if isinstance(result, dict) and isinstance(result.get("items"), list) else []
+    labeled: dict = {"terms": terms, "items": list(items)}
+    if isinstance(result, dict) and result.get("note"):
+        labeled["note"] = result["note"]
+    if isinstance(result, dict) and result.get("error"):
+        labeled["error"] = str(result["error"])
+    return labeled
+
+
+async def expand_weak_search(ctx: ToolContext, query: str, first: dict, search_again) -> dict:
+    """One Flash-Lite call, then a second search, when the English result is weak.
+
+    Both sets are returned, each labeled with the terms that produced it.
+    A query that already contains Hebrew, a strong result, or a client with no
+    expansion method is returned as the first search.
+    """
+    if not search_is_weak(first) or _has_hebrew(query) or not str(query or "").strip():
+        return first
+    expand = getattr(getattr(ctx, "gemini", None), "expand_terms", None)
+    if expand is None:
+        return first
+    started = time.perf_counter()
+    started_at = utcnow()
+    try:
+        response = await expand(query)
+    except GeminiNotConfigured:
+        return first
+    except Exception as exc:
+        await _record_expansion(ctx, query, None, str(exc), started_at, int((time.perf_counter() - started) * 1000))
+        return first
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    await _record_expansion(ctx, query, response, "", started_at, duration_ms)
+    terms = [
+        term
+        for term in terms_from_text(getattr(response, "text", None) or "")
+        if term.casefold() != query.strip().casefold()
+    ]
+    if not terms:
+        return first
+    second_query = " OR ".join(terms)
+    second = await search_again(second_query)
+    if not isinstance(second, dict):
+        second = {}
+    return {
+        "searches": [_labeled(query, first), _labeled(second_query, second)],
+        "expanded_terms": terms,
+    }
+
+
+async def _record_expansion(ctx: ToolContext, query: str, response, error: str, started_at, duration_ms: int) -> None:
+    if ctx.session is None or not ctx.run_id or not ctx.conversation_id:
+        return
+    try:
+        from app.core.run_log import record_expansion_call
+
+        await record_expansion_call(
+            ctx.session,
+            run_id=ctx.run_id,
+            conversation_id=ctx.conversation_id,
+            model=ctx.settings.gemini_expansion_model,
+            query=query,
+            response=response,
+            error=error,
+            started_at=started_at,
+            duration_ms=duration_ms,
+        )
+    except Exception:
+        logger.exception("Could not record the query expansion call")
 
 
 def annotate_search(result: dict) -> dict:

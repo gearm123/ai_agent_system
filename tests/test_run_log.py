@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.registry import Registry, ToolSpec
-from app.core.run_log import redact, summarize_tool
+from app.core.run_log import costs_by_model, redact, summarize_tool
 from app.core.runner import run_agent
 from app.db.models import GeminiCall, ModelPrice, PromptVersion, RunEvent, ToolCallRecord
 from app.review.export import export_review
@@ -41,7 +41,7 @@ async def test_a_run_records_each_call_the_tool_and_the_extra_call(session):
         parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": []},
         implementation=search,
     ))
-    agent = replace(agent_with("search_items"), model="gemini-2.5-flash")
+    agent = replace(agent_with("search_items"), model="gemini-2.5-flash-lite")
     gemini = FakeGemini([
         text_response("I will search the Drive again."),
         call_response("search_items", {"query": "policy"}),
@@ -66,7 +66,11 @@ async def test_a_run_records_each_call_the_tool_and_the_extra_call(session):
         (await session.execute(select(GeminiCall).where(GeminiCall.run_id == result.run_id).order_by(GeminiCall.call_number))).scalars().all()
     )
     assert [call.call_number for call in calls] == [1, 2, 3]
+    assert all(call.compacted_history == "" for call in calls)
     assert calls[0].response_kind == "text"
+    assert calls[0].model == "gemini-2.5-flash-lite"
+    assert costs_by_model(calls)[0]["model"] == "gemini-2.5-flash-lite"
+    assert costs_by_model(calls)[0]["cost"] is not None
     assert calls[1].trigger == "announced_action"
     assert calls[1].system_note == "You said you would do search the Drive again. Do it now, or give your final answer."
     assert calls[1].response_kind == "function calls"
@@ -98,11 +102,104 @@ async def test_a_run_records_each_call_the_tool_and_the_extra_call(session):
     price = await session.get(ModelPrice, "gemini-2.5-flash")
     assert price is not None
     assert price.input_per_million == 0.30
+    lite = await session.get(ModelPrice, "gemini-2.5-flash-lite")
+    assert lite is not None and lite.input_per_million == 0.10 and lite.output_per_million == 0.40
+    embedding = await session.get(ModelPrice, "gemini-embedding-001")
+    assert embedding is not None and embedding.input_per_million == 0.15 and embedding.output_per_million == 0.0
     report = await export_review(session, customer_id="acme_test", conversation_ids=[result.conversation_id])
     assert "Find the policy" in report
     assert "The policy is on file." in report
     assert "announced_action" in report
     assert "not recorded" not in report
+
+
+@pytest.mark.asyncio
+async def test_a_later_run_stores_the_compacted_history_text(session):
+    await seed_companies(session)
+
+    async def search(ctx, **kwargs):
+        return {
+            "items": [
+                {
+                    "name": "policy.pdf",
+                    "item_id": "policy-12345678",
+                    "source": "drive",
+                    "parent": "My Drive",
+                    "date": "2026-08-01",
+                    "matched_because": "Matched in the name.",
+                }
+            ]
+        }
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="search_items",
+        description="Search notes",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": []},
+        implementation=search,
+    ))
+    agent = replace(agent_with("search_items"), model="gemini-2.5-flash")
+    first = await run_agent(
+        session=session,
+        agent=agent,
+        settings=make_settings(),
+        registry=registry,
+        gemini=FakeGemini([
+            call_response("search_items", {"query": "policy"}),
+            text_response("The policy is on file."),
+        ]),
+        agents={},
+        conversation_id=None,
+        customer_id="acme_test",
+        user_id="dana",
+        message="Find the policy",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    second = await run_agent(
+        session=session,
+        agent=agent,
+        settings=make_settings(),
+        registry=registry,
+        gemini=FakeGemini([text_response("It is the policy file.")]),
+        agents={},
+        conversation_id=first.conversation_id,
+        customer_id="acme_test",
+        user_id="dana",
+        message="What was that file?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    calls = list(
+        (await session.execute(select(GeminiCall).where(GeminiCall.run_id == second.run_id).order_by(GeminiCall.call_number))).scalars().all()
+    )
+    assert len(calls) == 1
+    assert calls[0].compacted_history is not None
+    assert "policy.pdf | drive | My Drive | 2026-08-01 | policy-12345678" in calls[0].compacted_history
+    report = await export_review(session, customer_id="acme_test", conversation_ids=[second.conversation_id])
+    assert "policy.pdf | drive | My Drive | 2026-08-01 | policy-12345678" in report
+    assert "not recorded" not in report
+
+
+def test_a_search_summary_keeps_both_term_sets():
+    summary = summarize_tool(
+        "search_items_gmail",
+        {"query": "car insurance"},
+        {
+            "searches": [
+                {"terms": "car insurance", "items": [{"name": "ticket", "matched_because": "Matched only in the full text."}]},
+                {"terms": "ביטוח OR פוליסה", "items": [{"name": "policy", "matched_because": "Matched in the name."}]},
+            ],
+            "expanded_terms": ["ביטוח", "פוליסה"],
+        },
+    )
+    assert summary["sets"][0]["terms"] == "car insurance"
+    assert summary["sets"][1]["terms"] == "ביטוח OR פוליסה"
+    assert summary["expansion"] == ["ביטוח", "פוליסה"]
+    assert summary["hebrew_query"] is True
+    assert summary["count"] == 2
 
 
 def test_redaction_hides_a_key_and_a_password():

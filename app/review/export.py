@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.core.run_log import costs_by_model
 from app.db.models import (
     AgentRun,
     Conversation,
@@ -212,6 +213,15 @@ async def _thread(session, conversation: Conversation, runs: list[AgentRun], mes
         lines.append(f"Run {run.id}. Started {_show(run.started_at, zone)}. Finished {_show(run.finished_at, zone)}.")
         lines.append(f"Status {run.status}. Error {run.error or 'none'}. Parent run {run.parent_run_id or 'none'}.")
         lines.append(f"Cost {_money(run.cost)}. Model duration {run.model_duration_ms if run.model_duration_ms is not None else 'unknown'} ms.")
+        priced = costs_by_model(calls)
+        if priced:
+            parts = [
+                f"{item['model']} {'missing' if item['cost'] is None else _money(item['cost'])}"
+                for item in priced
+            ]
+            lines.append("Cost by model: " + ", ".join(parts) + ".")
+        else:
+            lines.append("Cost by model: none.")
         lines.append("")
         lines.append("User message:")
         lines.append("")
@@ -269,6 +279,15 @@ async def _thread(session, conversation: Conversation, runs: list[AgentRun], mes
             lines.append(
                 f"  history messages {call.history_messages}, characters {call.history_chars}; compacted tool results {call.compacted_results}; full tool results {call.full_results}"
             )
+            stored = call.compacted_history
+            if stored is None:
+                lines.append("  compacted history: not stored")
+            elif not str(stored).strip():
+                lines.append("  compacted history: none")
+            else:
+                lines.append("  compacted history:")
+                for line in str(stored).splitlines():
+                    lines.append(f"    {line}")
             lines.append(f"  tools: {', '.join(call.tool_names or [])}")
             lines.append(f"  rules {call.rules_hash} instructions {call.instructions_hash}")
             lines.append(f"  response {call.response_kind}; finish {call.finish_reason}; safety {call.safety or 'none'}")

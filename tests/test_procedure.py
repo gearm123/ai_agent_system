@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.registry import Registry, ToolSpec
-from app.core.runner import run_agent
+from app.core.runner import run_agent, strip_reply
 from app.db.models import AgentRun, Message
 from app.db.repositories import create_conversation
 from app.llm.gemini_client import GeminiClient
@@ -262,6 +262,136 @@ async def test_an_absence_after_a_search_is_the_reply(session):
     )
     assert len(gemini.calls) == 2
     assert result.reply == "I cannot find a policy number."
+
+
+@pytest.mark.asyncio
+async def test_not_found_inside_the_wording_is_not_an_absence(session):
+    gemini = FakeGemini([
+        text_response("The policy number was not found."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What is my car insurance policy number?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 1
+    assert result.reply == "The policy number was not found."
+
+
+@pytest.mark.asyncio
+async def test_a_hebrew_absence_without_a_search_gets_one_more_call(session):
+    gemini = FakeGemini([
+        text_response("לא מצאתי מספר פוליסה."),
+        text_response("מספר הפוליסה הוא 4401."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="מה מספר פוליסת ביטוח הרכב שלי?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert "You haven't searched yet. Search the relevant sources first, then answer." in gemini.calls[1]["system_instruction"]
+    assert result.reply == "מספר הפוליסה הוא 4401."
+
+
+@pytest.mark.asyncio
+async def test_a_read_counts_as_having_looked(session):
+    async def read(ctx, **kwargs):
+        return {"name": "thesis.ipynb", "text": "FileNotFoundError: the path was not found"}
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="read_item_drive",
+        description="Read",
+        parameters={"type": "object", "properties": {"item_id": {"type": "string"}}},
+        implementation=read,
+    ))
+    gemini = FakeGemini([
+        call_response("read_item_drive", {"item_id": "nb-12345678"}),
+        text_response("I couldn't find a policy number. The notebook raises FileNotFoundError."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("read_item_drive"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What is my car insurance policy number?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert "FileNotFoundError" in result.reply
+
+
+@pytest.mark.asyncio
+async def test_an_expanded_hebrew_search_is_not_retried(session):
+    async def search(ctx, **kwargs):
+        return {
+            "searches": [
+                {"terms": "car insurance", "items": [{"name": "ticket", "matched_because": "Matched only in the full text."}]},
+                {"terms": "ביטוח OR פוליסה", "items": [{"name": "policy", "matched_because": "Matched only in the full text."}]},
+            ],
+            "expanded_terms": ["ביטוח", "פוליסה"],
+        }
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="search_items_notes",
+        description="Search",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+        implementation=search,
+    ))
+    gemini = FakeGemini([
+        call_response("search_items_notes", {"query": "car insurance"}),
+        text_response("Both searches were only loose matches."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("search_items_notes"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What is my car insurance policy number?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert "Retry the search with Hebrew terms" not in gemini.calls[1]["system_instruction"]
+    assert result.reply == "Both searches were only loose matches."
 
 
 @pytest.mark.asyncio
@@ -649,6 +779,97 @@ async def test_gemini_retries_rate_limits_then_fails_cleanly(monkeypatch):
             temperature=0,
         )
     assert once.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_choice_between_items_is_not_an_offer_to_act(session):
+    gemini = FakeGemini([
+        text_response("Would you like me to read the PDF resume or the Google Doc resume?"),
+        text_response("This second call should not happen."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="Which resume should I use?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 1
+    assert "PDF resume or the Google Doc resume" in result.reply
+
+
+@pytest.mark.asyncio
+async def test_an_inability_with_no_tools_asks_for_a_search(session):
+    gemini = FakeGemini([
+        text_response("I don't have access to Gmail."),
+        text_response("The latest thread is the invoice from Alumco."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What did Alumco email me?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert "You haven't searched yet. Search the relevant sources first, then answer." in gemini.calls[1]["system_instruction"]
+    assert result.reply == "The latest thread is the invoice from Alumco."
+
+
+@pytest.mark.asyncio
+async def test_an_inability_that_is_not_absence_still_asks_for_a_search(session):
+    gemini = FakeGemini([
+        text_response("I'm unable to open the calendar."),
+        text_response("The next meeting is on Monday."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="When is my next meeting?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert "Search your connected sources before answering." in gemini.calls[1]["system_instruction"]
+    assert result.reply == "The next meeting is on Monday."
+
+
+def test_a_visible_reply_drops_internal_and_drive_ids():
+    from app.core.runner import _reply_ids
+
+    token = _reply_ids.set({"nb-12345678"})
+    try:
+        cleaned = strip_reply("Opened notes.ipynb (nb-12345678) and item_2026-08-28_notebook_3 and 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms.")
+    finally:
+        _reply_ids.reset(token)
+    assert "nb-12345678" not in cleaned
+    assert "item_2026-08-28_notebook_3" not in cleaned
+    assert "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms" not in cleaned
+    assert "notes.ipynb" in cleaned
 
 
 class _Flaky:

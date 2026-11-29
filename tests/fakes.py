@@ -56,6 +56,7 @@ class FakeGemini:
         self.responses = list(responses or [])
         self.extract_responses = list(extracts or [])
         self.calls: list[dict[str, Any]] = []
+        self.expand_calls: list[str] = []
         self.embed_calls: list[dict[str, Any]] = []
         self.extract_calls: list[dict[str, Any]] = []
         self.on_generate = on_generate
@@ -70,6 +71,11 @@ class FakeGemini:
         if isinstance(response, BaseException):
             raise response
         return response
+
+    async def expand_terms(self, query: str) -> Any:
+        """A scripted chat response is not an expansion. Tests opt in by replacing this."""
+        self.expand_calls.append(query)
+        return SimpleNamespace(text="[]", candidates=[], usage_metadata=None)
 
     async def embed(self, text: str, task_type: str | None = None) -> list[float]:
         self.embed_calls.append({"text": text, "task_type": task_type})

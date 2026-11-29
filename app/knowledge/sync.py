@@ -140,7 +140,8 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
     changed = 0
     processed = 0
     failed = 0
-    model = settings.gemini_summary_model or settings.gemini_model
+    summary_model = settings.gemini_summary_model
+    folder_model = settings.gemini_folder_model
     await _touch(session, customer_id, source, found, processed, failed, started)
     for entry in entries:
         if source == "drive":
@@ -248,7 +249,7 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                     content_hash=digest,
                 )
             elif need_catalog:
-                described = await describe_item(gemini, model, item, text, image, mime)
+                described = await describe_item(gemini, summary_model, item, text, image, mime)
                 if not described.get("generated"):
                     if getattr(gemini, "structured_extract", None) is None:
                         described = _plain_entry(item)
@@ -324,7 +325,7 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
     if not seen and (existing or known) and not processed:
         outcome = "failed"
     try:
-        await build_source_map(session, gemini, model, customer_id, source, outcome)
+        await build_source_map(session, gemini, folder_model, customer_id, source, outcome)
     except Exception:
         logger.warning("Source map failed for %s %s", customer_id, source, exc_info=True)
     result = {

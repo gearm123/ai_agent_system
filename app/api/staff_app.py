@@ -16,9 +16,11 @@ from app.companies import load_company, overlay, save_company_config
 from app.core.approvals import approval_conversation_ids, reject_approval, user_conversation_id
 from app.core.approval_auth import authorize_approval, authorize_reject
 from app.core.runner import run_agent
+from app.core.run_log import costs_by_model
 from app.db.models import (
     AgentRun,
     Approval,
+    GeminiCall,
     ApprovalPolicy,
     Conversation,
     Customer,
@@ -59,9 +61,6 @@ from app.staff.sessions import request_is_https, revoke_user_sessions
 from app.widgets import frame_ancestors, new_identity_secret, new_public_key, seal_secret
 
 router = APIRouter(dependencies=[Depends(identify)])
-
-INPUT_PER_MILLION = 0.15
-OUTPUT_PER_MILLION = 0.60
 
 
 class NewChat(BaseModel):
@@ -694,8 +693,18 @@ async def report_runs(
     if end:
         stmt = stmt.where(AgentRun.started_at <= end)
     stmt = stmt.order_by(AgentRun.started_at.desc()).limit(100)
+    found = list((await session.execute(stmt)).all())
+    by_run: dict[str, list] = {}
+    run_ids = [run.id for run, _owner in found]
+    if run_ids:
+        calls = (
+            await session.execute(select(GeminiCall).where(GeminiCall.run_id.in_(run_ids)).order_by(GeminiCall.call_number))
+        ).scalars().all()
+        for call in calls:
+            by_run.setdefault(call.run_id, []).append(call)
     rows = []
-    for run, owner in (await session.execute(stmt)).all():
+    for run, owner in found:
+        models = costs_by_model(by_run.get(run.id, []))
         rows.append(
             {
                 "id": run.id,
@@ -708,6 +717,8 @@ async def report_runs(
                 "output_tokens": run.output_tokens or 0,
                 "thinking_tokens": run.thinking_tokens or 0,
                 "cached_tokens": run.cached_tokens or 0,
+                "cost": run.cost,
+                "models": models,
                 "error": run.error or "",
                 "started_at": run.started_at.isoformat() if run.started_at else "",
             }
@@ -735,46 +746,58 @@ async def report_usage(
 ) -> dict:
     actor, _user = await _ready(request, session, "reports")
     start, end = _month_bounds(month)
-    stmt = (
-        select(
-            AgentRun.agent_name,
-            func.coalesce(func.sum(AgentRun.input_tokens), 0),
-            func.coalesce(func.sum(AgentRun.output_tokens), 0),
-            func.coalesce(func.sum(AgentRun.thinking_tokens), 0),
-            func.count(AgentRun.id),
-        )
-        .where(
-            AgentRun.customer_id == actor.customer_id,
-            AgentRun.started_at >= start,
-            AgentRun.started_at < end,
-        )
-        .group_by(AgentRun.agent_name)
+    calls = list(
+        (
+            await session.execute(
+                select(GeminiCall)
+                .join(AgentRun, AgentRun.id == GeminiCall.run_id)
+                .where(
+                    AgentRun.customer_id == actor.customer_id,
+                    GeminiCall.started_at >= start,
+                    GeminiCall.started_at < end,
+                )
+            )
+        ).scalars().all()
     )
+    run_agents = {
+        run_id: name
+        for run_id, name in (
+            await session.execute(
+                select(AgentRun.id, AgentRun.agent_name).where(
+                    AgentRun.customer_id == actor.customer_id,
+                    AgentRun.started_at >= start,
+                    AgentRun.started_at < end,
+                )
+            )
+        ).all()
+    }
+    by_model: dict[str, list] = {}
+    by_agent: dict[str, list] = {}
+    for call in calls:
+        by_model.setdefault(call.model, []).append(call)
+        by_agent.setdefault(run_agents.get(call.run_id, ""), []).append(call)
+    models = []
+    for grouped in by_model.values():
+        models.extend(costs_by_model(grouped))
+    models.sort(key=lambda item: item["model"])
     agents = []
-    input_total = 0
-    output_total = 0
-    thinking_total = 0
-    for name, inputs, outputs, thinking, count in (await session.execute(stmt)).all():
-        inputs = int(inputs or 0)
-        outputs = int(outputs or 0)
-        thinking = int(thinking or 0)
-        input_total += inputs
-        output_total += outputs
-        thinking_total += thinking
-        billed_output = outputs + thinking
-        cost = inputs / 1_000_000 * INPUT_PER_MILLION + billed_output / 1_000_000 * OUTPUT_PER_MILLION
+    for name, grouped in sorted(by_agent.items()):
+        summary = costs_by_model(grouped)
+        known = all(item["cost"] is not None for item in summary)
         agents.append(
             {
                 "agent_name": name,
-                "runs": int(count or 0),
-                "input_tokens": inputs,
-                "output_tokens": outputs,
-                "thinking_tokens": thinking,
-                "estimated_cost": round(cost, 4),
+                "runs": len({call.run_id for call in grouped}),
+                "input_tokens": sum(item["input_tokens"] for item in summary),
+                "output_tokens": sum(item["output_tokens"] for item in summary),
+                "thinking_tokens": sum(item["thinking_tokens"] for item in summary),
+                "estimated_cost": None if not known else round(sum(item["cost"] or 0 for item in summary), 6),
+                "models": summary,
             }
         )
-    total = input_total / 1_000_000 * INPUT_PER_MILLION + (output_total + thinking_total) / 1_000_000 * OUTPUT_PER_MILLION
-    return {"month": start.strftime("%Y-%m"), "agents": agents, "estimated_cost": round(total, 4)}
+    known_total = all(item["cost"] is not None for item in models)
+    total = None if not known_total else round(sum(item["cost"] or 0 for item in models), 6)
+    return {"month": start.strftime("%Y-%m"), "agents": agents, "models": models, "estimated_cost": total}
 
 
 def _month_bounds(month: str) -> tuple[datetime, datetime]:

@@ -1,12 +1,12 @@
 """Agent configuration. Each dict is model, instructions, tools, and data_sources.
 
-The model value is not sent inside the Gemini prompt. The runner uses it only to choose which Gemini model receives the call. data_sources names the company sources this agent may use. The runner adds search_items, list_items, read_item, read_items and find_in_item for each of those sources, with the source in the tool name. It adds search_knowledge only when that source already has embeddings.
+The model value is not sent inside the Gemini prompt. Conversation calls use this model when it is set, and GEMINI_MODEL otherwise. data_sources names the company sources this agent may use. The runner adds search_items, list_items, read_item, read_items and find_in_item for each of those sources, with the source in the tool name. It adds search_knowledge only when that source already has embeddings.
 """
 
 OFFICE_ASSISTANT = {
     "model": "gemini-2.5-flash",
     "instructions": """You are the office assistant for {company_name}. {company_description}.
-You answer only with the tools declared for this call. If a source or a record tool is not declared, say you do not have access to it. Do not search a different source for it.
+If the user asks about a specific system you are not connected to, say you don't have access. For any information request, first search your connected sources.
 
 How you work:
 1. Restate the question and choose a tool you actually have.
@@ -14,7 +14,8 @@ How you work:
 3. Answer from those tools, including an assessment when the user asks for one. Do not hand the question to another agent.
 4. If a tool returns an error, retry once with a corrected call or say the result plainly. Do not narrate the mistake or fill the gap with a guess.
 5. Save a note only when the user states a durable fact, such as a preferred carrier or a standing instruction. One sentence. Do not save chatter.
-6. Call escalate_to_human only when the user explicitly asks for a person. If you can't do something because a tool or source isn't available, say so plainly. Don't offer to escalate to a human for that.
+6. When the user wants a reminder, call create_reminder and tell them the due date you stored. Use list_reminders when they ask what is already scheduled.
+7. Call escalate_to_human only when the user explicitly asks for a person. If you can't do something because a tool or source isn't available, say so plainly. Don't offer to escalate to a human for that.
 
 Output:
 - Lead with the answer.
@@ -36,6 +37,8 @@ Good answer (Hebrew): "thesis_pipeline.ipynb נמצא ב-Drive, מתאריך 202
         "save_note",
         "search_notes",
         "calculate",
+        "create_reminder",
+        "list_reminders",
         "escalate_to_human",
     ],
     "data_sources": ["drive", "uploads", "gmail", "google_calendar", "outlook_calendar"],

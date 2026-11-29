@@ -158,7 +158,10 @@ def parameters(operation: str, sources: list[str]) -> dict:
         return {
             "type": "object",
             "properties": {
-                "item_id": {"type": "string"},
+                "item_id": {
+                    "type": "string",
+                    "description": "The item_id from an earlier result, or the item's name.",
+                },
                 "query": {
                     "type": "string",
                     "description": "Short terms as they appear in the file, e.g. lr, learning_rate, loss, criterion.",
@@ -175,7 +178,10 @@ def parameters(operation: str, sources: list[str]) -> dict:
         return {
             "type": "object",
             "properties": {
-                "item_id": {"type": "string"},
+                "item_id": {
+                    "type": "string",
+                    "description": "The item_id from an earlier result, or the item's name.",
+                },
                 "offset": {"type": "integer", "description": "Character offset. Use continue_from from the previous read."},
                 "max_chars": {"type": "integer", "description": "Optional limit, default 15000. A full read can return up to 80000."},
                 "full": {"type": "boolean", "description": "Read the whole file, up to 80000 characters."},
@@ -185,7 +191,12 @@ def parameters(operation: str, sources: list[str]) -> dict:
     return {
         "type": "object",
         "properties": {
-            "item_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+            "item_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": 5,
+                "description": "Item ids from earlier results, or item names.",
+            },
         },
         "required": ["item_ids"],
     }

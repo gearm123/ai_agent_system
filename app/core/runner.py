@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
 
@@ -17,6 +18,7 @@ from app.core.approvals import queue_approval, summarize_action
 from app.core.context_builder import insert_data_sources, instruction_sections, load_notes, section_sizes
 from app.core.run_log import (
     logged_tokens,
+    next_call_number,
     record_event,
     record_gemini_call,
     record_tool_call,
@@ -60,6 +62,9 @@ from app.tools.input_documents import prepare_documents
 from app.logging_config import conversation_id_var, run_id_var
 
 logger = logging.getLogger(__name__)
+_reply_ids: ContextVar[set[str] | None] = ContextVar("reply_ids", default=None)
+_DRIVE_ID = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{28,}(?![A-Za-z0-9_-])")
+_MADE_UP_ID = re.compile(r"\bitem_[A-Za-z0-9_.:-]{4,}\b", re.IGNORECASE)
 
 SECRET_KEYS = {
     "password",
@@ -158,6 +163,8 @@ async def run_agent(
     call_usage: list[dict[str, int | None]] = []
     saw_usage = False
     reply = ""
+    seen_ids: set[str] = set()
+    ids_token = _reply_ids.set(seen_ids)
     status = "completed"
     error: str | None = None
     prompt_snapshot = None
@@ -206,7 +213,8 @@ async def run_agent(
             extended = False
             follow_up: str | None = None
             nudge: str | None = None
-            searched = False
+            looked = False
+            used_tools = False
             weak_search = False
             strong_search = False
             hebrew_query = False
@@ -242,7 +250,7 @@ async def run_agent(
                 note_ids: list[str],
             ) -> Any:
                 nonlocal call_number, final_call
-                call_number += 1
+                call_number = await next_call_number(session, run.id)
                 final_call = call_number
                 if history.get("compacted_results"):
                     await event(
@@ -255,8 +263,9 @@ async def run_agent(
                     )
                 started_at = utcnow()
                 started = time.perf_counter()
+                chat_model = agent.model or settings.gemini_model
                 response = await gemini.generate(
-                    model=agent.model or settings.gemini_model,
+                    model=chat_model,
                     system_instruction=system_instruction,
                     contents=contents,
                     declarations=declarations,
@@ -273,7 +282,7 @@ async def run_agent(
                     started_at=started_at,
                     finished_at=utcnow(),
                     duration_ms=duration_ms,
-                    model=agent.model or settings.gemini_model,
+                    model=chat_model,
                     temperature=None,
                     thinking_budget=None,
                     tokens=logged_tokens(response),
@@ -291,7 +300,7 @@ async def run_agent(
                     trigger=trigger,
                     request_body=request_document(
                         settings=bound,
-                        model=agent.model or settings.gemini_model,
+                        model=chat_model,
                         temperature=None,
                         thinking_budget=None,
                         tool_mode="automatic_function_calling_disabled",
@@ -305,6 +314,8 @@ async def run_agent(
                     await event("note_used", {"call_number": call_number, "note_ids": note_ids})
                 return response
 
+            for old in await list_messages(session, conversation.id):
+                remember_ids(seen_ids, getattr(old, "content", None))
             for step in range(agent.max_steps):
                 if input_tokens >= bound.input_token_budget:
                     reply = (
@@ -454,7 +465,7 @@ async def run_agent(
                     and bool(reply)
                     and not continue_promise
                     and not extended
-                    and not searched
+                    and not looked
                     and step + 1 < agent.max_steps
                     and _claims_absence(reply)
                 )
@@ -469,7 +480,23 @@ async def run_agent(
                     and not hebrew_query
                     and step + 1 < agent.max_steps
                 )
-                notice = "" if continue_promise or continue_absence or continue_hebrew or calls or not reply else _coverage_notice(coverage)
+                continue_lookup = (
+                    not calls
+                    and bool(reply)
+                    and not continue_promise
+                    and not continue_absence
+                    and not continue_hebrew
+                    and not extended
+                    and not used_tools
+                    and not _asks_to_choose(reply)
+                    and step + 1 < agent.max_steps
+                    and (
+                        _expresses_inability(reply)
+                        or (_conditional_offer(reply) and not _announces_action(reply))
+                    )
+                )
+                extra = continue_promise or continue_absence or continue_hebrew or continue_lookup
+                notice = "" if extra or calls or not reply else _coverage_notice(coverage)
                 if notice:
                     await event("partial_read", {"text": notice})
                     reply = f"{reply}\n\n{notice}".strip()
@@ -477,17 +504,20 @@ async def run_agent(
                 for item in neutral:
                     if item.type == "text" and not str(item.content.get("text") or "").strip():
                         continue
-                    if item.type == "text" and (continue_promise or continue_absence or continue_hebrew or notice):
+                    if item.type == "text" and (extra or notice):
                         continue
+                    content = item.content
+                    if item.type == "text":
+                        content = {**content, "text": strip_reply(str(content.get("text") or ""))}
                     await add_message(
                         session,
                         conversation_id=conversation.id,
                         run_id=run.id,
                         role=item.role,
                         type=item.type,
-                        content=item.content,
+                        content=content,
                     )
-                if continue_promise or continue_absence or continue_hebrew:
+                if extra:
                     for item in neutral:
                         if item.type != "text" or not str(item.content.get("text") or "").strip():
                             continue
@@ -507,15 +537,20 @@ async def run_agent(
                         pending_trigger = "absence"
                         nudge_text = "You haven't searched yet. Search the relevant sources first, then answer."
                         nudge = nudge_text
-                    else:
+                    elif continue_hebrew:
                         pending_trigger = "hebrew_retry"
                         nudge_text = "Retry the search with Hebrew terms before answering."
+                        nudge = nudge_text
+                    else:
+                        pending_trigger = "search_first"
+                        nudge_text = "Search your connected sources before answering."
                         nudge = nudge_text
                     await event("extra_call", {"trigger": pending_trigger, "system_note": nudge_text})
                     extended = True
                 elif notice and reply:
                     await _visible(session, conversation.id, run.id, reply)
                 if calls:
+                    used_tools = True
                     ctx = _tool_context(
                         agent=agent,
                         settings=bound,
@@ -543,10 +578,10 @@ async def run_agent(
                     )
                     for call, (result, approval_id, clean_args, duration_ms, started_at, finished_at, sent_chars, truncated_for_model) in zip(calls, outcomes, strict=True):
                         call_name = str(call.content.get("name") or "")
-                        if call_name.startswith(("search_items", "search_knowledge", "list_items", "find_in_item")):
-                            searched = True
+                        if _counts_as_looked(call_name):
+                            looked = True
                         if call_name.startswith(("search_items", "search_knowledge")):
-                            if _has_hebrew(str(clean_args.get("query") or "")):
+                            if _has_hebrew(str(clean_args.get("query") or "")) or _expanded_hebrew(result):
                                 hebrew_query = True
                             strength = _search_strength(result)
                             if strength == "weak":
@@ -570,6 +605,7 @@ async def run_agent(
                                     "approval_ids": list(result.get("approval_ids") or []),
                                 }
                             )
+                        remember_ids(seen_ids, result)
                         _remember_read(coverage, call_name, clean_args, result)
                         steps.append(
                             StepSummary(
@@ -646,7 +682,7 @@ async def run_agent(
                         break
                     continue
 
-                if continue_promise or continue_absence or continue_hebrew:
+                if extra:
                     continue
                 if not reply:
                     reply = "I could not produce a reply for this request. Please try again."
@@ -707,9 +743,11 @@ async def run_agent(
             prompt_snapshot=prompt_snapshot,
         )
         logger.info("Run finished status=%s steps=%s", status, len(steps))
+        reply = strip_reply(reply)
         current_company.reset(company_token)
         run_id_var.reset(run_token)
         conversation_id_var.reset(conversation_token)
+        _reply_ids.reset(ids_token)
     return RunResult(
         conversation_id=conversation.id,
         run_id=run.id,
@@ -958,7 +996,45 @@ def _announced_action(reply: str) -> str | None:
 
 
 def _announces_action(reply: str) -> bool:
-    return _announced_action(reply) is not None
+    return _announced_action(reply) is not None and not _asks_to_choose(reply)
+
+
+_FILE_SIDE = re.compile(
+    r"\b(?:[\w.-]+\.(?:pdf|docx?|xlsx?|txt|ipynb|csv)|pdf|docx?|google doc|resume|notebook|document|file)\b",
+    re.IGNORECASE,
+)
+
+
+def _asks_to_choose(reply: str) -> bool:
+    """The reply asks the user to pick between specific items, so it is not an offer to act."""
+    text = reply or ""
+    if " or " not in text.lower():
+        return False
+    if re.search(r"\bwhich\b", text, re.IGNORECASE):
+        return True
+    left, right = re.split(r"\bor\b", text, maxsplit=1, flags=re.IGNORECASE)
+    return _FILE_SIDE.search(left) is not None and _FILE_SIDE.search(right) is not None
+
+
+_INABILITY = re.compile(
+    r"\b(?:do not have access|don't have access|dont have access|"
+    r"not connected|no access|cannot access|can't access|cant access|"
+    r"unable to|i cannot\b|i can't\b|i cant\b|i'm unable|i am unable|"
+    r"isn't connected|is not connected|i do not have|i don't have)\b",
+    re.IGNORECASE,
+)
+_CONDITIONAL_OFFER = re.compile(
+    r"\b(?:if you (?:want|would like|need|wish)|shall I|should I|let me know if)\b",
+    re.IGNORECASE,
+)
+
+
+def _expresses_inability(reply: str) -> bool:
+    return _INABILITY.search(reply or "") is not None
+
+
+def _conditional_offer(reply: str) -> bool:
+    return _CONDITIONAL_OFFER.search(reply or "") is not None
 
 
 def _is_offer(reply: str) -> bool:
@@ -969,12 +1045,17 @@ def _is_offer(reply: str) -> bool:
 
 
 _ABSENCE = re.compile(
-    r"\b(?:not found|wasn't found|was not found|were not found|weren't found|"
-    r"isn't available|is not available|not available|unavailable|"
-    r"cannot find|can't find|could not find|couldn't find|"
-    r"cannot be found|can't be found|could not be found)\b",
+    r"(?:i couldn't find|i could not find|i can't\b|i cannot\b|"
+    r"i don't have access|i do not have access|לא מצאתי)",
     re.IGNORECASE,
 )
+
+
+def _counts_as_looked(name: str) -> bool:
+    """A search, list, read, find, or describe call has already looked at a source."""
+    return name == "describe_source" or name.startswith(
+        ("search_items", "search_knowledge", "list_items", "read_item", "find_in_item")
+    )
 
 
 def _claims_absence(reply: str) -> bool:
@@ -985,11 +1066,38 @@ def _has_hebrew(text: str) -> bool:
     return any("\u0590" <= char <= "\u05FF" for char in text or "")
 
 
+def _expanded_hebrew(result: dict) -> bool:
+    if not isinstance(result, dict):
+        return False
+    parts: list[str] = []
+    terms = result.get("expanded_terms")
+    if isinstance(terms, list):
+        parts.extend(str(term) for term in terms)
+    elif isinstance(terms, str):
+        parts.append(terms)
+    for group in result.get("searches") or []:
+        if isinstance(group, dict):
+            parts.append(str(group.get("terms") or ""))
+    return _has_hebrew(" ".join(parts))
+
+
+def _search_items(result: dict) -> list | None:
+    groups = result.get("searches")
+    if isinstance(groups, list):
+        items: list = []
+        for group in groups:
+            if isinstance(group, dict) and isinstance(group.get("items"), list):
+                items.extend(group["items"])
+        return items
+    found = result.get("items")
+    return found if isinstance(found, list) else None
+
+
 def _search_strength(result: dict) -> str | None:
     """Weak when a search is empty or every hit is only in the full text."""
     if not isinstance(result, dict) or result.get("error"):
         return None
-    items = result.get("items")
+    items = _search_items(result)
     if not isinstance(items, list):
         return None
     if not items or all(
@@ -1180,6 +1288,7 @@ def _short(result: dict[str, Any]) -> str:
 
 async def _visible(session: AsyncSession, conversation_id: str, run_id: str, reply: str) -> None:
     """A reply that includes a line added by the runner. Stored as the answer, not a notice."""
+    reply = strip_reply(reply)
     await add_message(
         session,
         conversation_id=conversation_id,
@@ -1190,7 +1299,37 @@ async def _visible(session: AsyncSession, conversation_id: str, run_id: str, rep
     )
 
 
+def remember_ids(found: set[str], payload: Any) -> None:
+    if isinstance(payload, dict):
+        item_id = str(payload.get("item_id") or "")
+        if len(item_id) >= 8:
+            found.add(item_id)
+        for value in payload.values():
+            remember_ids(found, value)
+    elif isinstance(payload, list):
+        for value in payload:
+            remember_ids(found, value)
+    elif isinstance(payload, str):
+        found.update(_DRIVE_ID.findall(payload))
+        found.update(_MADE_UP_ID.findall(payload))
+
+
+def strip_reply(text: str) -> str:
+    """Remove internal item ids and Drive-style ids from a reply the user will see."""
+    cleaned = text or ""
+    known = _reply_ids.get() or set()
+    for item_id in sorted((item for item in known if len(item) >= 8), key=len, reverse=True):
+        cleaned = cleaned.replace(item_id, "")
+    cleaned = _MADE_UP_ID.sub("", cleaned)
+    cleaned = _DRIVE_ID.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" *\n *", "\n", cleaned)
+    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    return cleaned.strip()
+
+
 async def _say(session: AsyncSession, conversation_id: str, run_id: str, reply: str) -> None:
+    reply = strip_reply(reply)
     await add_message(
         session,
         conversation_id=conversation_id,

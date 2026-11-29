@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
-from app.db.models import AgentRun, Conversation, MemoryNote, Message
+from app.db.models import AgentRun, Conversation, GeminiCall, MemoryNote, Message, RunEvent, ToolCallRecord, utcnow
 from app.db.repositories import (
     add_message,
     create_conversation,
@@ -18,6 +18,10 @@ from tests.support.factory import seed_companies
 
 @pytest.mark.asyncio
 async def test_one_chat_is_deleted_and_the_other_stays(session):
+    await session.commit()
+    connection = await session.connection()
+    await connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+    assert (await session.execute(text("PRAGMA foreign_keys"))).scalar() == 1
     await seed_companies(session)
     kept = await create_conversation(
         session, customer_id="acme_test", agent_name="office-assistant", user_id="dana", trigger="chat", title="keep"
@@ -38,6 +42,27 @@ async def test_one_chat_is_deleted_and_the_other_stays(session):
         session, customer_id="acme_test", agent_name="office-assistant", conversation_id=gone.id, trigger="chat"
     )
     await add_message(session, conversation_id=gone.id, run_id=run.id, role="user", type="text", content={"text": "hi"})
+    now = utcnow()
+    session.add(
+        GeminiCall(
+            run_id=run.id,
+            conversation_id=gone.id,
+            call_number=1,
+            started_at=now,
+            finished_at=now,
+            model="gemini-2.5-flash",
+        )
+    )
+    session.add(
+        ToolCallRecord(
+            run_id=run.id,
+            conversation_id=gone.id,
+            name="search_items_drive",
+            started_at=now,
+            finished_at=now,
+        )
+    )
+    session.add(RunEvent(run_id=run.id, conversation_id=gone.id, seq=1, kind="final_reply", created_at=now))
     session.add(
         MemoryNote(customer_id="acme_test", agent_name="office-assistant", user_id="dana", content="Dana prefers email.")
     )
@@ -55,6 +80,9 @@ async def test_one_chat_is_deleted_and_the_other_stays(session):
     assert await session.get(Conversation, kept.id) is not None
     assert (await session.execute(select(Message).where(Message.conversation_id == gone.id))).scalars().all() == []
     assert await session.get(AgentRun, run.id) is None
+    assert (await session.execute(select(GeminiCall).where(GeminiCall.conversation_id == gone.id))).scalars().all() == []
+    assert (await session.execute(select(ToolCallRecord).where(ToolCallRecord.conversation_id == gone.id))).scalars().all() == []
+    assert (await session.execute(select(RunEvent).where(RunEvent.conversation_id == gone.id))).scalars().all() == []
     notes = (await session.execute(select(MemoryNote))).scalars().all()
     assert [note.content for note in notes] == ["Dana prefers email."]
 

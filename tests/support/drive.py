@@ -92,15 +92,11 @@ def _query_matches(item: dict, query: str) -> bool:
         return False
     if "folder-invoices" in query and item.get("folder_id") != "folder-invoices":
         return False
-    needle = ""
-    for marker in ("fullText contains '", "name contains '"):
-        if marker in query:
-            needle = query.split(marker, 1)[1].split("'", 1)[0]
-            break
-    if not needle:
+    needles = re.findall(r"(?:fullText|name) contains '([^']*)'", query)
+    if not needles:
         return True
     haystack = f"{item.get('name') or ''} {item.get('text') or ''}".lower()
-    return needle.lower() in haystack
+    return any(needle.lower() in haystack for needle in needles)
 
 
 def install(monkeypatch) -> None:

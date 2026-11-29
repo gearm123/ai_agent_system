@@ -85,7 +85,7 @@ async def _extract(ctx: ToolContext, file_id: str, schema: type) -> dict:
         mime = "text/plain"
     try:
         fields = await ctx.gemini.structured_extract(
-            model=ctx.settings.gemini_model,
+            model=ctx.settings.gemini_extract_model,
             prompt=PROMPT,
             schema=schema,
             data=data,

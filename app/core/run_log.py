@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -31,6 +31,8 @@ DEFAULT_PRICES: dict[str, tuple[float, float, float]] = {
     "gemini-2.5-flash": (0.30, 0.03, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.01, 0.40),
     "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
+    # Embeddings bill input only. Output is not charged. Cached input is not published, so it follows the tenth-of-input ratio.
+    "gemini-embedding-001": (0.15, 0.015, 0.0),
 }
 
 _SECRET = re.compile(
@@ -111,6 +113,49 @@ def response_facts(response: Any, neutral: list[Any]) -> tuple[str, str, list[st
                 category = getattr(rating, "category", "")
                 flags.append(str(getattr(category, "name", category) or "blocked"))
     return kind, finish, flags
+
+
+def costs_by_model(calls: list) -> list[dict]:
+    """One row per model in a run. Cost is missing when any of that model's calls has no price."""
+    buckets: dict[str, dict] = {}
+    for call in calls:
+        name = str(getattr(call, "model", "") or "")
+        row = buckets.setdefault(
+            name,
+            {
+                "model": name,
+                "calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "thinking_tokens": 0,
+                "cached_tokens": 0,
+                "cost": 0.0,
+                "cost_known": True,
+            },
+        )
+        row["calls"] += 1
+        if getattr(call, "cost", None) is None or getattr(call, "input_tokens", None) is None:
+            row["cost_known"] = False
+            continue
+        row["input_tokens"] += int(call.input_tokens or 0)
+        row["output_tokens"] += int(call.output_tokens or 0)
+        row["thinking_tokens"] += int(call.thinking_tokens or 0)
+        row["cached_tokens"] += int(call.cached_tokens or 0)
+        row["cost"] += float(call.cost or 0)
+    listed = []
+    for row in buckets.values():
+        listed.append(
+            {
+                "model": row["model"],
+                "calls": row["calls"],
+                "input_tokens": row["input_tokens"],
+                "output_tokens": row["output_tokens"],
+                "thinking_tokens": row["thinking_tokens"],
+                "cached_tokens": row["cached_tokens"],
+                "cost": None if not row["cost_known"] else round(row["cost"], 6),
+            }
+        )
+    return listed
 
 
 def call_cost(tokens: dict[str, int | None], price: ModelPrice | None) -> float | None:
@@ -217,6 +262,13 @@ def _plain_contents(contents: list[Any]) -> list[dict]:
     return plain
 
 
+async def next_call_number(session: AsyncSession, run_id: str) -> int:
+    current = await session.scalar(
+        select(func.max(GeminiCall.call_number)).where(GeminiCall.run_id == run_id)
+    )
+    return int(current or 0) + 1
+
+
 async def record_gemini_call(
     session: AsyncSession,
     *,
@@ -231,7 +283,7 @@ async def record_gemini_call(
     thinking_budget: int | None,
     tokens: dict[str, int | None],
     sections: dict[str, int],
-    history: dict[str, int],
+    history: dict[str, Any],
     tool_names: list[str],
     rules_text: str,
     instructions_text: str,
@@ -284,6 +336,7 @@ async def record_gemini_call(
         history_chars=int(history.get("history_chars") or 0),
         compacted_results=int(history.get("compacted_results") or 0),
         full_results=int(history.get("full_results") or 0),
+        compacted_history=str(history.get("compacted_text") or ""),
         tool_names=list(tool_names),
         rules_hash=rules_hash,
         instructions_hash=instructions_hash,
@@ -299,7 +352,60 @@ async def record_gemini_call(
     )
     session.add(row)
     await session.flush()
+    await session.commit()
     return row
+
+
+async def record_expansion_call(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    conversation_id: str,
+    model: str,
+    query: str,
+    response: Any,
+    error: str,
+    started_at: datetime,
+    duration_ms: int,
+) -> GeminiCall:
+    """The Flash-Lite term call is a Gemini call too, so it gets its own row."""
+    tokens = (
+        logged_tokens(response)
+        if response is not None
+        else {"input": None, "output": None, "thinking": None, "cached": None}
+    )
+    return await record_gemini_call(
+        session,
+        run_id=run_id,
+        conversation_id=conversation_id,
+        call_number=await next_call_number(session, run_id),
+        started_at=started_at,
+        finished_at=utcnow(),
+        duration_ms=duration_ms,
+        model=model,
+        temperature=0,
+        thinking_budget=None,
+        tokens=tokens,
+        sections={"instructions": 0},
+        history={
+            "history_messages": 1,
+            "history_chars": len(query or ""),
+            "compacted_results": 0,
+            "full_results": 0,
+            "compacted_text": "",
+        },
+        tool_names=[],
+        rules_text="",
+        instructions_text=query or "",
+        declarations=[],
+        note_ids=[],
+        response_kind="error" if error else "text",
+        finish_reason=(error or "not returned")[:80],
+        safety=[],
+        system_note="",
+        trigger="query_expansion",
+        request_body=None,
+    )
 
 
 async def record_tool_call(
@@ -391,23 +497,47 @@ def _why(value: str | None) -> str:
     return text or "not returned"
 
 
+def _item_brief(item: dict) -> dict:
+    return {
+        "name": item.get("name") or "",
+        "date": item.get("date") or "",
+        "folder": item.get("parent") or "",
+        "matched": _why(item.get("matched_because")),
+    }
+
+
 def _search_summary(arguments: dict, result: dict) -> dict:
-    items = result.get("items") if isinstance(result.get("items"), list) else []
     expansion = result.get("expanded_query") or result.get("expansion") or result.get("expanded_terms") or []
     if isinstance(expansion, str):
         expansion = [expansion]
+    groups = result.get("searches")
+    if isinstance(groups, list) and groups:
+        sets = []
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            found = group.get("items") if isinstance(group.get("items"), list) else []
+            sets.append(
+                {
+                    "terms": group.get("terms") or "",
+                    "count": len(found),
+                    "items": [_item_brief(item) for item in found if isinstance(item, dict)],
+                    "notes": [str(group["note"])] if group.get("note") else [],
+                }
+            )
+        return {
+            "count": sum(item["count"] for item in sets),
+            "sets": sets,
+            "items": [item for group in sets for item in group["items"]],
+            "notes": [],
+            "hebrew_query": _has_hebrew(str(arguments.get("query") or ""))
+            or any(_has_hebrew(str(group.get("terms") or "")) for group in groups if isinstance(group, dict)),
+            "expansion": list(expansion),
+        }
+    items = result.get("items") if isinstance(result.get("items"), list) else []
     return {
         "count": len(items),
-        "items": [
-            {
-                "name": item.get("name") or "",
-                "date": item.get("date") or "",
-                "folder": item.get("parent") or "",
-                "matched": _why(item.get("matched_because")),
-            }
-            for item in items
-            if isinstance(item, dict)
-        ],
+        "items": [_item_brief(item) for item in items if isinstance(item, dict)],
         "notes": [str(result["note"])] if result.get("note") else [],
         "hebrew_query": _has_hebrew(str(arguments.get("query") or "")),
         "expansion": list(expansion),

@@ -255,7 +255,7 @@ async def _text_from_file(ctx: ToolContext, meta: dict, data: bytes) -> tuple[st
 async def _gemini_read(ctx: ToolContext, data: bytes, mime: str, prompt: str) -> str:
     if not ctx.settings.gemini_api_key:
         return "The file has no extractable text and GEMINI_API_KEY is not configured."
-    model = ctx.settings.gemini_model
+    model = ctx.settings.gemini_file_model
     return await ctx.gemini.understand_file(model=model, prompt=prompt, data=data, mime_type=mime)
 
 

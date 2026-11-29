@@ -39,8 +39,8 @@ def _is_user_turn(message: Any) -> bool:
     return role == "staff" and kind == "text"
 
 
-def history_composition(messages: list[Any]) -> dict[str, int]:
-    """What of this window is actually sent: message count, size, and tool-result compaction."""
+def history_composition(messages: list[Any]) -> dict[str, Any]:
+    """What of this window is actually sent: message count, size, tool-result compaction, and the compact notes."""
     current = _latest_run(messages)
     compacted = 0
     full = 0
@@ -63,13 +63,27 @@ def history_composition(messages: list[Any]) -> dict[str, int]:
             else:
                 full += 1
     chars = 0
+    notes: list[str] = []
     for message in sent:
-        chars += len(json.dumps(getattr(message, "content", None) or {}, ensure_ascii=False, default=str))
+        content = getattr(message, "content", None) or {}
+        chars += len(json.dumps(content, ensure_ascii=False, default=str))
+        if getattr(message, "type", None) != "function_response":
+            continue
+        run_id = getattr(message, "run_id", None)
+        if not (current and run_id and run_id != current):
+            continue
+        result = content.get("result")
+        if not isinstance(result, dict):
+            result = {"result": result}
+        note = str(compact_tool_result(str(content.get("name") or ""), result).get("note") or "")
+        if note:
+            notes.append(note)
     return {
         "history_messages": len(sent),
         "history_chars": chars,
         "compacted_results": compacted,
         "full_results": full,
+        "compacted_text": "\n".join(notes),
     }
 
 
@@ -134,24 +148,55 @@ def _parts(message: Any) -> tuple[str, list[types.Part]]:
     return role, parts
 
 
-def compact_tool_result(name: str, result: dict) -> dict:
-    """A one-line stand-in for a tool result from an earlier run."""
+def _item_line(item: dict) -> str:
+    """Name, source, folder, date and item_id, so a later turn can still refer to the item."""
+    name = str(item.get("name") or "").strip()
+    source = str(item.get("source") or "").strip()
+    folder = str(item.get("parent") or item.get("folder") or "").strip()
+    date = str(item.get("date") or "")[:10]
+    item_id = str(item.get("item_id") or "").strip()
+    if not any((name, source, folder, date, item_id)):
+        return ""
+    return f"{name} | {source} | {folder} | {date} | {item_id}"
+
+
+def _listed_items(result: dict) -> list | None:
     items = result.get("items")
     if isinstance(items, list):
-        titles = [str(item.get("name") or "").strip() for item in items[:3]]
-        titles = [title for title in titles if title]
+        return items
+    groups = result.get("searches")
+    if not isinstance(groups, list):
+        return None
+    collected: list = []
+    for group in groups:
+        if isinstance(group, dict) and isinstance(group.get("items"), list):
+            collected.extend(item for item in group["items"] if isinstance(item, dict))
+    return collected
+
+
+def compact_tool_result(name: str, result: dict) -> dict:
+    """A short stand-in for a tool result from an earlier run. Each item keeps its identity."""
+    items = _listed_items(result)
+    if isinstance(items, list):
+        lines = [_item_line(item) for item in items if isinstance(item, dict)]
+        lines = [line for line in lines if line]
         detail = f"{len(items)} items"
-        if titles:
-            detail += ": " + ", ".join(titles)
+        groups = result.get("searches")
+        if isinstance(groups, list):
+            labels = [
+                str(group.get("terms") or "").strip()
+                for group in groups
+                if isinstance(group, dict) and str(group.get("terms") or "").strip()
+            ]
+            if labels:
+                detail += "\n" + "\n".join(f"terms: {label}" for label in labels)
+        if lines:
+            detail += "\n" + "\n".join(lines)
         return {"note": f"[{name}: {detail}]"}
+    line = _item_line(result)
+    if line:
+        return {"note": f"[{line}]"}
     label = str(result.get("name") or name or "result").strip()
-    kind = str(result.get("item_type") or "").strip()
-    summary = " ".join(str(result.get("summary") or "").split())
-    if summary.lower() == label.lower():
-        summary = ""
-    extra = ", ".join(part for part in (kind, summary[:80]) if part)
-    if extra:
-        return {"note": f"[{label}: {extra}]"}
     return {"note": f"[{label}]"}
 
 

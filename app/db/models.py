@@ -647,6 +647,7 @@ class GeminiCall(Base):
     history_chars: Mapped[int] = mapped_column(Integer, default=0)
     compacted_results: Mapped[int] = mapped_column(Integer, default=0)
     full_results: Mapped[int] = mapped_column(Integer, default=0)
+    compacted_history: Mapped[str | None] = mapped_column(Text, nullable=True)
     tool_names: Mapped[list] = mapped_column(JSON, default=list)
     rules_hash: Mapped[str] = mapped_column(String(64), default="")
     instructions_hash: Mapped[str] = mapped_column(String(64), default="")
