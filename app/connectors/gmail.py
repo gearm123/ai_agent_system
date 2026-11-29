@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from datetime import date, timedelta
+from email.message import EmailMessage
 from typing import Any
 
 from app.config import Settings
@@ -11,6 +12,7 @@ from app.companies import company_service_account, connection_needs_reconnect, g
 from app.connectors.google_workspace import GoogleNotConfigured, delegated_service, user_service
 
 GMAIL_SCOPE = ["https://www.googleapis.com/auth/gmail.readonly"]
+GMAIL_SEND_SCOPE = ["https://www.googleapis.com/auth/gmail.send"]
 
 
 class GmailClient:
@@ -55,6 +57,18 @@ class GmailClient:
         message = self._api().users().messages().get(userId="me", id=message_id, format="full").execute()
         return _present(message)
 
+    def send(self, *, to: str, subject: str, body: str, cc: str | None = None) -> dict[str, Any]:
+        """Send as the connected Gmail account. Requires the gmail.send scope on that login."""
+        message = EmailMessage()
+        message["To"] = to
+        message["Subject"] = subject
+        if cc:
+            message["Cc"] = cc
+        message.set_content(body)
+        raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
+        self._send_api().users().messages().send(userId="me", body={"raw": raw}).execute()
+        return {"status": "sent", "to": to, "subject": subject}
+
     def attachment_text(self, message_id: str, attachment_id: str) -> str:
         loaded = (
             self._api()
@@ -89,14 +103,19 @@ class GmailClient:
 
     def _api(self):
         if self._service is None:
-            if connection_needs_reconnect("google") and not google_refresh():
-                raise GoogleNotConfigured("Google needs to be reconnected.")
-            token = google_refresh()
-            if token:
-                self._service = user_service(self.settings, token, GMAIL_SCOPE, "gmail", "v1")
-            else:
-                self._service = delegated_service(self.settings, GMAIL_SCOPE, "gmail", "v1")
+            self._service = self._build(GMAIL_SCOPE)
         return self._service
+
+    def _send_api(self):
+        return self._build(GMAIL_SEND_SCOPE)
+
+    def _build(self, scopes: list[str]):
+        if connection_needs_reconnect("google") and not google_refresh():
+            raise GoogleNotConfigured("Google needs to be reconnected.")
+        token = google_refresh()
+        if token:
+            return user_service(self.settings, token, scopes, "gmail", "v1")
+        return delegated_service(self.settings, scopes, "gmail", "v1")
 
 
 def _attachment_names(payload: dict[str, Any]) -> list[str]:

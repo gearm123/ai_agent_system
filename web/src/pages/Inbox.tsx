@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
-import { useOutletContext } from "react-router-dom";
+import { useOutletContext, useSearchParams } from "react-router-dom";
 
 interface Item {
   id: string;
@@ -26,6 +26,8 @@ export function Inbox() {
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [params] = useSearchParams();
+  const requested = params.get("conversation") || "";
 
   function load() {
     api<Item[]>("/inbox").then((items) => {
@@ -41,6 +43,12 @@ export function Inbox() {
     const timer = window.setInterval(load, 10000);
     return () => window.clearInterval(timer);
   }, [tab, me.user.id]);
+
+  useEffect(() => {
+    if (!requested) return;
+    setTab("all");
+    open(requested);
+  }, [requested]);
 
   function open(id: string) {
     api<Detail>(`/conversations/${id}`).then(setCurrent).catch((reason: Error) => setError(reason.message));

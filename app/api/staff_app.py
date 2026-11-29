@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.widgets import _branding, _origins, _public, _require_agent
 from app.companies import load_company, overlay, save_company_config
-from app.core.approvals import approval_conversation_ids, reject_approval, user_conversation_id
+from app.core.approvals import apply_edits, approval_conversation_ids, reject_approval, user_conversation_id
 from app.core.approval_auth import authorize_approval, authorize_reject
 from app.core.runner import run_agent
 from app.core.run_log import costs_by_model
@@ -27,6 +27,7 @@ from app.db.models import (
     CustomerAgent,
     CustomerConfig,
     CustomerSource,
+    Job,
     Message,
     Notification,
     Schedule,
@@ -411,6 +412,7 @@ async def staff_messages(
     return {
         "id": conversation.id,
         "title": conversation.title or "",
+        "agent_name": conversation.agent_name,
         "handled_by": conversation.handled_by,
         "status": conversation.status,
         "messages": messages,
@@ -472,7 +474,7 @@ async def staff_send(
 
 
 def _approval_visible(row: Approval, role: str, policies: list[ApprovalPolicy]) -> bool:
-    if role == PLATFORM_ROLE:
+    if role in {PLATFORM_ROLE, "admin"}:
         return True
     matched = [item for item in policies if item.action in {row.action, "*"}]
     exact = [item for item in matched if item.action == row.action] or matched
@@ -505,10 +507,30 @@ def _approval_out(row: Approval) -> dict:
         "payload": row.payload or {},
         "summary": row.summary,
         "status": row.status,
+        "result": row.result,
+        "requested_by": str((row.payload or {}).get("_user_id") or ""),
         "decided_by": row.decided_by,
         "created_at": row.created_at.isoformat() if row.created_at else "",
         "decided_at": row.decided_at.isoformat() if row.decided_at else "",
     }
+
+
+@router.get("/staff/approvals/{approval_id}")
+async def staff_approval(
+    approval_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, user = await _ready(request, session, "approvals")
+    row = await session.get(Approval, approval_id)
+    if row is None or row.customer_id != actor.customer_id:
+        raise HTTPException(status_code=404, detail="Approval not found.")
+    policies = list(
+        (await session.execute(select(ApprovalPolicy).where(ApprovalPolicy.customer_id == actor.customer_id))).scalars()
+    )
+    if not _approval_visible(row, user.role, policies):
+        raise HTTPException(status_code=403, detail="Your role cannot see this approval.")
+    return _approval_out(row)
 
 
 async def _pending(session: AsyncSession, actor, approval_id: str) -> Approval:
@@ -530,14 +552,7 @@ async def staff_approve(
     actor, _user = await _ready(request, session, "approvals")
     row = await _pending(session, actor, approval_id)
     await authorize_approval(session, actor, row)
-    args = dict((row.payload or {}).get("args") or {})
-    for key, value in (body.edits or {}).items():
-        if str(key).startswith("_"):
-            continue
-        if key in args and isinstance(args[key], str) and isinstance(value, str):
-            args[key] = value
-    payload = dict(row.payload or {})
-    payload["args"] = args
+    payload = apply_edits(row.payload, body.edits)
     row.payload = payload
     flag_modified(row, "payload")
     row.status = "approved"
@@ -578,7 +593,7 @@ async def staff_reject(
         session,
         target,
         "approval_rejected",
-        {"summary": updated.summary, "reason": body.reason or "", "text": text},
+        {"summary": updated.summary, "reason": body.reason or "", "text": text, "approval_id": updated.id},
         ["in_app"],
         customer_id=updated.customer_id,
         conversation_id=user_conversation_id(updated),
@@ -610,11 +625,32 @@ async def staff_notifications(request: Request, session: AsyncSession = Depends(
                 "body": row.body,
                 "status": row.status,
                 "conversation_id": row.conversation_id,
+                "href": await _notification_href(session, row),
                 "created_at": row.created_at.isoformat() if row.created_at else "",
             }
             for row in rows
         ],
     }
+
+
+async def _notification_href(session: AsyncSession, row: Notification) -> str:
+    data = row.data or {}
+    approval_id = str(data.get("approval_id") or "")
+    if not approval_id and (row.template or "").startswith("approval") and row.conversation_id:
+        found = await session.scalar(
+            select(Approval.id)
+            .where(
+                Approval.customer_id == row.customer_id,
+                (Approval.conversation_id == row.conversation_id) | (Approval.parent_conversation_id == row.conversation_id),
+            )
+            .order_by(Approval.created_at.desc())
+        )
+        approval_id = found or ""
+    if approval_id:
+        return f"/approvals/{approval_id}"
+    if row.conversation_id:
+        return f"/inbox?conversation={row.conversation_id}"
+    return ""
 
 
 @router.post("/staff/notifications/read")
@@ -637,6 +673,19 @@ async def staff_read(
             row.status = "read"
     await session.commit()
     return {"status": "read"}
+
+
+@router.get("/staff/worker")
+async def staff_worker(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _ready(request, session, "admin")
+    row = await session.get(Job, "worker-heartbeat")
+    running = False
+    if row is not None and row.finished_at is not None:
+        finished = row.finished_at
+        if finished.tzinfo is None:
+            finished = finished.replace(tzinfo=timezone.utc)
+        running = (utcnow() - finished).total_seconds() < 90
+    return {"running": running}
 
 
 @router.get("/staff/reports/outputs")

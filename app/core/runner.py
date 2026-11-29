@@ -170,11 +170,13 @@ async def run_agent(
     prompt_snapshot = None
     speaker = ""
     speaker_role = ""
+    speaker_email = ""
     if user_id:
         person = await session.get(User, user_id)
         if person is not None and person.name:
             speaker = person.name.strip()
             speaker_role = (person.role or "").strip()
+            speaker_email = (person.email or "").strip()
 
     try:
         if conversation.handled_by == "human":
@@ -348,6 +350,7 @@ async def run_agent(
                     notes,
                     user_name=speaker,
                     user_role=speaker_role,
+                    user_email=speaker_email,
                     sources=sources,
                     tool_names=tool_names,
                 )

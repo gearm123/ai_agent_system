@@ -37,10 +37,29 @@ async def accounts_for_login(session: AsyncSession, email: str) -> list[User]:
 
 
 async def can_approve(session: AsyncSession, customer_id: str, role: str) -> bool:
-    if role == PLATFORM_ROLE:
+    if role in {PLATFORM_ROLE, "admin"}:
         return True
     result = await session.execute(select(ApprovalPolicy.approver_role).where(ApprovalPolicy.customer_id == customer_id))
     return role in set(result.scalars().all())
+
+
+async def ensure_admin_approval_policy(session: AsyncSession, customer_id: str) -> None:
+    """Company admins may approve any action. One wildcard row records that default."""
+    existing = await session.scalar(
+        select(ApprovalPolicy.id).where(
+            ApprovalPolicy.customer_id == customer_id,
+            ApprovalPolicy.action == "*",
+            ApprovalPolicy.approver_role == "admin",
+        )
+    )
+    if existing is None:
+        session.add(ApprovalPolicy(customer_id=customer_id, action="*", approver_role="admin", conditions={}))
+
+
+async def ensure_admin_approval_policies(session: AsyncSession) -> None:
+    customers = await session.execute(select(Customer.id))
+    for customer_id in customers.scalars():
+        await ensure_admin_approval_policy(session, customer_id)
 
 
 async def sections_for(session: AsyncSession, user: User, customer_id: str | None) -> list[str]:
@@ -49,7 +68,7 @@ async def sections_for(session: AsyncSession, user: User, customer_id: str | Non
     if not customer_id:
         return []
     found = ["chat"]
-    if await can_approve(session, customer_id, user.role):
+    if user.role == "admin" or await can_approve(session, customer_id, user.role):
         found.append("approvals")
     if user.role in INBOX_ROLES:
         found.append("inbox")

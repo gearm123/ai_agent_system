@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from app.config import normalize_database_url
+from app.core.approvals import apply_edits
 from app.core.context_builder import build_system_instruction
 from app.core.types import AgentConfig, AgentPermissions
 from tests.conftest import make_settings
@@ -41,6 +42,7 @@ def test_system_instruction_is_the_agent_text_plus_notes():
     assert "When answering from earlier turns, make sure what was read covers the question" in text
     assert "first search your connected sources." in text
     assert "For personal documents or numbers (policies, contracts, IDs), search both Drive and Gmail." in text
+    assert "Never invent email addresses. 'Me' or 'my address' means the user's email; otherwise use addresses from the messages, or ask." in text
     assert "use find_in_item first; use read_item for whole content." in text
     assert "call search_knowledge" not in text
     assert "Zero matches from find_in_item are not a full read." in text
@@ -73,6 +75,17 @@ def test_system_instruction_is_the_agent_text_plus_notes():
     assert "search_orders" not in office
     assert "read_items" in office
     assert "call search_knowledge on that source before you answer from titles." in office
+
+
+def test_an_email_approval_keeps_edits_to_the_recipient_subject_and_body():
+    payload = apply_edits(
+        {"args": {"to": "gil.test@example.com", "subject": "Old", "body": "Old body", "cc": ""}, "_user_id": "gil"},
+        {"to": "gearm1234@gmail.com", "subject": "Note", "body": "The tests failed.", "_user_id": "other"},
+    )
+    assert payload["args"]["to"] == "gearm1234@gmail.com"
+    assert payload["args"]["subject"] == "Note"
+    assert payload["args"]["body"] == "The tests failed."
+    assert payload["_user_id"] == "gil"
 
 
 def test_normalize_render_and_sqlite_urls():

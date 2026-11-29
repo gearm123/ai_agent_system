@@ -1,4 +1,5 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 
@@ -7,12 +8,15 @@ interface Thread { id: string; agent_name: string; title: string; handled_by: st
 interface Msg { id: string; role: string; type: string; content: Record<string, unknown> }
 interface OpenThread {
   handled_by: string;
+  agent_name?: string;
   messages: Msg[];
   approvals: { id: string; status: string; summary: string }[];
 }
 
 export function Chat({ embedded = false }: { embedded?: boolean }) {
   const { t } = useI18n();
+  const [params] = useSearchParams();
+  const requested = params.get("conversation") || "";
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agent, setAgent] = useState("");
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -90,6 +94,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
       const chats = await api<Thread[]>(`/staff/conversations?agent=${encodeURIComponent(name)}`);
       if (cancel || agentRef.current !== name) return;
       setThreads(chats);
+      if (requested) return;
       const picked = chats.find((item) => item.id === (savedChat(name) || savedId)) || chats[0];
       if (picked) {
         setCurrent(picked.id);
@@ -97,7 +102,23 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
       }
     }).catch((reason: Error) => setError(reason.message));
     return () => { cancel = true; };
-  }, []);
+  }, [requested]);
+
+  useEffect(() => {
+    if (!requested) return;
+    api<OpenThread>(`/staff/conversations/${requested}/messages`).then((data) => {
+      const name = data.agent_name || "";
+      if (name) {
+        agentRef.current = name;
+        setAgent(name);
+        remember(requested, name);
+        loadThreads(name).catch(() => undefined);
+      }
+      setCurrent(requested);
+      setOpen(data);
+      setPane("thread");
+    }).catch(() => undefined);
+  }, [requested]);
 
   useEffect(() => {
     if (!current) return;

@@ -14,6 +14,19 @@ from app.db.repositories import create_approval
 from app.notifications import notify
 
 
+def apply_edits(payload: dict[str, Any] | None, edits: dict[str, Any] | None) -> dict[str, Any]:
+    """Replace string arguments the approver changed. Internal keys stay as stored."""
+    updated = dict(payload or {})
+    args = dict(updated.get("args") or {})
+    for key, value in (edits or {}).items():
+        if str(key).startswith("_"):
+            continue
+        if key in args and isinstance(args[key], str) and isinstance(value, str):
+            args[key] = value
+    updated["args"] = args
+    return updated
+
+
 def summarize_action(action: str, args: dict[str, Any]) -> str:
     if action == "email_send":
         return f"Send email to {args.get('to')} with subject '{args.get('subject')}'."
@@ -65,7 +78,7 @@ async def queue_approval(
         session,
         user_id or "",
         "approval_requested",
-        {"summary": approval.summary, "text": approval.summary},
+        {"summary": approval.summary, "text": approval.summary, "approval_id": approval.id},
         ["in_app"],
         customer_id=customer_id,
         conversation_id=user_conversation_id(approval),

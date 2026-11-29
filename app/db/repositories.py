@@ -162,6 +162,9 @@ async def save_customer(
             session.add(CustomerSource(customer_id=customer_id, source=source))
             if source not in previous:
                 added.append(source)
+    from app.staff.access import ensure_admin_approval_policy
+
+    await ensure_admin_approval_policy(session, customer.id)
     await session.commit()
     await session.refresh(customer)
     if added:

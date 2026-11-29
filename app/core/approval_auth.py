@@ -23,9 +23,11 @@ SENSITIVE_ACTIONS = frozenset(
 async def authorize_approval(session: AsyncSession, actor: Actor, approval: Approval) -> None:
     """The approver's role must match a policy. Sensitive actions cannot be self-approved."""
     user = await _role_user(session, actor, approval.customer_id)
+    if user.role in {"platform_admin", "admin"}:
+        return
     policies = await _policies(session, approval)
     matched = [row for row in policies if _conditions_match(row, approval)]
-    if user.role != "platform_admin" and not any(row.approver_role == user.role for row in matched):
+    if not any(row.approver_role == user.role for row in matched):
         raise HTTPException(status_code=403, detail="Your role cannot approve this action.")
     requester = str((approval.payload or {}).get("_user_id") or "")
     sensitive = approval.action in SENSITIVE_ACTIONS or any(_marked_sensitive(row) for row in matched)

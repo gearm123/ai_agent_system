@@ -17,6 +17,7 @@ export function App() {
         <Route index element={<Navigate to="/chat" replace />} />
         <Route path="/chat" element={<Chat />} />
         <Route path="/approvals" element={<Approvals />} />
+        <Route path="/approvals/:approvalId" element={<Approvals />} />
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/reports" element={<Reports />} />
         <Route path="/admin/:page" element={<AdminRoute />} />

@@ -6,11 +6,19 @@ import { useI18n } from "../i18n";
 export function Admin({ page }: { page: string }) {
   const { t } = useI18n();
   const me = useOutletContext<Me>();
+  const [worker, setWorker] = useState<boolean | null>(null);
   const tabs = ["users", "agents", "sources", "policies", "schedules", "widgets", "settings"];
   if (me.platform_admin) tabs.push("companies");
+  useEffect(() => {
+    const load = () => api<{ running: boolean }>("/staff/worker").then((result) => setWorker(result.running)).catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
   return (
     <div className="page">
       <h2>{t("admin")}</h2>
+      {worker === false ? <p className="warning">{t("workerDown")}</p> : null}
       <div className="tabs">
         {tabs.map((name) => <NavLink key={name} to={"/admin/" + name}>{t(name as "users")}</NavLink>)}
       </div>

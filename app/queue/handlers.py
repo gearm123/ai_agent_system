@@ -41,6 +41,16 @@ async def dispatch(session: AsyncSession, job, ctx: WorkerContext) -> None:
     await handler(session, job.payload or {}, ctx)
 
 
+def _approval_notice(approval) -> str:
+    result = approval.result if isinstance(approval.result, dict) else {}
+    if approval.action == "email_send" and approval.status == "executed":
+        return f"{approval.summary} The email was sent."
+    if approval.action == "email_send" and approval.status == "failed":
+        reason = str(result.get("error") or "the send failed")
+        return f"{approval.summary} The email was not sent. {reason}"
+    return f"{approval.summary} Status: {approval.status}."
+
+
 async def handle_execute_approval(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
     from app.db.models import Approval
 
@@ -64,7 +74,7 @@ async def handle_execute_approval(session: AsyncSession, payload: dict, ctx: Wor
         )
     finally:
         current_company.reset(token)
-    text = f"{approval.summary} Status: {approval.status}."
+    text = _approval_notice(approval)
     for conversation_id in approval_conversation_ids(approval):
         await enqueue(
             session,
@@ -79,7 +89,7 @@ async def handle_execute_approval(session: AsyncSession, payload: dict, ctx: Wor
         session,
         user_id,
         "approval_finished",
-        {"summary": approval.summary, "status": approval.status, "text": text},
+        {"summary": approval.summary, "status": approval.status, "text": text, "approval_id": approval.id},
         ["in_app"],
         customer_id=approval.customer_id,
         conversation_id=user_conversation_id(approval),

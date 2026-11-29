@@ -104,6 +104,41 @@ def test_assessments_are_allowed_and_cautions_stay_on_their_agents():
     assert recommend not in hr
 
 
+def test_an_agent_mentions_only_the_tools_this_run_declares():
+    agents, _registry = _agents()
+    settings = make_settings()
+    triage = build_system_instruction(
+        agents["email-triage"],
+        settings,
+        [],
+        sources=["gmail"],
+        tool_names=[
+            "email_send",
+            "email_draft_reply",
+            "escalate_to_human",
+            "list_items_gmail",
+            "read_item_gmail",
+        ],
+    )
+    assert "list_items_gmail" in triage
+    assert "read_item_gmail" in triage
+    assert "outlook" not in triage.lower()
+    assert "search_items_email" not in triage
+    assert "Read the message when the snippet isn't enough to classify it or recommend an action." in triage
+    assert "After email_send, say the email is waiting for approval in the Approvals page." in triage
+    assert "the user's mailbox" in triage
+    knowledge = build_system_instruction(
+        agents["knowledge-base"],
+        settings,
+        [],
+        sources=["drive"],
+        tool_names=["search_notes", "search_items_drive", "read_item_drive", "search_knowledge_drive"],
+    )
+    assert "search_items_drive" in knowledge
+    assert "search_items_website" not in knowledge
+    assert "read_item_website" not in knowledge
+
+
 def test_the_signed_in_name_is_separate_from_the_company(frozen):
     agents, _registry = _agents()
     text = build_system_instruction(agents["office-assistant"], make_settings(), [], user_name="Gil")
@@ -112,6 +147,15 @@ def test_the_signed_in_name_is_separate_from_the_company(frozen):
         agents["office-assistant"], make_settings(), [], user_name="Gil", user_role="admin"
     )
     assert "You're talking with Gil (admin)." in named
+    addressed = build_system_instruction(
+        agents["office-assistant"],
+        make_settings(),
+        [],
+        user_name="Gil",
+        user_role="admin",
+        user_email="gearm1234@gmail.com",
+    )
+    assert "You're talking with Gil (admin), email gearm1234@gmail.com." in addressed
     assert "Demo Manufacturing Ltd" in text
 
 

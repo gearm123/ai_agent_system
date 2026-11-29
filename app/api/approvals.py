@@ -106,7 +106,7 @@ async def reject(
         session,
         user_id,
         "approval_rejected",
-        {"summary": updated.summary, "reason": reason, "text": text},
+        {"summary": updated.summary, "reason": reason, "text": text, "approval_id": updated.id},
         ["in_app"],
         customer_id=updated.customer_id,
         conversation_id=user_conversation_id(updated),

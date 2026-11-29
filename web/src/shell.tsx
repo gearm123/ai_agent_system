@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api, Me } from "./api";
 import { useI18n } from "./i18n";
@@ -9,9 +9,10 @@ export function Shell() {
   const location = useLocation();
   const focusChat = location.pathname === "/chat";
   const [me, setMe] = useState<Me | null>(null);
-  const [notes, setNotes] = useState<{ unread: number; notifications: { id: string; body: string }[] }>({ unread: 0, notifications: [] });
+  const [notes, setNotes] = useState<{ unread: number; notifications: { id: string; body: string; status: string; href: string }[] }>({ unread: 0, notifications: [] });
   const [showNotes, setShowNotes] = useState(false);
   const [menu, setMenu] = useState(false);
+  const bellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     api<Me>("/me").then(setMe).catch(() => navigate("/sign-in"));
@@ -28,6 +29,45 @@ export function Shell() {
     const timer = window.setInterval(load, 30000);
     return () => window.clearInterval(timer);
   }, [me]);
+
+  useEffect(() => {
+    if (!showNotes) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setShowNotes(false);
+    }
+    function onPointer(event: MouseEvent) {
+      if (!bellRef.current?.contains(event.target as Node)) setShowNotes(false);
+    }
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointer);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onPointer);
+    };
+  }, [showNotes]);
+
+  function reloadNotes() {
+    api<typeof notes>("/staff/notifications").then(setNotes).catch(() => undefined);
+  }
+
+  function markRead(ids: string[]) {
+    api("/staff/notifications/read", { method: "POST", body: JSON.stringify({ ids }) }).then(reloadNotes).catch(() => undefined);
+  }
+
+  function openNote(item: { id: string; href: string; status: string }) {
+    const go = () => {
+      setShowNotes(false);
+      if (item.href) navigate(item.href);
+    };
+    if (item.status === "read") {
+      go();
+      return;
+    }
+    api("/staff/notifications/read", { method: "POST", body: JSON.stringify({ ids: [item.id] }) }).then(() => {
+      reloadNotes();
+      go();
+    }).catch(() => undefined);
+  }
 
   if (!me) return null;
   const sections = [
@@ -54,13 +94,22 @@ export function Shell() {
               {me.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
             </select>
           ) : null}
-          <div className="bell">
-            <button className="ghost" type="button" onClick={() => setShowNotes(!showNotes)}>{t("notifications")} {notes.unread ? `(${notes.unread})` : ""}</button>
+          <div className="bell" ref={bellRef}>
+            <button className="ghost" type="button" aria-expanded={showNotes} onClick={() => setShowNotes(!showNotes)}>{t("notifications")} {notes.unread ? `(${notes.unread})` : ""}</button>
             {showNotes ? (
-              <ul>
-                {notes.notifications.map((item) => <li key={item.id}>{item.body}</li>)}
-                <li><button type="button" onClick={() => api("/staff/notifications/read", { method: "POST", body: JSON.stringify({ ids: [] }) }).then(() => setNotes({ ...notes, unread: 0 }))}>{t("save")}</button></li>
-              </ul>
+              <div className="notes" role="menu">
+                {notes.notifications.length === 0 ? <p className="empty">{t("emptyReports")}</p> : null}
+                {notes.notifications.map((item) => (
+                  <div key={item.id} className={item.status === "read" ? "note read" : "note"}>
+                    <button className="ghost note-text" type="button" onClick={() => openNote(item)}>{item.body}</button>
+                    <div className="row">
+                      <button className="ghost" type="button" onClick={() => openNote(item)}>{t("open")}</button>
+                      {item.status !== "read" ? <button className="ghost" type="button" onClick={() => markRead([item.id])}>{t("markRead")}</button> : null}
+                    </div>
+                  </div>
+                ))}
+                <button className="ghost" type="button" onClick={() => markRead([])}>{t("markAllRead")}</button>
+              </div>
             ) : null}
           </div>
           <div className="menu">

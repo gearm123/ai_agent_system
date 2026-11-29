@@ -18,7 +18,7 @@ from app.agents.loader import load_agents
 from app.config import Settings, get_settings
 from app.core.handoff import remind_unclaimed_handoffs
 from app.core.registry import Registry
-from app.db.models import Reminder, utcnow
+from app.db.models import Job, Reminder, utcnow
 from app.db.session import make_engine, make_session_factory
 from app.llm.gemini_client import GeminiClient
 from app.logging_config import setup_logging
@@ -44,6 +44,32 @@ def build_context(settings: Settings) -> WorkerContext:
     )
 
 
+WORKER_HEARTBEAT = "worker-heartbeat"
+
+
+async def _touch_worker(session: AsyncSession, worker_id: str) -> None:
+    now = utcnow()
+    row = await session.get(Job, WORKER_HEARTBEAT)
+    if row is None:
+        session.add(
+            Job(
+                id=WORKER_HEARTBEAT,
+                kind="worker_heartbeat",
+                status="done",
+                payload={},
+                finished_at=now,
+                locked_by=worker_id,
+                run_after=now,
+            )
+        )
+    else:
+        row.status = "done"
+        row.finished_at = now
+        row.locked_by = worker_id
+        row.error = None
+    await session.commit()
+
+
 async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> bool:
     async with factory() as session:
         await release_stale(session, ctx.settings.worker_stale_seconds)
@@ -53,6 +79,8 @@ async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext
         await enqueue_due_schedules(session)
         await maybe_nudge_handoffs(session, ctx)
         job = await claim_job(session, ctx.worker_id)
+    async with factory() as session:
+        await _touch_worker(session, ctx.worker_id)
     if job is None:
         return False
     try:

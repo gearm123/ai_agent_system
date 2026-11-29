@@ -21,7 +21,10 @@ STATE_MINUTES = 10
 
 GOOGLE_SOURCES = {
     "drive": "https://www.googleapis.com/auth/drive",
-    "gmail": "https://www.googleapis.com/auth/gmail.readonly",
+    "gmail": (
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.send",
+    ),
     "google_calendar": "https://www.googleapis.com/auth/calendar.readonly",
 }
 MICROSOFT_SOURCES = {
@@ -163,7 +166,10 @@ async def exchange_code(settings: Settings, platform: str, code: str) -> Granted
 
 def _scope_list(platform: str, sources: list[str], granted_scopes: str) -> list[str]:
     catalog = PLATFORM_SOURCES[platform]
-    scopes = [catalog[source] for source in sources]
+    scopes: list[str] = []
+    for source in sources:
+        raw = catalog[source]
+        scopes.extend([raw] if isinstance(raw, str) else list(raw))
     if platform == GOOGLE:
         scopes = ["openid", "email", *scopes]
     else:

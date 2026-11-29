@@ -56,6 +56,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from app.core.run_log import ensure_prices, purge_review_logs
 
             await ensure_prices(session)
+            from app.staff.access import ensure_admin_approval_policies
+
+            await ensure_admin_approval_policies(session)
             await session.commit()
             await purge_review_logs(session, app.state.settings)
         logger.info("Loaded %s agents", len(app.state.agents))
