@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -52,6 +53,55 @@ def test_golden_system_instructions_match_the_agent_text(frozen):
         assert "A connected source is reachable with its tools" in text
         assert "max_steps" not in text
         assert "{company_name}" not in text
+
+
+def test_assessments_are_allowed_and_cautions_stay_on_their_agents():
+    agents, _registry = _agents()
+    settings = make_settings()
+    opinion = "Do not refuse a request because it involves judgment."
+    people = "Do not base assessments on personal characteristics"
+    company_voice = "Do not give personal opinions on behalf of the company."
+    recommend = "Give recommendations with reasons"
+    handoff = "Don't offer to escalate to a human for that."
+    for name in ("office-assistant", "email-triage", "collections", "knowledge-base", "orchestrator"):
+        text = build_system_instruction(agents[name], settings, [])
+        assert opinion in text
+        assert people not in text
+        assert company_voice not in text
+        assert recommend not in text
+    for name in ("office-assistant", "email-triage", "collections"):
+        text = build_system_instruction(agents[name], settings, [])
+        assert "only when the user explicitly asks for a person" in text
+        assert handoff in text
+    support = build_system_instruction(agents["customer-support"], settings, [])
+    assert company_voice in support
+    assert "Call escalate_to_human when the customer asks for a person" in support
+    assert recommend not in support
+    for name in (
+        "procurement-quotes",
+        "contract-assistant",
+        "sales-quote-drafter",
+        "executive-briefing",
+        "invoice-clerk",
+    ):
+        text = build_system_instruction(agents[name], settings, [])
+        assert recommend in text
+        assert company_voice not in text
+        assert people not in text
+    hr = build_system_instruction(
+        replace(
+            agents["office-assistant"],
+            name="hr-helpdesk",
+            instructions="You help the HR team of {company_name}.",
+            data_sources=[],
+            tools=["search_notes"],
+        ),
+        settings,
+        [],
+    )
+    assert people in hr
+    assert "not to reviewing the user's own resume" in hr
+    assert recommend not in hr
 
 
 def test_the_signed_in_name_is_separate_from_the_company(frozen):

@@ -118,6 +118,37 @@ def test_from_gemini_response_reads_text_and_calls():
     assert "working" not in " ".join(part.text or "" for item in hidden for part in item.parts)
 
 
+def test_old_tool_results_are_shortened_and_the_current_run_stays_full():
+    old = message(
+        "tool",
+        "function_response",
+        id="1",
+        name="read_item_drive",
+        result={"name": "thesis_pipeline.ipynb", "item_type": "application/vnd.google.colaboratory", "text": "x" * 5000},
+    )
+    old.run_id = "run-old"
+    current = message(
+        "tool",
+        "function_response",
+        id="2",
+        name="list_items_gmail",
+        result={"items": [{"name": "Welcome"}]},
+    )
+    current.run_id = "run-new"
+    contents = to_gemini_contents(
+        [
+            message("user", "text", text="first"),
+            old,
+            message("user", "text", text="second"),
+            current,
+        ]
+    )
+    old_response = contents[1].parts[0].function_response.response
+    assert "thesis_pipeline.ipynb" in old_response["note"]
+    assert "x" * 20 not in old_response["note"]
+    assert contents[3].parts[0].function_response.response["items"][0]["name"] == "Welcome"
+
+
 def test_hebrew_keyboard_english_is_shown_to_the_model_with_the_original():
     typed = "בשמ טםו דקק צט עצשןך קצשןךד מם'?"
     assert english_from_hebrew_layout(typed) == "can you see my gmail emails now?"

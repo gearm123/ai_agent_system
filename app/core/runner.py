@@ -176,7 +176,15 @@ async def run_agent(
                     limit=settings.memory_note_limit,
                 )
                 system_instruction = insert_data_sources(
-                    build_system_instruction(agent, bound, notes, user_name=speaker, user_role=speaker_role),
+                    build_system_instruction(
+                        agent,
+                        bound,
+                        notes,
+                        user_name=speaker,
+                        user_role=speaker_role,
+                        sources=sources,
+                        tool_names=tool_names,
+                    ),
                     await sources_section(
                         session,
                         agent=agent,
@@ -563,6 +571,19 @@ def _prepare_result(result: dict[str, Any], max_chars: int) -> dict[str, Any]:
     encoded = json.dumps(redacted, ensure_ascii=False, default=str)
     if len(encoded) <= max_chars:
         return redacted
+    text = redacted.get("text")
+    if isinstance(text, str) and text:
+        shrunk = dict(redacted)
+        overhead = len(encoded) - len(text)
+        keep = max(0, max_chars - overhead - 160)
+        shrunk["text"] = text[:keep]
+        shrunk["truncated"] = True
+        note = str(shrunk.get("note") or "").strip()
+        extra = "This is part of the file. Call read_item again with offset set to continue_from."
+        shrunk["note"] = f"{note} {extra}".strip()
+        end = int(shrunk.get("continue_from") or len(text))
+        shrunk["continue_from"] = end - len(text) + keep
+        return shrunk
     preview = encoded[:max_chars]
     return {
         "truncated": True,

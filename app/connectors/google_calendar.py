@@ -9,6 +9,8 @@ from app.companies import company_service_account, connection_needs_reconnect, g
 from app.connectors.google_workspace import GoogleNotConfigured, delegated_service, user_service
 
 CALENDAR_SCOPE = ["https://www.googleapis.com/auth/calendar.readonly"]
+PAST_DAYS = 90
+FUTURE_DAYS = 180
 
 
 class CalendarClient:
@@ -49,6 +51,17 @@ class CalendarClient:
             kwargs["pageToken"] = page_token
         response = self._api().events().list(**kwargs).execute()
         return [_event(item) for item in response.get("items") or []], response.get("nextPageToken")
+
+    def events_between(self, date_from: str, date_to: str, calendar_id: str = "primary", cap: int = 200) -> list[dict[str, Any]]:
+        """Events inside a window, paging past the first page."""
+        rows: list[dict[str, Any]] = []
+        token = None
+        while len(rows) < cap:
+            batch, token = self.search("", date_from, date_to, calendar_id, 50, token)
+            rows.extend(batch)
+            if not token or not batch:
+                break
+        return rows
 
     def read(self, event_id: str, calendar_id: str) -> dict[str, Any]:
         item = self._api().events().get(calendarId=calendar_id or "primary", eventId=event_id).execute()

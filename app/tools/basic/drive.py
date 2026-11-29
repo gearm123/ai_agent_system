@@ -86,7 +86,7 @@ async def list_items(
 
 
 async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
-    loaded = await drive_read_file(ctx, item_id, max_chars=max_chars or 15000)
+    loaded = await drive_read_file(ctx, item_id, max_chars=max_chars)
     if "error" in loaded:
         return loaded
     return {

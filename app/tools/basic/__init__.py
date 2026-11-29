@@ -6,7 +6,7 @@ from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.knowledge.access import DATA_SOURCES
 from app.tools.basic import drive, email, gmail, google_calendar, outlook_calendar, outlook_mail, uploads, website
-from app.tools.basic.common import attach_catalog, merge_catalog_search, read_items, search_knowledge
+from app.tools.basic.common import attach_catalog, finish_text, merge_catalog_search, read_items, search_knowledge
 from app.tools.basic.describe import describe_source
 from app.knowledge.basic_schema import DESCRIPTIONS, describe_parameters, parameters, tool_name
 
@@ -114,6 +114,14 @@ def _knowledge(bound: str):
 
 def _description(operation: str, source: str) -> str:
     text = DESCRIPTIONS[operation]
+    if operation == "list_items" and source in {"gmail", "email", "outlook_mail"}:
+        text += " Each message includes a snippet, a short preview, not the whole message."
+    if operation == "list_items" and source in {"google_calendar", "outlook_calendar"}:
+        text += (
+            " With no dates, the list runs from today through the next 180 days. "
+            "The result includes from and to. An empty list means nothing in that range, "
+            "not that the calendar has no older events."
+        )
     if operation == "search_items" and source in {"gmail", "email", "outlook_mail"}:
         text += (
             " Mail search matches every word. Put the sender in author, not in query. "
@@ -145,12 +153,30 @@ def _list(bound: str):
     return run
 
 
+def _page_result(ctx: ToolContext, result: dict, offset: int | None, max_chars: int | None) -> dict:
+    if not isinstance(result, dict) or not isinstance(result.get("text"), str) or result.get("error"):
+        return result
+    limit = max_chars or ctx.settings.tool_result_max_chars
+    paged = finish_text(result.get("text") or "", offset, limit, str(result.get("note") or ""))
+    merged = dict(result)
+    merged.pop("note", None)
+    merged.update(paged)
+    return merged
+
+
 def _read(bound: str):
-    async def run(ctx: ToolContext, item_id: str, source: str | None = None, max_chars: int | None = None) -> dict:
+    async def run(
+        ctx: ToolContext,
+        item_id: str,
+        source: str | None = None,
+        max_chars: int | None = None,
+        offset: int | None = None,
+    ) -> dict:
         refused = _refuse(bound, source)
         if refused:
             return refused
-        return await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
+        found = await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
+        return _page_result(ctx, found, offset, max_chars)
 
     return run
 
@@ -162,7 +188,8 @@ def _reads(bound: str):
             return refused
 
         async def one(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
-            return await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
+            found = await _READ[bound](ctx, item_id=item_id, max_chars=max_chars)
+            return _page_result(ctx, found, 0, max_chars)
 
         return await read_items(ctx, bound, item_ids, one)
 

@@ -35,7 +35,8 @@ def test_each_source_has_the_five_basic_tools():
         assert "Search company documents by meaning" in knowledge.description
         assert "keywords and filters" in classic.description
         assert "filters only" in listing.description
-        assert "full content of one item" in one.description
+        assert "content of one item" in one.description
+        assert "continue_from" in one.description
         assert "several items at once" in many.description
         assert classic.parameters["properties"]["source"]["enum"] == [source]
         assert knowledge.parameters["properties"]["sources"]["items"]["enum"] == [source]
@@ -217,6 +218,59 @@ def test_an_empty_paycheck_search_also_tries_the_sender_and_hebrew():
         ("תלוש", "Yaron Davidi", "Hebrew term"),
         ("תלוש", None, "Hebrew term without the sender"),
     ]
+
+
+def test_a_long_read_returns_the_next_offset():
+    from app.tools.basic.common import finish_text
+
+    paged = finish_text("a" * 2000, 0, 1300)
+    assert len(paged["text"]) == 500
+    assert paged["truncated"] is True
+    assert paged["continue_from"] == 500
+    rest = finish_text("a" * 2000, paged["continue_from"], 800 + 2000)
+    assert rest["text"] == "a" * 1500
+    assert "truncated" not in rest
+
+
+def test_a_notebook_keeps_cells_and_drops_outputs():
+    import json
+
+    from app.tools.documents import notebook_text
+
+    payload = {
+        "cells": [
+            {"cell_type": "markdown", "source": ["# Data loading"]},
+            {"cell_type": "code", "source": "drive.mount('/content/drive')\n", "outputs": [{"text": "mounted log " * 50}]},
+        ]
+    }
+    text = notebook_text(json.dumps(payload).encode())
+    assert "Data loading" in text
+    assert "drive.mount" in text
+    assert "mounted log" not in text
+
+
+def test_mail_summaries_use_the_snippet_and_dates_are_fixed():
+    from app.knowledge.sync import _plain_entry, format_stamp
+
+    assert format_stamp("Sun, 29 Nov 2026 15:00:57 +0000") == "2026-11-29 15:00"
+    entry = _plain_entry({"item_type": "email", "name": "Welcome", "snippet": "Welcome"})
+    assert entry["summary"] == ""
+    real = _plain_entry({"item_type": "email", "name": "Welcome", "snippet": "Your account is ready."})
+    assert real["summary"] == "Your account is ready."
+
+
+def test_an_undated_calendar_list_names_its_range():
+    from datetime import datetime
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    from app.tools.basic.google_calendar import _from_today
+
+    ctx = SimpleNamespace(settings=SimpleNamespace(timezone="Asia/Jerusalem"))
+    start, end = _from_today(ctx, "", None, None)
+    today = datetime.now(ZoneInfo("Asia/Jerusalem")).date()
+    assert start == today.isoformat()
+    assert end > start
 
 
 def test_gmail_query_keeps_the_sender_out_of_the_keywords():

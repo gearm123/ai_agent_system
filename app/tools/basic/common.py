@@ -49,7 +49,7 @@ def matches_text(row: dict, words: str) -> bool:
 
 
 def public_item(row: dict) -> dict:
-    return {
+    item = {
         "item_id": row.get("item_id"),
         "name": row.get("name"),
         "date": row.get("date"),
@@ -57,6 +57,28 @@ def public_item(row: dict) -> dict:
         "author": row.get("author"),
         "parent": row.get("parent"),
     }
+    snippet = " ".join(str(row.get("snippet") or "").split())
+    if snippet:
+        item["snippet"] = snippet[:300]
+    return item
+
+
+def finish_text(text: str, offset: int | None, limit: int, note: str = "") -> dict:
+    """Return one window of a long text and where the next window starts."""
+    start = max(0, int(offset or 0))
+    body = text or ""
+    window = max(500, int(limit) - 800)
+    chunk = body[start : start + window]
+    fields: dict = {"text": chunk}
+    notes = [note.strip()] if note and note.strip() else []
+    end = start + len(chunk)
+    if end < len(body):
+        fields["truncated"] = True
+        fields["continue_from"] = end
+        notes.append("This is part of the file. Call read_item again with offset set to continue_from.")
+    if notes:
+        fields["note"] = " ".join(notes)
+    return fields
 
 
 def page(rows: list[dict], offset: int, limit: int) -> dict:

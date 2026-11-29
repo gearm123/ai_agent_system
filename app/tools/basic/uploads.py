@@ -60,7 +60,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         "item_type": row.item_type,
         "author": row.author,
         "date": row.item_date,
-        "text": (row.text or "")[: max_chars or 15000],
+        "text": (row.text or "")[:200_000],
     }
 
 

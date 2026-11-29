@@ -63,7 +63,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         "author": event.get("author"),
         "date": event.get("date"),
         "item_type": "event",
-        "text": (event.get("text") or "")[: max_chars or 15000],
+        "text": (event.get("text") or "")[:200_000],
     }
 
 

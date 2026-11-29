@@ -51,7 +51,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
     client = GraphClient(ctx.settings)
     if not client.configured():
         return NOT_CONFIGURED
-    limit = max_chars or 15000
+    limit = 200_000
     try:
         if item_id.startswith("att:"):
             _, message_id, attachment_id = item_id.split(":", 2)

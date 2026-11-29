@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import uuid
+from contextvars import ContextVar
 from typing import Any
 
 from google.genai import types
 
 from app.core.types import NeutralMessage
 from app.llm.keyboard import layout_note
+
+_current_run: ContextVar[str | None] = ContextVar("gemini_current_run", default=None)
 
 
 def trim_history(messages: list[Any], limit: int) -> list[Any]:
@@ -36,6 +39,23 @@ def _is_user_turn(message: Any) -> bool:
 
 
 def to_gemini_contents(messages: list[Any]) -> list[types.Content]:
+    token = _current_run.set(_latest_run(messages))
+    try:
+        return _to_gemini_contents(messages)
+    finally:
+        _current_run.reset(token)
+
+
+def _latest_run(messages: list[Any]) -> str | None:
+    current = None
+    for message in messages:
+        run_id = getattr(message, "run_id", None)
+        if run_id:
+            current = run_id
+    return current
+
+
+def _to_gemini_contents(messages: list[Any]) -> list[types.Content]:
     contents: list[types.Content] = []
     role: str | None = None
     parts: list[types.Part] = []
@@ -79,6 +99,35 @@ def _parts(message: Any) -> tuple[str, list[types.Part]]:
     return role, parts
 
 
+def compact_tool_result(name: str, result: dict) -> dict:
+    """A one-line stand-in for a tool result from an earlier run."""
+    items = result.get("items")
+    if isinstance(items, list):
+        titles = [str(item.get("name") or "").strip() for item in items[:3]]
+        titles = [title for title in titles if title]
+        detail = f"{len(items)} items"
+        if titles:
+            detail += ": " + ", ".join(titles)
+        return {"note": f"[{name}: {detail}]"}
+    label = str(result.get("name") or name or "result").strip()
+    kind = str(result.get("item_type") or "").strip()
+    summary = " ".join(str(result.get("summary") or "").split())
+    if summary.lower() == label.lower():
+        summary = ""
+    extra = ", ".join(part for part in (kind, summary[:80]) if part)
+    if extra:
+        return {"note": f"[{label}: {extra}]"}
+    return {"note": f"[{label}]"}
+
+
+def _compact_if_old(message: Any, result: dict) -> dict:
+    current = _current_run.get()
+    run_id = getattr(message, "run_id", None)
+    if not current or not run_id or run_id == current:
+        return result
+    return compact_tool_result(str((message.content or {}).get("name") or ""), result)
+
+
 def _one_part(message: Any) -> tuple[str, types.Part]:
     role = message.role
     kind = message.type
@@ -110,6 +159,7 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
         response = content.get("result")
         if not isinstance(response, dict):
             response = {"result": response}
+        response = _compact_if_old(message, response)
         call_id = content.get("id")
         name = str(content.get("name") or "")
         part = types.Part.from_function_response(name=name, response=response)

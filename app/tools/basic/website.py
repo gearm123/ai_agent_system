@@ -74,7 +74,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
     page_row = await _fetch(item_id)
     if page_row is None:
         return {"error": "Could not read that page."}
-    limit = max_chars or 15000
+    limit = 200_000
     return {
         "source": "website",
         "item_id": page_row["item_id"],

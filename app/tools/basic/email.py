@@ -62,7 +62,7 @@ async def list_items(
 
 async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
     client = MailClient(ctx.settings)
-    limit = max_chars or 15000
+    limit = 200_000
     try:
         if item_id.startswith("att:"):
             _, message_id, name = item_id.split(":", 2)

@@ -499,19 +499,40 @@ async def _render_source(session, agent, customer_id, source, buyer, sync: Sourc
     grouped = _group(rows, descriptions)
     for folder in grouped["folders"]:
         lines.append(_folder_text(folder))
-    lines.append("  Recent:")
+    lines.append("  Recent, as of the last sync:")
     for row in _newest(rows, RECENT_LIMIT):
         lines.append(_recent_line(row, source))
     return _with_refresh_note("\n".join(lines), status)
 
 
 def _newest(rows: list[SourceItem], limit: int) -> list[SourceItem]:
-    return sorted(rows, key=lambda row: row.item_date or row.updated_at.isoformat() if row.updated_at else "", reverse=True)[:limit]
+    def key(row: SourceItem) -> str:
+        if row.item_date:
+            return row.item_date
+        if row.updated_at is not None:
+            return row.updated_at.isoformat()
+        return ""
+
+    return sorted(rows, key=key, reverse=True)[:limit]
+
+
+def _show_date(value: str | None) -> str:
+    raw = " ".join(str(value or "").split())
+    if not raw:
+        return ""
+    if len(raw) >= 10 and raw[4] == "-" and raw[7] == "-":
+        return raw[:16]
+    try:
+        from email.utils import parsedate_to_datetime
+
+        return parsedate_to_datetime(raw).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return raw[:16]
 
 
 def _recent_line(row: SourceItem, source: str) -> str:
     """Sender, subject, and date. The stored summary is never copied into the prompt."""
-    when = (row.item_date or "")[:16]
+    when = _show_date(row.item_date)
     sender = (row.owner_id or "").strip()
     if not sender:
         people = (row.entities or {}).get("people") or []

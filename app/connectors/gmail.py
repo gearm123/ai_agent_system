@@ -81,6 +81,7 @@ class GmailClient:
             "from": headers.get("from", ""),
             "subject": headers.get("subject", ""),
             "date": headers.get("date", ""),
+            "snippet": (message.get("snippet") or "").strip(),
         }
 
     def _api(self):
@@ -106,6 +107,7 @@ def _present(message: dict[str, Any]) -> dict[str, Any]:
         "from": headers.get("from", ""),
         "subject": headers.get("subject", ""),
         "date": headers.get("date", ""),
+        "snippet": (message.get("snippet") or "").strip(),
         "body": "\n".join(texts),
         "attachments": attachments,
     }

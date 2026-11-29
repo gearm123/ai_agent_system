@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from app.connectors.google_calendar import CalendarClient
+from app.connectors.google_calendar import FUTURE_DAYS, CalendarClient
 from app.connectors.google_workspace import GoogleNotConfigured
 from app.core.types import ToolContext
 from app.tools.basic.common import clamp, public_item
@@ -55,7 +55,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Calendar read failed: {exc}"}
-    event["text"] = (event.get("text") or "")[: max_chars or 15000]
+    event["text"] = (event.get("text") or "")[:200_000]
     event["source"] = "google_calendar"
     event["item_id"] = event.pop("id")
     event["item_type"] = "event"
@@ -63,14 +63,15 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
 
 
 def _from_today(ctx: ToolContext, query: str, date_from: str | None, date_to: str | None) -> tuple[str | None, str | None]:
-    """An undated browse starts today. A keyword search can still look at older events."""
+    """An undated browse is today through the next 180 days. A keyword search can still look at older events."""
     if query or date_from or date_to:
         return date_from, date_to
     try:
         zone = ZoneInfo((ctx.settings.timezone or "").strip() or "UTC")
     except Exception:
         zone = ZoneInfo("UTC")
-    return datetime.now(zone).date().isoformat(), date_to
+    today = datetime.now(zone).date()
+    return today.isoformat(), (today + timedelta(days=FUTURE_DAYS)).isoformat()
 
 
 async def _events(ctx, query, date_from, date_to, parent, author, limit, cursor) -> dict:
@@ -89,6 +90,8 @@ async def _events(ctx, query, date_from, date_to, parent, author, limit, cursor)
     if author:
         rows = [row for row in rows if author.lower() in (row.get("author") or "").lower()]
     result = {
+        "from": date_from,
+        "to": date_to,
         "items": [
             public_item(
                 {

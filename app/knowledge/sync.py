@@ -11,7 +11,10 @@ import asyncio
 import hashlib
 import logging
 import re
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
 import trafilatura
@@ -428,9 +431,27 @@ def _outcome(processed: int, failed: int) -> str:
     return "ready"
 
 
+def format_stamp(value: str | None) -> str:
+    """A fixed date, 2026-11-29 15:00. An ISO date is kept. A mail header is parsed."""
+    raw = " ".join(str(value or "").split())
+    if not raw:
+        return ""
+    if len(raw) >= 10 and raw[4] == "-" and raw[7] == "-":
+        return raw[:16]
+    try:
+        return parsedate_to_datetime(raw).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return ""
+
+
 def _plain_entry(item: dict) -> dict:
-    """Subject or title only. The message body stays in the embedding, not the catalog summary."""
-    summary = " ".join(str(item.get("name") or "").split())[:200]
+    """A real preview for mail. A title for everything else. Never reuse the subject as the mail summary."""
+    subject = " ".join(str(item.get("name") or "").split())
+    snippet = " ".join(str(item.get("snippet") or "").split())
+    if item.get("item_type") in {"email", "message"}:
+        summary = snippet[:500] if snippet and snippet.lower() != subject.lower() else ""
+    else:
+        summary = subject[:200]
     author = " ".join(str(item.get("author") or "").split())[:80]
     return {
         "summary": summary,
@@ -576,8 +597,9 @@ def _collect_gmail(settings: Settings) -> list[dict]:
                 "text": text,
                 "path": "INBOX",
                 "item_type": "email",
-                "item_date": (message.get("date") or "")[:10] or None,
+                "item_date": format_stamp(message.get("date")) or None,
                 "author": message.get("from"),
+                "snippet": row.get("snippet") or message.get("snippet") or "",
                 "skip_describe": True,
             }
         )
@@ -585,12 +607,22 @@ def _collect_gmail(settings: Settings) -> list[dict]:
 
 
 def _collect_google_calendar(settings: Settings) -> list[dict]:
-    from app.connectors.google_calendar import CalendarClient
+    from app.connectors.google_calendar import FUTURE_DAYS, PAST_DAYS, CalendarClient
 
     client = CalendarClient(settings)
     if not client.configured():
         raise RuntimeError("Google Calendar is not configured")
-    rows, _token = client.search("", None, None, "primary", READ_LIMIT, None)
+    try:
+        zone = ZoneInfo((settings.timezone or "").strip() or "UTC")
+    except Exception:
+        zone = ZoneInfo("UTC")
+    today = datetime.now(zone).date()
+    start = (today - timedelta(days=PAST_DAYS)).isoformat()
+    end = (today + timedelta(days=FUTURE_DAYS)).isoformat()
+    rows = client.events_between(start, end, "primary")
+    upcoming = sorted((row for row in rows if (row.get("date") or "") >= today.isoformat()), key=lambda row: row.get("date") or "")
+    past = sorted((row for row in rows if (row.get("date") or "") < today.isoformat()), key=lambda row: row.get("date") or "", reverse=True)
+    chosen = (upcoming + past)[:READ_LIMIT]
     return [
         {
             "item_id": row["id"],
@@ -602,7 +634,7 @@ def _collect_google_calendar(settings: Settings) -> list[dict]:
             "author": row.get("author"),
             "skip_describe": True,
         }
-        for row in rows
+        for row in chosen
     ]
 
 

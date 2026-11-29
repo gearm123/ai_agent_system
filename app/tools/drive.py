@@ -125,10 +125,9 @@ async def drive_read_file(ctx: ToolContext, file_id: str, max_chars: int | None 
         return loaded
     meta, data = loaded
     text, note = await _text_from_file(ctx, meta, data)
-    limit = max_chars or ctx.settings.tool_result_max_chars
-    if len(text) > limit:
-        text = text[:limit]
-        note = (note + " " if note else "") + "Text was truncated."
+    if len(text) > 200_000:
+        text = text[:200_000]
+        note = (note + " " if note else "") + "Extraction stopped after 200000 characters."
     return {"id": meta.get("id"), "name": meta.get("name"), "mime_type": meta.get("mimeType"), "text": text, "note": note}
 
 

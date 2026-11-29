@@ -24,8 +24,9 @@ DESCRIPTIONS = {
         "or the attachments of an email (parent = the email's item_id)."
     ),
     "read_item": (
-        "Read the full content of one item as text, using an item_id returned by another tool. "
-        "Use when passages or snippets are not enough."
+        "Read the content of one item as text, using an item_id returned by another tool. "
+        "Use when passages or snippets are not enough. "
+        "If the result has continue_from, call again with offset set to that value to read the next part."
     ),
     "read_items": (
         "Read several items at once (up to 5), e.g. to compare quotes or contracts. Total text is size-limited."
@@ -127,6 +128,7 @@ def parameters(operation: str, sources: list[str]) -> dict:
             "properties": {
                 "source": {"type": "string", "enum": enum},
                 "item_id": {"type": "string"},
+                "offset": {"type": "integer", "description": "Character offset. Use continue_from from the previous read."},
                 "max_chars": {"type": "integer", "description": "Optional limit, default 15000"},
             },
             "required": ["source", "item_id"],
