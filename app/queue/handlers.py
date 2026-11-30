@@ -46,8 +46,9 @@ def _approval_notice(approval) -> str:
     if approval.action == "email_send" and approval.status == "executed":
         return f"{approval.summary} The email was sent."
     if approval.action == "email_send" and approval.status == "failed":
+        to = str(((approval.payload or {}).get("args") or {}).get("to") or "the recipient")
         reason = str(result.get("error") or "the send failed")
-        return f"{approval.summary} The email was not sent. {reason}"
+        return f"The email to {to} could not be sent: {reason}"
     return f"{approval.summary} Status: {approval.status}."
 
 
@@ -85,10 +86,11 @@ async def handle_execute_approval(session: AsyncSession, payload: dict, ctx: Wor
             commit=False,
         )
     user_id = (approval.payload or {}).get("_user_id") or ""
+    failed_email = approval.action == "email_send" and approval.status == "failed"
     await notify(
         session,
         user_id,
-        "approval_finished",
+        "plain" if failed_email else "approval_finished",
         {"summary": approval.summary, "status": approval.status, "text": text, "approval_id": approval.id},
         ["in_app"],
         customer_id=approval.customer_id,

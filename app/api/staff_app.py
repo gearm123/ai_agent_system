@@ -53,6 +53,7 @@ from app.deps import get_session, identify, require_actor
 from app.knowledge.access import DATA_SOURCES, SOURCE_LABELS
 from app.notifications import notify
 from app.oauth.flow import PLATFORM_SOURCES, consent_url, sign_state, sources_for
+from app.tools.email_tools import gmail_can_send
 from app.queue.jobs import DELIVER_MESSAGE, EXECUTE_APPROVAL, enqueue
 from app.queue.schedules import next_cron
 from app.schemas import InputDocument
@@ -602,6 +603,35 @@ async def staff_reject(
     return _approval_out(updated)
 
 
+@router.post("/staff/approvals/{approval_id}/retry")
+async def staff_retry(
+    approval_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Run a failed approval again. The same row is reused."""
+    actor, _user = await _ready(request, session, "approvals")
+    row = await session.get(Approval, approval_id)
+    if row is None or row.customer_id != actor.customer_id:
+        raise HTTPException(status_code=404, detail="Approval not found.")
+    if row.status != "failed":
+        raise HTTPException(status_code=409, detail=f"Approval is already {row.status}.")
+    await authorize_approval(session, actor, row)
+    row.status = "approved"
+    row.result = None
+    row.decided_by = actor.user_id
+    row.decided_at = utcnow()
+    flag_modified(row, "result")
+    await enqueue(
+        session,
+        EXECUTE_APPROVAL,
+        {"approval_id": row.id, "decided_by": actor.user_id},
+        customer_id=row.customer_id,
+        max_attempts=1,
+    )
+    return _approval_out(row)
+
+
 @router.get("/staff/notifications")
 async def staff_notifications(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     actor = require_actor(request.state.actor)
@@ -1049,11 +1079,13 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
     for platform in ("google", "microsoft"):
         row = stored.get(platform)
         needs = row is not None and row.status == "needs_reconnect"
+        scopes = row.scopes if row is not None else ""
         connections.append(
             {
                 "platform": platform,
                 "connected": bool(row and row.refresh_token and not needs),
                 "needs_reconnect": needs,
+                "can_send": gmail_can_send(scopes),
                 "account_email": row.account_email if row else "",
             }
         )
@@ -1069,8 +1101,10 @@ async def staff_connect(
     actor, _user = await _ready(request, session, "admin")
     try:
         sources = sources_for(platform, list(PLATFORM_SOURCES[platform]))
+        stored = {row.platform: row for row in await connection_rows(session, actor.customer_id)}
+        granted = stored[platform].scopes if platform in stored else ""
         state = sign_state(request.app.state.settings.api_key, customer_id=actor.customer_id, platform=platform, sources=sources)
-        url = consent_url(request.app.state.settings, platform, sources, state, "")
+        url = consent_url(request.app.state.settings, platform, sources, state, granted)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"url": url}

@@ -83,6 +83,7 @@ tr:last-child td { border-bottom: 0; }
 .pill.completed, .pill.ready { background: #e7f2ea; color: #1d6b3a; }
 .pill.failed, .pill.error { background: #f8e8e6; color: var(--danger); }
 .error { color: var(--danger); padding: 0 24px; }
+.card .error { padding: 0; }
 .signin { max-width: 420px; margin: 10vh auto; background: var(--paper); padding: 24px; border-radius: 16px; border: 1px solid var(--line); display: grid; gap: 12px; }
 .bell { position: relative; }
 .bell .notes { position: absolute; inset-inline-end: 0; top: 36px; width: 340px; max-height: 420px; overflow: auto; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 8px; z-index: 6; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06); display: grid; gap: 8px; }

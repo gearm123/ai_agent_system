@@ -82,34 +82,52 @@ async def email_get_attachment_text(ctx: ToolContext, message_id: str, attachmen
         return {"error": f"Attachment read failed: {exc}"}
 
 
-def _gmail_can_send(scopes: str) -> bool:
+NO_SEND_METHOD = "No sending method configured: reconnect Google with send permission, or add SMTP settings."
+RECONNECT_TO_SEND = "Reconnect Google to allow sending email."
+
+
+def gmail_can_send(scopes: str) -> bool:
     text = scopes or ""
     return "gmail.send" in text or "gmail.modify" in text or "mail.google.com" in text
 
 
+async def _google_connection(ctx: ToolContext) -> CustomerConnection | None:
+    if ctx.session is None or not ctx.customer_id:
+        return None
+    return await ctx.session.scalar(
+        select(CustomerConnection).where(
+            CustomerConnection.customer_id == ctx.customer_id,
+            CustomerConnection.platform == "google",
+        )
+    )
+
+
 async def email_send(ctx: ToolContext, to: str, subject: str, body: str, cc: str | None = None) -> dict:
+    """Send through the connected Gmail account. SMTP is only used when Google is not connected."""
+    connection = await _google_connection(ctx)
+    if connection is not None:
+        if not gmail_can_send(connection.scopes):
+            return {"error": RECONNECT_TO_SEND}
+        try:
+            sent = await asyncio.to_thread(GmailClient(ctx.settings).send, to=to, subject=subject, body=body, cc=cc)
+        except Exception as exc:
+            return {"error": f"Email send failed: {exc}", "method": "gmail"}
+        if not isinstance(sent, dict):
+            sent = {"result": sent}
+        sent["method"] = "gmail"
+        return sent
     if ctx.settings.smtp_configured:
         try:
-            return await asyncio.to_thread(_client(ctx).send, to=to, subject=subject, body=body, cc=cc)
+            sent = await asyncio.to_thread(_client(ctx).send, to=to, subject=subject, body=body, cc=cc)
         except MailNotConfigured:
-            return {"error": "Email sending is not configured"}
+            return {"error": NO_SEND_METHOD, "method": "smtp"}
         except Exception as exc:
-            return {"error": f"Email send failed: {exc}"}
-    scopes = ""
-    if ctx.session is not None and ctx.customer_id:
-        row = await ctx.session.scalar(
-            select(CustomerConnection).where(
-                CustomerConnection.customer_id == ctx.customer_id,
-                CustomerConnection.platform == "google",
-            )
-        )
-        scopes = row.scopes if row is not None else ""
-    if not _gmail_can_send(scopes):
-        return {"error": "Email sending is not configured. Gmail is connected for reading only."}
-    try:
-        return await asyncio.to_thread(GmailClient(ctx.settings).send, to=to, subject=subject, body=body, cc=cc)
-    except Exception as exc:
-        return {"error": f"Email send failed: {exc}"}
+            return {"error": f"Email send failed: {exc}", "method": "smtp"}
+        if not isinstance(sent, dict):
+            sent = {"result": sent}
+        sent["method"] = "smtp"
+        return sent
+    return {"error": NO_SEND_METHOD}
 
 
 async def email_draft_reply(ctx: ToolContext, message_id: str, body: str) -> dict:

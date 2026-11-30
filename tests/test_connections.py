@@ -41,14 +41,19 @@ async def test_google_and_microsoft_consent_urls_name_the_requested_sources(api)
     google = await client.post(
         "/customers/plant/connections/google",
         headers={"X-API-Key": "test-key"},
-        json={"sources": ["drive", "gmail"]},
+        json={"sources": ["drive", "gmail", "google_calendar"]},
     )
     assert google.status_code == 200
     google_url = google.json()["url"]
     assert google_url.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
     google_query = parse_qs(urlparse(google_url).query)
-    assert "https://www.googleapis.com/auth/drive" in google_query["scope"][0]
-    assert "https://www.googleapis.com/auth/gmail.readonly" in google_query["scope"][0]
+    scope = google_query["scope"][0]
+    assert "https://www.googleapis.com/auth/drive" in scope
+    assert "https://www.googleapis.com/auth/gmail.readonly" in scope
+    assert "https://www.googleapis.com/auth/gmail.send" in scope
+    assert "https://www.googleapis.com/auth/calendar.readonly" in scope
+    assert google_query["include_granted_scopes"] == ["true"]
+    assert google_query["prompt"] == ["consent"]
     assert google_query["redirect_uri"] == ["http://127.0.0.1:8000/connections/google/callback"]
     microsoft = await client.post(
         "/customers/plant/connections/microsoft",
@@ -108,3 +113,36 @@ async def test_callback_stores_the_refresh_token_and_enables_the_source(api, mon
 
         assert decrypt_text(application.state.settings, stored.refresh_token) == "refresh-1"
         assert stored.refresh_token != "refresh-1"
+
+
+@pytest.mark.asyncio
+async def test_callback_stores_gmail_send_and_marks_it_available(api, monkeypatch):
+    client, application = api
+    await _company(client)
+    application.state.settings.google_oauth_client_id = "google-client"
+    application.state.settings.google_oauth_client_secret = "google-secret"
+    granted_scopes = "openid email https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.readonly"
+
+    async def fake_exchange(settings, platform, code):
+        return GrantedLogin("refresh-send", granted_scopes, "owner@plant.test")
+
+    monkeypatch.setattr("app.api.connections.exchange_code", fake_exchange)
+    started = await client.post(
+        "/customers/plant/connections/google",
+        headers={"X-API-Key": "test-key"},
+        json={"sources": ["drive", "gmail", "google_calendar"]},
+    )
+    state = parse_qs(urlparse(started.json()["url"]).query)["state"][0]
+    callback = await client.get(
+        "/connections/google/callback",
+        params={"code": "one-time-code", "state": state},
+        follow_redirects=False,
+    )
+    assert callback.status_code == 302
+    listed = await client.get("/customers/plant/connections", headers={"X-API-Key": "test-key"})
+    google = next(item for item in listed.json() if item["platform"] == "google")
+    assert google["connected"] is True
+    assert google["can_send"] is True
+    async with application.state.session_factory() as session:
+        stored = await session.get(CustomerConnection, ("plant", "google"))
+        assert "https://www.googleapis.com/auth/gmail.send" in stored.scopes

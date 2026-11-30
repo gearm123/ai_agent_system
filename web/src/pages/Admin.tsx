@@ -85,18 +85,21 @@ function Agents() {
 
 function Sources() {
   const { t } = useI18n();
-  const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
+  const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
   const [folders, setFolders] = useState("{}");
   function load() { api<typeof data>("/staff/sources").then((result) => { setData(result); setFolders(JSON.stringify(result.drive_folders || {}, null, 2)); }).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
-      {data.connections.map((item) => (
-        <article key={item.platform} className="card row">
-          <span>{item.platform} · {item.needs_reconnect ? "Needs reconnect" : item.connected ? item.account_email || "Connected" : "Not connected"}</span>
-          <button type="button" onClick={() => api<{ url: string }>(`/staff/sources/${item.platform}/connect`, { method: "POST" }).then((result) => { location.href = result.url; })}>{t("connect")}</button>
-        </article>
-      ))}
+      {data.connections.map((item) => {
+        const needsConnect = !item.connected || item.needs_reconnect || (item.platform === "google" && !item.can_send);
+        return (
+          <article key={item.platform} className="card row">
+            <span>{item.platform} · {item.needs_reconnect ? "Needs reconnect" : item.connected ? item.account_email || "Connected" : "Not connected"}{item.platform === "google" && item.connected ? (item.can_send ? " · send permission: yes" : " · send permission: no") : ""}</span>
+            {needsConnect ? <button type="button" onClick={() => api<{ url: string }>(`/staff/sources/${item.platform}/connect`, { method: "POST" }).then((result) => { location.href = result.url; })}>{t("connect")}</button> : null}
+          </article>
+        );
+      })}
       {data.sources.map((item) => <article key={item.source} className="card">{item.label} · {item.status} ({item.processed || 0} of {item.items || 0} files, {item.failed || 0} failed) {item.error} {item.finished_at}</article>)}
       <button type="button" onClick={() => api("/staff/sources/sync", { method: "POST" }).then(load)}>{t("sync")}</button>
       <textarea rows={5} value={folders} onChange={(event) => setFolders(event.target.value)} />

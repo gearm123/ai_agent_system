@@ -19,6 +19,7 @@ from app.db.repositories import (
 from app.deps import get_session, require_api_key
 from app.companies import seal_token
 from app.security.crypto import decrypt_text
+from app.tools.email_tools import gmail_can_send
 from app.oauth.flow import (
     PLATFORM_SOURCES,
     GrantedLogin,
@@ -46,6 +47,7 @@ class ConnectionOut(BaseModel):
     platform: str
     connected: bool
     needs_reconnect: bool = False
+    can_send: bool = False
     account_email: str | None = None
     sources: list[str]
 
@@ -69,6 +71,7 @@ async def list_connections(customer_id: str, session: AsyncSession = Depends(get
                 connected=row is not None and bool(row.refresh_token) and not needs_reconnect,
                 needs_reconnect=needs_reconnect,
                 account_email=row.account_email if row else None,
+                can_send=gmail_can_send(row.scopes) if row is not None else False,
                 sources=[source for source in catalog if source in enabled],
             )
         )

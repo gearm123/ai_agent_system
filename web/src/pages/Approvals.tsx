@@ -97,7 +97,13 @@ export function Approvals() {
                 </div>
               ) : <p>{row.status}{row.decided_by ? ` · ${row.decided_by}` : ""}</p>}
               {row.status === "approved" ? <p>Waiting for the worker.</p> : null}
-              {row.result ? <pre>{JSON.stringify(row.result, null, 2)}</pre> : null}
+              {row.status === "failed" ? (
+                <div className="row">
+                  <p className="error">{String(row.result?.error || "The send failed")}</p>
+                  <button type="button" onClick={() => api(`/staff/approvals/${row.id}/retry`, { method: "POST", body: "{}" }).then(load).catch((reason: Error) => setError(reason.message))}>{t("retry")}</button>
+                </div>
+              ) : null}
+              {row.status === "executed" && row.result ? <pre>{JSON.stringify(row.result, null, 2)}</pre> : null}
             </article>
           );
         })}
