@@ -433,6 +433,49 @@ async def test_weak_searches_without_hebrew_are_retried_once(session):
 
 
 @pytest.mark.asyncio
+async def test_an_empty_find_in_a_file_is_retried_once(session, monkeypatch):
+    async def find(ctx, **kwargs):
+        return {"name": "train.py", "matches": []}
+
+    async def drive_only(*args, **kwargs):
+        return ["drive"]
+
+    monkeypatch.setattr("app.core.runner.effective_sources", drive_only)
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="find_in_item_drive",
+        description="Find",
+        parameters={"type": "object", "properties": {"item_id": {"type": "string"}, "query": {"type": "string"}}},
+        implementation=find,
+    ))
+    gemini = FakeGemini([
+        call_response("find_in_item_drive", {"item_id": "nb-12345678", "query": "learning rate"}),
+        text_response("I couldn't find the learning rate in the file."),
+        text_response("I couldn't find the learning rate in the file."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("find_in_item_drive"),
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What learning rate does train.py use?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 3
+    assert "A search inside the file found 0 matches for those words." in gemini.calls[2]["system_instruction"]
+    assert result.reply == "I couldn't find the learning rate in the file."
+
+
+@pytest.mark.asyncio
 async def test_a_search_that_already_used_hebrew_is_not_retried(session):
     async def search(ctx, **kwargs):
         return {"items": []}

@@ -218,6 +218,7 @@ async def run_agent(
             looked = False
             used_tools = False
             weak_search = False
+            empty_find = False
             strong_search = False
             hebrew_query = False
             coverage: dict[str, dict] = {}
@@ -502,7 +503,18 @@ async def run_agent(
                         or (_conditional_offer(reply) and not _announces_action(reply))
                     )
                 )
-                extra = continue_promise or continue_absence or continue_hebrew or continue_lookup
+                continue_find = (
+                    agent.name != "orchestrator"
+                    and not calls
+                    and bool(reply)
+                    and not continue_promise
+                    and not continue_absence
+                    and not extended
+                    and empty_find
+                    and _claims_absence(reply)
+                    and step + 1 < agent.max_steps
+                )
+                extra = continue_promise or continue_absence or continue_hebrew or continue_lookup or continue_find
                 notice = "" if extra or calls or not reply else _coverage_notice(coverage)
                 if notice:
                     await event("partial_read", {"text": notice})
@@ -547,6 +559,16 @@ async def run_agent(
                     elif continue_hebrew:
                         pending_trigger = "hebrew_retry"
                         nudge_text = "Retry the search with Hebrew terms before answering."
+                        nudge = nudge_text
+                    elif continue_find:
+                        pending_trigger = "find_retry"
+                        nudge_text = (
+                            "A search inside the file found 0 matches for those words. Before answering, "
+                            "try again in the same file with other forms of the term: abbreviations, short forms, "
+                            "and code-style names such as variable or command-line argument names. Use a regex if "
+                            "it helps, or read the relevant part of the file. Only say it isn't there if those also "
+                            "find nothing."
+                        )
                         nudge = nudge_text
                     else:
                         pending_trigger = "search_first"
@@ -595,6 +617,8 @@ async def run_agent(
                                 weak_search = True
                             elif strength == "strong":
                                 strong_search = True
+                        if call_name.startswith("find_in_item") and "error" not in result and result.get("matches") == []:
+                            empty_find = True
                         if approval_id:
                             pending.append(approval_id)
                         elif result.get("status") == "pending_approval" and result.get("approval_id"):
