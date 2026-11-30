@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from app.connectors.mail_text import present_email_text
 from app.connectors.microsoft_graph import GraphClient, GraphNotConfigured
 from app.core.types import ToolContext
 from app.tools.basic.common import clamp, page_offset, public_item
@@ -62,6 +63,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Outlook read failed: {exc}"}
+    text, cleaned_characters = present_email_text(message.get("body") or "")
     return {
         "source": "outlook_mail",
         "item_id": item_id,
@@ -69,7 +71,8 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         "author": message.get("from"),
         "date": message.get("date"),
         "item_type": "email",
-        "text": (message.get("body") or "")[:limit],
+        "text": text[:limit],
+        "cleaned_characters": cleaned_characters,
     }
 
 

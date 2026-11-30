@@ -43,6 +43,7 @@ def test_system_instruction_is_the_agent_text_plus_notes():
     assert "first search your connected sources." in text
     assert "For personal documents or numbers (policies, contracts, IDs), search both Drive and Gmail." in text
     assert "Never invent email addresses. 'Me' or 'my address' means the user's email; otherwise use addresses from the messages, or ask." in text
+    assert "'my inbox' or 'emails I got' means messages received by the user." in text
     assert "use find_in_item first; use read_item for whole content." in text
     assert "call search_knowledge" not in text
     assert "Zero matches from find_in_item are not a full read." in text

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -856,6 +857,82 @@ async def test_an_inability_that_is_not_absence_still_asks_for_a_search(session)
     assert len(gemini.calls) == 2
     assert "Search your connected sources before answering." in gemini.calls[1]["system_instruction"]
     assert result.reply == "The next meeting is on Monday."
+
+
+@pytest.mark.asyncio
+async def test_the_orchestrator_is_not_sent_back_to_search(session):
+    gemini = FakeGemini([
+        text_response("I can't provide weather forecasts. My tools do not have access to real-time weather information."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=replace(agent_with("get_current_datetime"), name="orchestrator"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What's the weather in Tel Aviv?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 1
+    assert result.reply.startswith("I can't provide weather forecasts.")
+
+
+@pytest.mark.asyncio
+async def test_a_capability_limit_is_not_an_absence(session):
+    gemini = FakeGemini([
+        text_response("I can't look up weather. That is outside the assistants' capabilities."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What's the weather in Tel Aviv?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 1
+    assert "outside the assistants' capabilities" in result.reply
+
+
+@pytest.mark.asyncio
+async def test_an_absence_gets_at_most_one_extra_call(session):
+    gemini = FakeGemini([
+        text_response("I cannot find a policy number."),
+        text_response("I cannot find a policy number."),
+        text_response("This should not be called."),
+    ])
+    result = await run_agent(
+        session=session,
+        agent=agent_with("get_current_datetime"),
+        settings=make_settings(),
+        registry=registry_with_clock(),
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What is my car insurance policy number?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    assert len(gemini.calls) == 2
+    assert result.reply == "I cannot find a policy number."
 
 
 def test_a_visible_reply_drops_internal_and_drive_ids():

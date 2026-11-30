@@ -6,6 +6,7 @@ import asyncio
 
 from app.connectors.gmail import GmailClient
 from app.connectors.google_workspace import GoogleNotConfigured
+from app.connectors.mail_text import is_image_name, present_email_text
 from app.core.types import ToolContext
 from app.tools.basic.common import clamp, public_item
 
@@ -60,14 +61,15 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Gmail read failed: {exc}"}
-    extra = []
+    attachments: list[tuple[str, str]] = []
     for item in message.get("attachments") or []:
+        name = str(item.get("name") or "")
+        if is_image_name(name):
+            continue
         loaded = await asyncio.to_thread(client.attachment_text, item_id, item["id"])
         if loaded:
-            extra.append(f"Attachment: {item['name']}\n{loaded}")
-    text = message.get("body") or ""
-    if extra:
-        text = text + "\n\n" + "\n\n".join(extra)
+            attachments.append((name, loaded))
+    text, cleaned_characters = present_email_text(message.get("body") or "", attachments)
     return {
         "source": "gmail",
         "item_id": item_id,
@@ -76,6 +78,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         "date": message.get("date"),
         "item_type": "email",
         "text": text[:limit],
+        "cleaned_characters": cleaned_characters,
     }
 
 

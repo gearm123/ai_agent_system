@@ -10,6 +10,7 @@ from typing import Any
 from app.config import Settings
 from app.companies import company_service_account, connection_needs_reconnect, google_refresh
 from app.connectors.google_workspace import GoogleNotConfigured, delegated_service, user_service
+from app.connectors.mail_text import clean_email_body
 
 GMAIL_SCOPE = ["https://www.googleapis.com/auth/gmail.readonly"]
 GMAIL_SEND_SCOPE = ["https://www.googleapis.com/auth/gmail.send"]
@@ -138,30 +139,41 @@ def _present(message: dict[str, Any]) -> dict[str, Any]:
     payload = message.get("payload") or {}
     headers = {item["name"].lower(): item["value"] for item in payload.get("headers") or []}
     texts: list[str] = []
+    html_parts: list[str] = []
     attachments: list[dict[str, str]] = []
-    _walk(payload, texts, attachments)
+    _walk(payload, texts, html_parts, attachments)
+    raw = "\n".join(texts) if texts else "\n".join(html_parts)
+    body, cleaned_characters = clean_email_body(raw)
     return {
         "id": message.get("id"),
         "from": headers.get("from", ""),
         "subject": headers.get("subject", ""),
         "date": headers.get("date", ""),
         "snippet": (message.get("snippet") or "").strip(),
-        "body": "\n".join(texts),
+        "body": body,
+        "cleaned_characters": cleaned_characters,
         "attachments": attachments,
         "has_attachments": bool(attachments),
         "attachment_names": [item["name"] for item in attachments],
     }
 
 
-def _walk(part: dict[str, Any], texts: list[str], attachments: list[dict[str, str]]) -> None:
+def _walk(
+    part: dict[str, Any],
+    texts: list[str],
+    html_parts: list[str],
+    attachments: list[dict[str, str]],
+) -> None:
     filename = part.get("filename") or ""
     body = part.get("body") or {}
     if filename and body.get("attachmentId"):
         attachments.append({"id": body["attachmentId"], "name": filename})
     elif part.get("mimeType") == "text/plain" and body.get("data"):
         texts.append(base64.urlsafe_b64decode(body["data"] + "==").decode("utf-8", errors="replace"))
+    elif part.get("mimeType") == "text/html" and body.get("data"):
+        html_parts.append(base64.urlsafe_b64decode(body["data"] + "==").decode("utf-8", errors="replace"))
     for child in part.get("parts") or []:
-        _walk(child, texts, attachments)
+        _walk(child, texts, html_parts, attachments)
 
 
 def gmail_query(

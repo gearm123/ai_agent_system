@@ -13,13 +13,13 @@ from app.channels.adapters import ChannelNotConfigured, send_email, send_telegra
 from app.channels.deliver import send_to_conversation
 from app.companies import current_company, load_company, overlay
 from app.config import Settings
-from app.core.approvals import approval_conversation_ids, execute_approval, user_conversation_id
+from app.core.approvals import execute_approval, publish_approval_event
 from app.core.registry import Registry
 from app.core.types import AgentConfig
 from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import DELIVER_MESSAGE, RESUME_RUN, enqueue
+from app.queue.jobs import RESUME_RUN, enqueue
 
 logger = logging.getLogger(__name__)
 
@@ -76,26 +76,13 @@ async def handle_execute_approval(session: AsyncSession, payload: dict, ctx: Wor
     finally:
         current_company.reset(token)
     text = _approval_notice(approval)
-    for conversation_id in approval_conversation_ids(approval):
-        await enqueue(
-            session,
-            DELIVER_MESSAGE,
-            {"conversation_id": conversation_id, "text": text},
-            customer_id=approval.customer_id,
-            max_attempts=1,
-            commit=False,
-        )
-    user_id = (approval.payload or {}).get("_user_id") or ""
     failed_email = approval.action == "email_send" and approval.status == "failed"
-    await notify(
+    await publish_approval_event(
         session,
-        user_id,
-        "plain" if failed_email else "approval_finished",
-        {"summary": approval.summary, "status": approval.status, "text": text, "approval_id": approval.id},
-        ["in_app"],
-        customer_id=approval.customer_id,
-        conversation_id=user_conversation_id(approval),
-        commit=False,
+        approval,
+        text=text,
+        template="plain" if failed_email else "approval_finished",
+        data={"summary": approval.summary, "status": approval.status},
     )
     await session.commit()
 

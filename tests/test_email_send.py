@@ -4,7 +4,8 @@ import pytest
 from sqlalchemy import select
 
 from app.core.types import AgentPermissions, ToolContext
-from app.db.models import Approval, Conversation, Customer, CustomerConnection, Message
+from app.core.approvals import publish_approval_event
+from app.db.models import Approval, Conversation, Customer, CustomerConnection, Message, Notification
 from app.queue.handlers import _approval_notice
 from app.queue.jobs import EXECUTE_APPROVAL, enqueue
 from app.tools.email_tools import NO_SEND_METHOD, RECONNECT_TO_SEND, email_send
@@ -204,3 +205,75 @@ async def test_reconnect_lets_the_same_approval_send_through_gmail(api, monkeypa
         assert any("The email was sent." in str((row.content or {}).get("text") or "") for row in messages)
         ids = list((await session.execute(select(Approval.id).where(Approval.customer_id == "plant"))).scalars())
         assert ids == [approval_id]
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_approval_is_written_to_the_parent(api):
+    client, application = api
+    await client.put(
+        "/customers/plant",
+        headers={"X-API-Key": "test-key"},
+        json={"name": "Plant", "agents": ["email-triage", "orchestrator"]},
+    )
+    factory = application.state.session_factory
+    async with factory() as session:
+        parent = Conversation(
+            customer_id="plant",
+            agent_name="orchestrator",
+            user_id="gil",
+            channel="web",
+            status="open",
+            trigger="chat",
+        )
+        child = Conversation(
+            customer_id="plant",
+            agent_name="email-triage",
+            user_id="gil",
+            channel="web",
+            status="open",
+            trigger="delegation",
+        )
+        session.add(parent)
+        session.add(child)
+        await session.commit()
+        child.parent_conversation_id = parent.id
+        approval = Approval(
+            customer_id="plant",
+            agent_name="email-triage",
+            conversation_id=child.id,
+            parent_conversation_id=parent.id,
+            action="mark_done",
+            payload={"args": {}, "_user_id": "gil"},
+            summary="Mark the note done.",
+            status="approved",
+        )
+        session.add(approval)
+        await session.commit()
+        await publish_approval_event(
+            session,
+            approval,
+            text="Mark the note done. Status: approved.",
+            template="approval_finished",
+            data={"summary": approval.summary, "status": "approved"},
+        )
+        await enqueue(
+            session,
+            EXECUTE_APPROVAL,
+            {"approval_id": approval.id, "decided_by": "gil"},
+            customer_id="plant",
+        )
+        parent_id = parent.id
+        child_id = child.id
+
+    await process_available(factory, _ctx(application))
+    async with factory() as session:
+        for conversation_id in (child_id, parent_id):
+            messages = list(
+                (await session.execute(select(Message).where(Message.conversation_id == conversation_id))).scalars()
+            )
+            texts = [str((row.content or {}).get("text") or "") for row in messages if row.type == "event"]
+            assert any("Status: approved." in text for text in texts)
+            assert any("Status: executed." in text for text in texts)
+        notes = list((await session.execute(select(Notification).where(Notification.user_id == "gil"))).scalars())
+        assert notes
+        assert all(row.conversation_id == parent_id for row in notes)

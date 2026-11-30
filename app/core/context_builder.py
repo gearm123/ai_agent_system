@@ -44,6 +44,8 @@ def shared_rules(*, knowledge: bool) -> str:
         "- Never invent facts such as names, numbers, dates, quotes or document contents. "
         "Your own analysis and opinions are allowed, as long as they are grounded in what you read.\n"
         "- Never invent email addresses. 'Me' or 'my address' means the user's email; otherwise use addresses from the messages, or ask.\n"
+        "- The user's email is for sending to them or identifying them as the recipient; "
+        "'my inbox' or 'emails I got' means messages received by the user.\n"
         "- When the user asks for an opinion, assessment, review, comparison or recommendation, give one. "
         "Base it on the content you have read, explain your reasoning, say what is strong and what could be improved, "
         "and present it as your assessment rather than as fact. If you need a document to answer, find and read it "

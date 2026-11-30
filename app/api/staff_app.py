@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.widgets import _branding, _origins, _public, _require_agent
 from app.companies import load_company, overlay, save_company_config
-from app.core.approvals import apply_edits, approval_conversation_ids, reject_approval, user_conversation_id
+from app.core.approvals import apply_edits, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
 from app.core.runner import run_agent
 from app.core.run_log import costs_by_model
@@ -51,10 +51,9 @@ from app.db.repositories import (
 )
 from app.deps import get_session, identify, require_actor
 from app.knowledge.access import DATA_SOURCES, SOURCE_LABELS
-from app.notifications import notify
 from app.oauth.flow import PLATFORM_SOURCES, consent_url, sign_state, sources_for
 from app.tools.email_tools import gmail_can_send
-from app.queue.jobs import DELIVER_MESSAGE, EXECUTE_APPROVAL, enqueue
+from app.queue.jobs import EXECUTE_APPROVAL, enqueue
 from app.queue.schedules import next_cron
 from app.schemas import InputDocument
 from app.staff.access import COMPANY_ROLES, PLATFORM_ROLE, require_section, sections_for
@@ -559,6 +558,15 @@ async def staff_approve(
     row.status = "approved"
     row.decided_by = actor.user_id
     row.decided_at = utcnow()
+    text = f"{row.summary} Status: approved."
+    await publish_approval_event(
+        session,
+        row,
+        text=text,
+        template="approval_finished",
+        data={"summary": row.summary, "status": "approved"},
+        user_id=str((row.payload or {}).get("_user_id") or ""),
+    )
     await enqueue(
         session,
         EXECUTE_APPROVAL,
@@ -581,25 +589,16 @@ async def staff_reject(
     await authorize_reject(session, actor, row)
     updated = await reject_approval(session, row, decided_by=actor.user_id, reason=body.reason)
     text = f"Rejected: {updated.summary} {body.reason or ''}".strip()
-    for conversation_id in approval_conversation_ids(updated):
-        await enqueue(
-            session,
-            DELIVER_MESSAGE,
-            {"conversation_id": conversation_id, "text": text},
-            customer_id=updated.customer_id,
-        )
     requester = str((updated.payload or {}).get("_user_id") or "")
-    target = requester or actor.user_id
-    await notify(
+    await publish_approval_event(
         session,
-        target,
-        "approval_rejected",
-        {"summary": updated.summary, "reason": body.reason or "", "text": text, "approval_id": updated.id},
-        ["in_app"],
-        customer_id=updated.customer_id,
-        conversation_id=user_conversation_id(updated),
-        commit=False,
+        updated,
+        text=text,
+        template="approval_rejected",
+        data={"summary": updated.summary, "reason": body.reason or ""},
+        user_id=requester or actor.user_id,
     )
+    await session.commit()
     return _approval_out(updated)
 
 
@@ -622,6 +621,15 @@ async def staff_retry(
     row.decided_by = actor.user_id
     row.decided_at = utcnow()
     flag_modified(row, "result")
+    text = f"{row.summary} Status: approved."
+    await publish_approval_event(
+        session,
+        row,
+        text=text,
+        template="approval_finished",
+        data={"summary": row.summary, "status": "approved"},
+        user_id=str((row.payload or {}).get("_user_id") or ""),
+    )
     await enqueue(
         session,
         EXECUTE_APPROVAL,

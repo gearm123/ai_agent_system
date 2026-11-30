@@ -464,7 +464,9 @@ async def run_agent(
                     and _announces_action(reply)
                 )
                 continue_absence = (
-                    not calls
+                    agent.name != "orchestrator"
+                    and not _outside_capabilities(reply)
+                    and not calls
                     and bool(reply)
                     and not continue_promise
                     and not extended
@@ -484,7 +486,9 @@ async def run_agent(
                     and step + 1 < agent.max_steps
                 )
                 continue_lookup = (
-                    not calls
+                    agent.name != "orchestrator"
+                    and not _outside_capabilities(reply)
+                    and not calls
                     and bool(reply)
                     and not continue_promise
                     and not continue_absence
@@ -1063,6 +1067,23 @@ def _counts_as_looked(name: str) -> bool:
 
 def _claims_absence(reply: str) -> bool:
     return _ABSENCE.search(reply or "") is not None
+
+
+_OUTSIDE = re.compile(
+    r"(?:"
+    r"\bcapabilit(?:y|ies)\b|"
+    r"\bmy tools\b|"
+    r"\breal-time\b|"
+    r"\b(?:can(?:not|'t)|cannot) (?:help|look up)\b|"
+    r"\bnot something (?:i|we) can\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _outside_capabilities(reply: str) -> bool:
+    """The reply says this request is outside what the assistants can do."""
+    return _OUTSIDE.search(reply or "") is not None
 
 
 def _has_hebrew(text: str) -> bool:

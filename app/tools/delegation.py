@@ -36,7 +36,10 @@ def _declaration(description: str, names: list[str]) -> ToolSpec:
                 "agent_name": agent_name,
                 "task": {
                     "type": "string",
-                    "description": "Self-contained task with every detail the specialist needs.",
+                    "description": (
+                        "The user's request in the user's own words, plus context they already gave. "
+                        "Do not add filters, senders, recipients, or constraints they did not ask for."
+                    ),
                 },
             },
             "required": ["agent_name", "task"],
@@ -49,8 +52,107 @@ def _declaration(description: str, names: list[str]) -> ToolSpec:
 def _description(agents: dict, names: list[str]) -> str:
     if not names:
         return "No specialist is available for this user. Do not invent an answer."
-    lines = [f"- {name}: {agents[name].description}" for name in names]
+    lines = [f"- {name}: {capability_line(agents[name])}" for name in names]
     return "Ask one specialist to handle a self-contained task and return its answer.\n" + "\n".join(lines)
+
+
+_MAIL_SOURCES = ("email", "gmail", "outlook_mail")
+_CALENDAR_SOURCES = {"google_calendar", "outlook_calendar"}
+_RECORD_GROUPS = (
+    ("orders", {"get_order", "search_orders"}),
+    ("customers", {"get_customer", "search_customers"}),
+    ("invoices", {"get_open_invoices"}),
+    ("purchase orders", {"search_purchase_orders", "get_purchase_order"}),
+    ("the business summary", {"get_business_summary"}),
+)
+_EXTRACTS = (
+    ("extract_invoice_fields", "invoice fields"),
+    ("extract_quote_fields", "quote fields"),
+    ("extract_contract_terms", "contract terms"),
+)
+
+
+def capability_line(agent) -> str:
+    """One line of what this specialist can do, from its tools and sources."""
+    tools = set(agent.tools or [])
+    sources = list(agent.data_sources or [])
+    clauses: list[str] = []
+    access = _access_clause(sources)
+    if access:
+        clauses.append(access)
+    records = [label for label, names in _RECORD_GROUPS if tools & names]
+    if records:
+        clauses.append("look up " + _join(records))
+    extracts = [label for name, label in _EXTRACTS if name in tools]
+    if extracts:
+        clauses.append("extract " + _join(extracts))
+    if "email_draft_reply" in tools and "email_send" in tools:
+        clauses.append("draft and send emails (sending needs approval)")
+    elif "email_send" in tools:
+        clauses.append("send emails (sending needs approval)")
+    elif "email_draft_reply" in tools:
+        clauses.append("draft emails")
+    if "drive_create_draft_document" in tools:
+        clauses.append("create draft documents (needs approval)")
+    if "drive_upload_file" in tools:
+        clauses.append("upload Drive files (needs approval)")
+    if "drive_move_file" in tools:
+        clauses.append("move Drive files (needs approval)")
+    if "request_approval" in tools:
+        clauses.append("request approval for a recorded action")
+    if "calculate" in tools:
+        clauses.append("calculate")
+    if "create_reminder" in tools and "list_reminders" in tools:
+        clauses.append("set and list reminders")
+    elif "create_reminder" in tools:
+        clauses.append("set reminders")
+    elif "list_reminders" in tools:
+        clauses.append("list reminders")
+    if "save_note" in tools and "search_notes" in tools:
+        clauses.append("save and search notes")
+    elif "save_note" in tools:
+        clauses.append("save notes")
+    elif "search_notes" in tools:
+        clauses.append("search notes")
+    if any(source in sources for source in _MAIL_SOURCES) and "email_send" not in tools:
+        clauses.append("cannot send email")
+    return "; ".join(clauses) + "."
+
+
+def _access_clause(sources: list[str]) -> str:
+    if sources and all(source in _MAIL_SOURCES for source in sources):
+        return "read, search and summarize email"
+    labels = _source_labels(sources)
+    if not labels:
+        return ""
+    return "search and read " + _join(labels)
+
+
+def _source_labels(sources: list[str]) -> list[str]:
+    have = set(sources)
+    labels: list[str] = []
+    if "drive" in have:
+        labels.append("Drive")
+    if "uploads" in have:
+        labels.append("uploads")
+    if "website" in have:
+        labels.append("the website")
+    mail = [label for key, label in (("email", "email"), ("gmail", "Gmail"), ("outlook_mail", "Outlook mail")) if key in have]
+    if len(mail) > 1 or "email" in have:
+        labels.append("email")
+    else:
+        labels.extend(mail)
+    if have & _CALENDAR_SOURCES:
+        labels.append("Calendar")
+    return labels
+
+
+def _join(items: list[str]) -> str:
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + " and " + items[-1]
 
 
 async def specialist_names(

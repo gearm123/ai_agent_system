@@ -73,6 +73,11 @@ def test_assessments_are_allowed_and_cautions_stay_on_their_agents():
         text = build_system_instruction(agents[name], settings, [])
         assert "only when the user explicitly asks for a person" in text
         assert handoff in text
+    orchestrator = build_system_instruction(agents["orchestrator"], settings, [])
+    assert (
+        "If a specialist says it can't do the task, delegate to another specialist that can, "
+        "before telling the user it can't be done."
+    ) in orchestrator
     support = build_system_instruction(agents["customer-support"], settings, [])
     assert company_voice in support
     assert "Call escalate_to_human when the customer asks for a person" in support
@@ -454,6 +459,9 @@ async def test_delegation_keeps_parent_calls_and_child_steps_apart(session, froz
     assert result.status == "completed"
     parent_tools = [spec.name for spec in gemini.calls[0]["declarations"]]
     child_tools = [spec.name for spec in gemini.calls[1]["declarations"]]
+    delegate = next(spec for spec in gemini.calls[0]["declarations"] if spec.name == "delegate_to_agent")
+    assert "read, search and summarize email; draft and send emails (sending needs approval)." in delegate.description
+    assert "cannot send email." in delegate.description
     assert "delegate_to_agent" in parent_tools
     assert "delegate_to_agent" not in child_tools
     assert "invoice clerk" in gemini.calls[1]["system_instruction"]

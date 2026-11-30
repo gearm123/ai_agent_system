@@ -98,6 +98,40 @@ def user_conversation_id(approval: Approval) -> str:
     return approval.parent_conversation_id or approval.conversation_id
 
 
+async def publish_approval_event(
+    session: AsyncSession,
+    approval: Approval,
+    *,
+    text: str,
+    template: str,
+    data: dict[str, Any],
+    user_id: str | None = None,
+) -> None:
+    """Record a decision or execution in the child thread and, for a delegation, the parent thread."""
+    from app.queue.jobs import DELIVER_MESSAGE, enqueue
+
+    for conversation_id in approval_conversation_ids(approval):
+        await enqueue(
+            session,
+            DELIVER_MESSAGE,
+            {"conversation_id": conversation_id, "text": text},
+            customer_id=approval.customer_id,
+            max_attempts=1,
+            commit=False,
+        )
+    target = user_id if user_id is not None else str((approval.payload or {}).get("_user_id") or "")
+    await notify(
+        session,
+        target,
+        template,
+        {**data, "text": text, "approval_id": approval.id},
+        ["in_app"],
+        customer_id=approval.customer_id,
+        conversation_id=user_conversation_id(approval),
+        commit=False,
+    )
+
+
 async def execute_approval(
     session: AsyncSession,
     approval: Approval,

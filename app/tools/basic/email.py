@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from app.connectors.imap_smtp import MailClient, MailNotConfigured
+from app.connectors.mail_text import is_image_name, present_email_text
 from app.core.types import ToolContext
 from app.tools.basic.common import clamp, page_offset, public_item
 
@@ -84,14 +85,14 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         return {"error": f"Email read failed: {exc}"}
     if "error" in message:
         return message
-    extra = []
+    attachments: list[tuple[str, str]] = []
     for name in message.get("attachments") or []:
+        if is_image_name(str(name)):
+            continue
         loaded = await asyncio.to_thread(client.attachment_text, item_id, name)
         if loaded.get("text"):
-            extra.append(f"Attachment: {name}\n{loaded['text']}")
-    text = message.get("body") or ""
-    if extra:
-        text = text + "\n\n" + "\n\n".join(extra)
+            attachments.append((str(name), loaded["text"]))
+    text, cleaned_characters = present_email_text(message.get("body") or "", attachments)
     return {
         "source": "email",
         "item_id": item_id,
@@ -100,6 +101,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         "date": message.get("date"),
         "item_type": "email",
         "text": text[:limit],
+        "cleaned_characters": cleaned_characters,
     }
 
 

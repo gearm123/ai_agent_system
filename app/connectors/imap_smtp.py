@@ -168,7 +168,10 @@ def _header(value: str | None) -> str:
 
 
 def _present(parsed: email.message.Message, message_id: str) -> dict[str, Any]:
+    from app.connectors.mail_text import clean_email_body
+
     body = ""
+    html_body = ""
     attachments: list[str] = []
     if parsed.is_multipart():
         for part in parsed.walk():
@@ -176,20 +179,28 @@ def _present(parsed: email.message.Message, message_id: str) -> dict[str, Any]:
             if part.get_filename():
                 attachments.append(_header(part.get_filename()))
                 continue
-            if part.get_content_type() == "text/plain" and "attachment" not in disposition and not body:
-                payload = part.get_payload(decode=True) or b""
-                charset = part.get_content_charset() or "utf-8"
-                body = payload.decode(charset, errors="replace")
+            if "attachment" in disposition:
+                continue
+            if part.get_content_type() == "text/plain" and not body:
+                body = _decode_part(part)
+            elif part.get_content_type() == "text/html" and not html_body:
+                html_body = _decode_part(part)
     else:
-        payload = parsed.get_payload(decode=True) or b""
-        charset = parsed.get_content_charset() or "utf-8"
-        body = payload.decode(charset, errors="replace")
+        body = _decode_part(parsed)
+    cleaned, cleaned_characters = clean_email_body(body or html_body)
     return {
         "id": message_id,
         "from": _header(parsed.get("From")),
         "to": _header(parsed.get("To")),
         "subject": _header(parsed.get("Subject")),
         "date": _header(parsed.get("Date")),
-        "body": body[:20000],
+        "body": cleaned,
+        "cleaned_characters": cleaned_characters,
         "attachments": attachments,
     }
+
+
+def _decode_part(part: email.message.Message) -> str:
+    payload = part.get_payload(decode=True) or b""
+    charset = part.get_content_charset() or "utf-8"
+    return payload.decode(charset, errors="replace")

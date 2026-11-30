@@ -6,12 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.approval_auth import authorize_approval, authorize_reject
-from app.core.approvals import approval_conversation_ids, reject_approval, user_conversation_id
+from app.core.approvals import publish_approval_event, reject_approval
 from app.db.models import Approval, utcnow
 from app.db.repositories import list_approvals
 from app.deps import get_session, identify, require_actor
-from app.notifications import notify
-from app.queue.jobs import DELIVER_MESSAGE, EXECUTE_APPROVAL, enqueue
+from app.queue.jobs import EXECUTE_APPROVAL, enqueue
 from app.schemas import ApprovalOut, DecisionIn
 
 router = APIRouter(prefix="/approvals", dependencies=[Depends(identify)])
@@ -63,6 +62,15 @@ async def approve(
     row.status = "approved"
     row.decided_by = actor.user_id
     row.decided_at = utcnow()
+    text = f"{row.summary} Status: approved."
+    await publish_approval_event(
+        session,
+        row,
+        text=text,
+        template="approval_finished",
+        data={"summary": row.summary, "status": "approved"},
+        user_id=str((row.payload or {}).get("_user_id") or ""),
+    )
     await enqueue(
         session,
         EXECUTE_APPROVAL,
@@ -92,25 +100,13 @@ async def reject(
     updated = await reject_approval(session, row, decided_by=actor.user_id, reason=body.reason)
     reason = body.reason or ""
     text = f"Rejected: {updated.summary} {reason}".strip()
-    for conversation_id in approval_conversation_ids(updated):
-        await enqueue(
-            session,
-            DELIVER_MESSAGE,
-            {"conversation_id": conversation_id, "text": text},
-            customer_id=updated.customer_id,
-            max_attempts=1,
-            commit=False,
-        )
-    user_id = (updated.payload or {}).get("_user_id") or ""
-    await notify(
+    await publish_approval_event(
         session,
-        user_id,
-        "approval_rejected",
-        {"summary": updated.summary, "reason": reason, "text": text, "approval_id": updated.id},
-        ["in_app"],
-        customer_id=updated.customer_id,
-        conversation_id=user_conversation_id(updated),
-        commit=False,
+        updated,
+        text=text,
+        template="approval_rejected",
+        data={"summary": updated.summary, "reason": reason},
+        user_id=str((updated.payload or {}).get("_user_id") or ""),
     )
     await session.commit()
     return _out(updated)

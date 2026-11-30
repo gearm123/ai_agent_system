@@ -10,7 +10,10 @@ from openpyxl import Workbook
 
 from app.core.types import AgentConfig, AgentPermissions, ToolContext
 from app.tools.company_api import get_order, get_purchase_order, search_orders
-from app.tools.delegation import delegate_to_agent
+from app.agents.loader import load_agents
+from app.core.registry import Registry
+from app.tools import register_all
+from app.tools.delegation import _description, capability_line, delegate_to_agent
 from app.tools.documents import extract_csv, extract_docx_text, extract_pdf_tables, extract_pdf_text, extract_spreadsheet, extract_text_file
 from app.tools.drive import drive_search_files
 from app.tools.email_tools import email_list_messages
@@ -149,6 +152,24 @@ async def test_delegation_stops_at_depth_two():
     )
     result = await delegate_to_agent(ctx, "invoice-clerk", "Match invoice 1882")
     assert "depth" in result["error"]
+
+
+def test_delegate_descriptions_come_from_tools_and_sources():
+    registry = Registry()
+    register_all(registry)
+    agents = load_agents(registry)
+    assert capability_line(agents["email-triage"]) == (
+        "read, search and summarize email; draft and send emails (sending needs approval)."
+    )
+    assert capability_line(agents["office-assistant"]) == (
+        "search and read Drive, uploads, Gmail and Calendar; "
+        "look up orders, customers, invoices, purchase orders and the business summary; "
+        "calculate; set and list reminders; save and search notes; cannot send email."
+    )
+    text = _description(agents, ["email-triage", "office-assistant"])
+    assert "- email-triage: read, search and summarize email" in text
+    assert "cannot send email." in text
+    assert "draft and send" not in capability_line(agents["office-assistant"])
 
 
 @pytest.mark.asyncio

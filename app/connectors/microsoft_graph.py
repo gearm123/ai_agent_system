@@ -190,14 +190,18 @@ class GraphClient:
 
 
 def _mail(item: dict[str, Any]) -> dict[str, Any]:
+    from app.connectors.mail_text import clean_email_body
+
     sender = ((item.get("from") or {}).get("emailAddress") or {}).get("address") or ""
-    body = (item.get("body") or {}).get("content") or item.get("bodyPreview") or ""
+    raw = (item.get("body") or {}).get("content") or item.get("bodyPreview") or ""
+    body, cleaned_characters = clean_email_body(raw)
     return {
         "id": item.get("id"),
         "from": sender,
         "subject": item.get("subject") or "",
         "date": (item.get("receivedDateTime") or "")[:10],
         "body": body,
+        "cleaned_characters": cleaned_characters,
     }
 
 
