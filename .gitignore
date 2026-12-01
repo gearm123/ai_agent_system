@@ -15,3 +15,5 @@ dist/
 build/
 .idea/
 .vscode/
+
+test/
