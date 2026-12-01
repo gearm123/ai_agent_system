@@ -6,98 +6,112 @@
   <title>Chat</title>
   <style>
     :root {
-      --primary: #1f6b4a;
-      --background: #f6f4ef;
-      --text: #1c2430;
+      --primary: #1c1c1c;
+      --background: #f7f7f5;
+      --text: #1c1c1c;
+      --muted: #6d6d6d;
       --paper: #ffffff;
-      --line: #e4dfd4;
+      --line: #e7e7e4;
+      --accent: #ececea;
+      --danger: #9c3b32;
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
-    body {
-      font-family: "Segoe UI", Arial, sans-serif;
-      color: var(--text);
-      background: var(--background);
-    }
-    body.compact { background: var(--paper); }
+    body { font-family: "Segoe UI", Arial, sans-serif; color: var(--text); background: var(--paper); }
+    button, input, textarea { font: inherit; color: inherit; }
+    button { border: 1px solid transparent; border-radius: 8px; padding: 8px 12px; background: #1c1c1c; color: #fff; cursor: pointer; }
+    button:hover { filter: brightness(1.08); }
+    button.ghost { background: transparent; color: var(--text); }
+    button.ghost:hover { background: var(--accent); filter: none; }
+    button.link { background: transparent; color: var(--primary); padding: 4px 0; text-decoration: underline; font-size: 13px; }
+    button.link:hover { filter: none; }
     #app { height: 100%; display: flex; flex-direction: column; }
     header {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 14px 16px;
-      background: var(--primary);
-      color: white;
+      gap: 10px;
+      min-height: 48px;
+      padding: 8px 16px;
+      background: var(--paper);
+      color: var(--text);
+      border-bottom: 1px solid var(--line);
     }
     body.compact header { display: none; }
-    header img { width: 36px; height: 36px; border-radius: 8px; object-fit: cover; background: white; }
-    header h1 { font-size: 18px; margin: 0; font-weight: 650; }
+    body.compact.scoped header { display: flex; justify-content: flex-end; min-height: 40px; border-bottom: 0; }
+    body.compact.scoped header img, body.compact.scoped header h1 { display: none; }
+    #headNew { display: none; align-items: center; gap: 8px; margin-inline-start: auto; margin-inline-end: max(0px, calc((100vw - 760px) / 2 - 16px)); padding: 7px 10px; font-weight: 450; font-size: 14px; }
+    body.scoped #headNew { display: inline-flex; }
+    header img { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; }
+    header h1 { font-size: 15px; margin: 0; font-weight: 560; }
     #layout { flex: 1; display: flex; min-height: 0; }
     #list {
-      width: 260px;
-      border-inline-end: 1px solid var(--line);
-      background: var(--paper);
+      width: 268px;
+      flex: none;
+      border-inline-end: 1px solid #ececec;
+      background: var(--background);
       display: none;
       flex-direction: column;
     }
     body.signed #list { display: flex; }
-    #list header, .list-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 12px;
-      border-bottom: 1px solid var(--line);
-      background: var(--paper);
-      color: var(--text);
-    }
-    #threads { overflow: auto; }
-    .thread {
-      width: 100%;
-      text-align: start;
-      border: 0;
-      border-bottom: 1px solid var(--line);
-      background: transparent;
-      padding: 12px;
-      cursor: pointer;
-      color: inherit;
-    }
-    .thread strong { display: block; }
-    .thread span { color: #667; font-size: 12px; }
-    .thread.active { background: color-mix(in srgb, var(--primary) 12%, white); }
-    #thread { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-    #banner {
-      display: none;
-      padding: 8px 14px;
-      background: #fff4d6;
-      color: #6a4b00;
-      font-size: 14px;
-    }
-    #messages { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-    .bubble { max-width: min(78%, 520px); padding: 10px 12px; border-radius: 14px; white-space: pre-wrap; line-height: 1.4; }
-    .bubble.customer { align-self: flex-end; background: var(--primary); color: white; }
-    .bubble.agent, .bubble.event { align-self: flex-start; background: var(--paper); border: 1px solid var(--line); }
-    .bubble.team { align-self: flex-start; background: #eef6f1; border: 1px solid #cfe3d8; }
-    .who { display: block; font-size: 12px; opacity: 0.75; margin-bottom: 4px; }
-    .files { font-size: 12px; margin-top: 6px; }
-    #composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); background: var(--paper); }
-    textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: inherit; color: inherit; }
-    button { font: inherit; border: 0; border-radius: 10px; padding: 10px 14px; cursor: pointer; background: var(--primary); color: white; }
-    button.ghost { background: transparent; color: var(--primary); }
+    .list-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; color: var(--text); }
+    #threads { overflow: auto; padding: 0 8px 8px; }
+    .thread { display: block; width: 100%; text-align: start; border: 0; border-radius: 8px; background: transparent; padding: 7px 10px; color: #2c2c2c; }
+    .thread:hover { background: var(--accent); filter: none; }
+    .thread strong { display: block; font-size: 13.5px; font-weight: 450; }
+    .thread span { color: #8d8d8d; font-size: 12px; }
+    .thread.active { background: var(--accent); }
+    #thread { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--paper); }
+    #banner { display: none; padding: 10px 16px; background: #f7f4ea; color: #5c4b22; border-bottom: 1px solid #efe8d6; font-size: 14px; }
+    #messages { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 22px; padding: 16px max(16px, calc((100% - 760px) / 2)); }
+    .bubble { max-width: 100%; white-space: pre-wrap; font-size: 15px; line-height: 1.55; padding: 2px; }
+    .bubble.customer { align-self: flex-end; max-width: min(78%, 520px); background: #f2f2f0; color: var(--text); border-radius: 18px; padding: 8px 14px; font-size: 14.5px; line-height: 1.45; }
+    .bubble.agent, .bubble.team { align-self: stretch; background: transparent; }
+    .bubble.event { align-self: center; color: var(--muted); font-size: 13px; text-align: center; }
+    .who { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .files { font-size: 12px; margin-top: 6px; color: var(--muted); }
+    #status { font-size: 13px; color: var(--danger); padding: 0 max(16px, calc((100% - 760px) / 2)) 8px; }
+    #status:empty { display: none; }
+    #signLink { align-self: flex-start; margin: 0 max(16px, calc((100% - 760px) / 2)) 8px; }
     #signin {
       display: none;
       flex-wrap: wrap;
       gap: 8px;
-      padding: 8px 12px;
-      border-top: 1px solid var(--line);
-      background: var(--paper);
       align-items: center;
+      margin: 0 max(16px, calc((100% - 760px) / 2)) 10px;
     }
-    #signHint { flex-basis: 100%; font-size: 13px; }
-    #signin input { flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; }
-    #status { font-size: 13px; color: #8a3b2d; padding: 0 12px 8px; }
+    #signHint { display: none; }
+    #signin input { flex: 1; min-width: 140px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--paper); }
+    #signin input:focus, #box:focus { outline: none; }
+    #signin input:focus { border-color: var(--primary); }
+    #composer {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      width: min(760px, calc(100% - 32px));
+      margin: 0 auto 18px;
+      padding: 6px 8px 6px 6px;
+      border: 1px solid #e6e6e6;
+      border-radius: 24px;
+      background: var(--paper);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    }
+    #composer:focus-within { border-color: var(--primary); }
+    #box { flex: 1; width: auto; border: 0; padding: 4px; min-height: 28px; max-height: 160px; resize: none; background: transparent; line-height: 20px; }
+    #attach, #send { width: 28px; height: 28px; border-radius: 50%; padding: 0; flex: none; line-height: 1; }
+    #attach { background: #fff; color: #333; border: 1px solid #ddd; }
+    #attach:hover { background: var(--accent); }
+    #send { background: var(--primary); color: #fff; }
+    .thinking { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 2px; }
+    .thinking-mark { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid #e4e4e2; border-top-color: #1c1c1c; animation: spin 0.8s linear infinite; }
+    .thinking-label { font-size: 14px; background: linear-gradient(90deg, #9a9a9a 0%, #1c1c1c 45%, #9a9a9a 90%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.4s ease-in-out infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .thinking-mark, .thinking-label { animation: none; color: #6e6e6e; background: none; }
+    }
     @media (max-width: 720px) {
       body.signed #layout { flex-direction: column; }
-      body.signed #list { width: auto; max-height: 34%; }
+      body.signed #list { width: auto; max-height: 34%; border-inline-end: 0; border-bottom: 1px solid #ececec; }
     }
   </style>
 </head>
@@ -106,6 +120,7 @@
     <header>
       <img id="logo" alt="" hidden>
       <h1 id="title">Chat</h1>
+      <button id="headNew" class="ghost" type="button"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.4 1.9a1.5 1.5 0 0 1 2.1 2.1L5.4 12.1 2.2 13.2l1.1-3.2 8.1-8.1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M10.2 3.1 12.3 5.2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><span id="headNewLabel"></span></button>
     </header>
     <div id="layout">
       <aside id="list">
@@ -119,6 +134,7 @@
         <div id="banner"></div>
         <div id="messages"></div>
         <div id="status"></div>
+        <button id="signLink" class="link" type="button" hidden></button>
         <form id="signin">
           <span id="signHint"></span>
           <input id="email" type="email" autocomplete="email">
@@ -129,7 +145,7 @@
         <form id="composer">
           <input id="file" type="file" hidden>
           <button id="attach" class="ghost" type="button">+</button>
-          <textarea id="box" rows="2"></textarea>
+          <textarea id="box" rows="1"></textarea>
           <button id="send" type="submit"></button>
         </form>
       </section>
@@ -142,27 +158,33 @@
     const pageContext = readContext(params.get("context"));
     const identity = params.get("identity") || "";
     const storageKey = "chat-session:" + key;
-    let token = localStorage.getItem(storageKey) || "";
+    const chatKey = "chat-conversation:" + key;
+    const memory = {};
+    let scoped = false;
+    let token = "";
     let contact = null;
     let config = null;
     let conversationId = "";
     let lastStamp = "";
     let poll = 0;
     let codeSent = false;
+    let signOpen = false;
     const copy = {
       en: {
         chats: "Chats", newChat: "New chat", signIn: "Sign in to see your past chats",
         send: "Send", email: "Email", code: "Code", continue: "Email me a code", verify: "Sign in",
         cancel: "Cancel", banner: "A team member has this conversation.", you: "You", team: "Team",
         agent: "Assistant", placeholder: "Write a message", codeSent: "Enter the code from your email.",
-        empty: "No chats yet.", guest: "Guest"
+        empty: "No chats yet.", guest: "Guest",
+        thinking: "Thinking…", searching: "Searching…", reading: "Reading…", checking: "Checking…"
       },
       he: {
         chats: "שיחות", newChat: "שיחה חדשה", signIn: "התחברו כדי לראות שיחות קודמות",
         send: "שליחה", email: "דוא״ל", code: "קוד", continue: "שלחו לי קוד", verify: "התחברות",
         cancel: "ביטול", banner: "מישהו מהצוות מטפל בשיחה הזו.", you: "אני", team: "צוות",
         agent: "העוזר", placeholder: "כתבו הודעה", codeSent: "הזינו את הקוד מהדוא״ל.",
-        empty: "אין שיחות עדיין.", guest: "אורח"
+        empty: "אין שיחות עדיין.", guest: "אורח",
+        thinking: "חושב…", searching: "מחפש…", reading: "קורא…", checking: "בודק…"
       }
     };
     let text = copy.en;
@@ -176,11 +198,9 @@
       const branding = config.branding || {};
       const colors = branding.colors || {};
       if (colors.primary) document.documentElement.style.setProperty("--primary", colors.primary);
-      if (colors.background) document.documentElement.style.setProperty("--background", colors.background);
-      if (colors.text) document.documentElement.style.setProperty("--text", colors.text);
-      const name = branding.name || config.greeting || "Chat";
+      const name = branding.name || config.company_name || "";
       document.querySelector("#title").textContent = name;
-      document.title = name;
+      if (name) document.title = name;
       const logo = document.querySelector("#logo");
       if (branding.logo) { logo.src = branding.logo; logo.hidden = false; }
       const language = (config.language || "en").toLowerCase();
@@ -190,29 +210,41 @@
       text = rtl && copy.he ? copy.he : copy.en;
       document.querySelector("#chatsLabel").textContent = text.chats;
       document.querySelector("#newChat").textContent = text.newChat;
-      document.querySelector("#send").textContent = text.send;
+      document.querySelector("#send").textContent = "\u2191";
+      document.querySelector("#send").setAttribute("aria-label", text.send);
+      document.querySelector("#headNew").setAttribute("aria-label", text.newChat);
+      document.querySelector("#headNew").title = text.newChat;
+      document.querySelector("#headNewLabel").textContent = text.newChat;
       document.querySelector("#box").placeholder = text.placeholder;
       document.querySelector("#banner").textContent = text.banner;
       document.querySelector("#email").placeholder = text.email;
       document.querySelector("#code").placeholder = text.code;
       document.querySelector("#signHint").textContent = text.signIn;
+      document.querySelector("#signLink").textContent = text.signIn;
       paintSignButton();
     }
 
     function paintSignButton() {
       const button = document.querySelector("#signButton");
       const cancel = document.querySelector("#cancelSign");
-      if (!contact || contact.is_guest) {
-        document.querySelector("#signin").style.display = "flex";
+      const signing = Boolean(config && config.customer_signin);
+      if (!signing) {
+        document.querySelector("#signLink").hidden = true;
+        document.querySelector("#signin").style.display = "none";
+      } else if (!contact || contact.is_guest) {
+        document.querySelector("#signLink").hidden = signOpen || codeSent;
+        document.querySelector("#signin").style.display = signOpen || codeSent ? "flex" : "none";
         button.textContent = codeSent ? text.verify : text.continue;
         cancel.hidden = !codeSent;
         cancel.textContent = text.cancel;
         document.querySelector("#code").hidden = !codeSent;
       } else {
+        document.querySelector("#signLink").hidden = true;
         document.querySelector("#signin").style.display = "none";
       }
-      document.body.classList.toggle("signed", Boolean(contact && !contact.is_guest));
+      document.body.classList.toggle("signed", signing && Boolean(contact && !contact.is_guest));
       document.body.classList.toggle("compact", mode === "embed" || mode === "bubble");
+      document.body.classList.toggle("scoped", !signing);
       document.querySelector("#composer").style.display = token ? "flex" : "none";
     }
 
@@ -229,14 +261,34 @@
       return body;
     }
 
+    function readStore(name) {
+      try { return (scoped ? sessionStorage : localStorage).getItem(name) || ""; } catch (error) { return memory[name] || ""; }
+    }
+
+    function writeStore(name, value) {
+      if (scoped) memory[name] = value || "";
+      try {
+        const area = scoped ? sessionStorage : localStorage;
+        if (value) area.setItem(name, value);
+        else area.removeItem(name);
+      } catch (error) { memory[name] = value || ""; }
+    }
+
+    function setConversation(id) {
+      conversationId = id;
+      if (scoped) writeStore(chatKey, id);
+    }
+
     function remember(next) {
       token = next || "";
-      if (token) localStorage.setItem(storageKey, token);
-      else localStorage.removeItem(storageKey);
+      writeStore(storageKey, token);
     }
 
     async function boot() {
       config = await api("/public/widgets/" + encodeURIComponent(key) + "/config");
+      scoped = !config.customer_signin;
+      token = readStore(storageKey);
+      if (scoped) conversationId = readStore(chatKey);
       applyBranding();
       if (identity) {
         const started = await api("/public/widgets/" + encodeURIComponent(key) + "/session", {
@@ -288,19 +340,22 @@
         button.addEventListener("click", function () { openConversation(row.id); });
         box.appendChild(button);
       });
-      if (!conversationId && rows[0]) openConversation(rows[0].id);
+      if (scoped) {
+        if (conversationId && rows.some(function (row) { return row.id === conversationId; })) openConversation(conversationId);
+        else { setConversation(""); showGreeting(); }
+      } else if (!conversationId && rows[0]) openConversation(rows[0].id);
       else if (!rows.length) showGreeting();
     }
 
     function showGreeting() {
       const box = document.querySelector("#messages");
       box.innerHTML = "";
-      if (config.greeting) addBubble("agent", config.greeting, text.agent);
+      if (config.greeting) addBubble("agent", config.greeting, "");
       document.querySelector("#banner").style.display = "none";
     }
 
     async function openConversation(id) {
-      conversationId = id;
+      setConversation(id);
       lastStamp = "";
       document.querySelectorAll(".thread").forEach(function (node) {
         node.classList.toggle("active", node.textContent && node.dataset.id === id);
@@ -317,11 +372,11 @@
       document.querySelector("#banner").style.display = body.handled_by === "human" ? "block" : "none";
       if (!lastStamp) document.querySelector("#messages").innerHTML = "";
       body.messages.forEach(function (message) {
-        const who = message.role === "customer" ? text.you : message.role === "team" ? (text.team + (message.author_name ? " · " + message.author_name : "")) : message.role === "event" ? "" : text.agent;
+        const who = message.role === "customer" ? "" : message.role === "team" ? (text.team + (message.author_name ? " · " + message.author_name : "")) : "";
         addBubble(message.role, message.text, who, message.documents);
         if (message.created_at) lastStamp = message.created_at;
       });
-      if (!lastStamp && config.greeting && !body.messages.length) addBubble("agent", config.greeting, text.agent);
+      if (!lastStamp && config.greeting && !body.messages.length) addBubble("agent", config.greeting, "");
     }
 
     function addBubble(role, value, who, documents) {
@@ -349,7 +404,7 @@
     async function ensureConversation() {
       if (conversationId) return;
       const created = await api("/public/conversations", { method: "POST", body: JSON.stringify({ context: pageContext }) });
-      conversationId = created.id;
+      setConversation(created.id);
     }
 
     document.querySelector("#composer").addEventListener("submit", async function (event) {
@@ -359,19 +414,23 @@
       const file = document.querySelector("#file").files[0];
       if (!value && !file) return;
       document.querySelector("#status").textContent = "";
+      let progress = null;
       try {
         await ensureConversation();
         const documents = [];
         if (file) documents.push(await readFile(file));
         box.value = "";
         document.querySelector("#file").value = "";
-        addBubble("customer", value, text.you, documents.map(function (item) { return { name: item.name }; }));
+        addBubble("customer", value, "",documents.map(function (item) { return { name: item.name }; }));
+        progress = startProgress();
         const sent = await api("/public/conversations/" + encodeURIComponent(conversationId) + "/messages", {
           method: "POST",
           body: JSON.stringify({ text: value || file.name, documents: documents, context: pageContext })
         });
+        progress.stop();
+        progress = null;
         document.querySelector("#banner").style.display = sent.handled_by === "human" ? "block" : "none";
-        if (sent.id) conversationId = sent.id;
+        if (sent.id) setConversation(sent.id);
         lastStamp = "";
         await loadMessages();
         if (contact && !contact.is_guest) {
@@ -379,9 +438,38 @@
           renderList(listed.conversations);
         }
       } catch (error) {
+        if (progress) progress.stop();
         document.querySelector("#status").textContent = error.message;
       }
     });
+
+    document.querySelector("#box").addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        document.querySelector("#composer").requestSubmit();
+      }
+    });
+
+    function startProgress() {
+      const node = document.createElement("div");
+      node.className = "thinking";
+      node.setAttribute("role", "status");
+      node.setAttribute("aria-live", "polite");
+      node.innerHTML = '<span class="thinking-mark" aria-hidden="true"></span><span class="thinking-label"></span>';
+      const label = node.querySelector(".thinking-label");
+      label.textContent = text.thinking;
+      const box = document.querySelector("#messages");
+      box.appendChild(node);
+      box.scrollTop = box.scrollHeight;
+      let stopped = false;
+      const look = function () {
+        api("/public/conversations/" + encodeURIComponent(conversationId) + "/progress").then(function (body) {
+          if (!stopped) label.textContent = text[body.step] || text.thinking;
+        }).catch(function () {});
+      };
+      const timer = setInterval(look, 1000);
+      return { stop: function () { stopped = true; clearInterval(timer); node.remove(); } };
+    }
 
     function readFile(file) {
       return new Promise(function (resolve, reject) {
@@ -397,8 +485,9 @@
     }
 
     document.querySelector("#attach").addEventListener("click", function () { document.querySelector("#file").click(); });
+    document.querySelector("#headNew").addEventListener("click", function () { document.querySelector("#newChat").click(); });
     document.querySelector("#newChat").addEventListener("click", function () {
-      conversationId = "";
+      setConversation("");
       lastStamp = "";
       clearInterval(poll);
       showGreeting();
@@ -430,8 +519,13 @@
         document.querySelector("#status").textContent = error.message;
       }
     });
+    document.querySelector("#signLink").addEventListener("click", function () {
+      signOpen = true;
+      paintSignButton();
+    });
     document.querySelector("#cancelSign").addEventListener("click", function () {
       codeSent = false;
+      signOpen = false;
       paintSignButton();
     });
     if (mode === "bubble") {
