@@ -128,6 +128,11 @@ def _config(widget: Widget) -> dict:
         "language": widget.language or "en",
         "allow_guests": widget.allow_guests,
         "customer_signin": widget.customer_signin,
+        "display_mode": widget.display_mode,
+        "auto_open": widget.auto_open,
+        "auto_open_delay": widget.auto_open_delay,
+        "teaser_text": widget.teaser_text,
+        "launcher_label": widget.launcher_label,
     }
 
 

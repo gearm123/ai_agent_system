@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -17,6 +19,8 @@ from app.widgets import (
     normalize_origin,
     seal_secret,
 )
+
+DisplayMode = Literal["bubble", "panel", "inline"]
 
 router = APIRouter(prefix="/widgets", dependencies=[Depends(identify)])
 
@@ -37,6 +41,11 @@ class WidgetIn(BaseModel):
     language: str = "en"
     allow_guests: bool = True
     customer_signin: bool = False
+    display_mode: DisplayMode = "bubble"
+    auto_open: bool = False
+    auto_open_delay: int = Field(default=5, ge=0, le=600)
+    teaser_text: str = Field(default="", max_length=120)
+    launcher_label: str = Field(default="", max_length=30)
     active: bool = True
 
 
@@ -48,6 +57,11 @@ class WidgetPatch(BaseModel):
     language: str | None = None
     allow_guests: bool | None = None
     customer_signin: bool | None = None
+    display_mode: DisplayMode | None = None
+    auto_open: bool | None = None
+    auto_open_delay: int | None = Field(default=None, ge=0, le=600)
+    teaser_text: str | None = Field(default=None, max_length=120)
+    launcher_label: str | None = Field(default=None, max_length=30)
     active: bool | None = None
     rotate_identity_secret: bool = False
 
@@ -98,6 +112,11 @@ def _public(row: Widget, *, secret: str | None = None) -> dict:
         "language": row.language,
         "allow_guests": row.allow_guests,
         "customer_signin": row.customer_signin,
+        "display_mode": row.display_mode,
+        "auto_open": row.auto_open,
+        "auto_open_delay": row.auto_open_delay,
+        "teaser_text": row.teaser_text,
+        "launcher_label": row.launcher_label,
         "active": row.active,
         "identity_secret_set": bool(row.identity_secret_enc),
         "hosted_path": f"/c/{row.public_key}",
@@ -157,6 +176,11 @@ async def create_widget(
         language=(body.language or "en").strip()[:16] or "en",
         allow_guests=body.allow_guests,
         customer_signin=body.customer_signin,
+        display_mode=body.display_mode,
+        auto_open=body.auto_open,
+        auto_open_delay=body.auto_open_delay,
+        teaser_text=body.teaser_text.strip(),
+        launcher_label=body.launcher_label.strip(),
         identity_secret_enc=seal_secret(request.app.state.settings, secret),
         active=body.active,
     )
@@ -215,6 +239,16 @@ async def patch_widget(
         row.language = body.language.strip()[:16] or "en"
     if body.customer_signin is not None:
         row.customer_signin = body.customer_signin
+    if body.display_mode is not None:
+        row.display_mode = body.display_mode
+    if body.auto_open is not None:
+        row.auto_open = body.auto_open
+    if body.auto_open_delay is not None:
+        row.auto_open_delay = body.auto_open_delay
+    if body.teaser_text is not None:
+        row.teaser_text = body.teaser_text.strip()
+    if body.launcher_label is not None:
+        row.launcher_label = body.launcher_label.strip()
     if body.allow_guests is not None:
         row.allow_guests = body.allow_guests
     if body.active is not None:

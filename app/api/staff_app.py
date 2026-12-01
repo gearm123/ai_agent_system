@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.api.widgets import _branding, _origins, _public, _require_agent
+from app.api.widgets import DisplayMode, _branding, _origins, _public, _require_agent
 from app.companies import load_company, overlay, save_company_config
 from app.core.approvals import apply_edits, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
@@ -162,6 +162,11 @@ class WidgetIn(BaseModel):
     language: str = "en"
     allow_guests: bool = True
     customer_signin: bool = False
+    display_mode: DisplayMode = "bubble"
+    auto_open: bool = False
+    auto_open_delay: int = Field(default=5, ge=0, le=600)
+    teaser_text: str = Field(default="", max_length=120)
+    launcher_label: str = Field(default="", max_length=30)
     active: bool = True
 
 
@@ -178,6 +183,11 @@ class WidgetPatch(BaseModel):
     language: str | None = None
     allow_guests: bool | None = None
     customer_signin: bool | None = None
+    display_mode: DisplayMode | None = None
+    auto_open: bool | None = None
+    auto_open_delay: int | None = Field(default=None, ge=0, le=600)
+    teaser_text: str | None = Field(default=None, max_length=120)
+    launcher_label: str | None = Field(default=None, max_length=30)
     active: bool | None = None
     rotate_identity_secret: bool = False
 
@@ -1300,6 +1310,11 @@ async def staff_widget_create(
         language=(body.language or "en").strip()[:16] or "en",
         allow_guests=body.allow_guests,
         customer_signin=body.customer_signin,
+        display_mode=body.display_mode,
+        auto_open=body.auto_open,
+        auto_open_delay=body.auto_open_delay,
+        teaser_text=body.teaser_text.strip(),
+        launcher_label=body.launcher_label.strip(),
         identity_secret_enc=seal_secret(request.app.state.settings, secret),
         active=body.active,
     )
@@ -1336,6 +1351,16 @@ async def staff_widget_patch(
         row.language = body.language.strip()[:16] or "en"
     if body.customer_signin is not None:
         row.customer_signin = body.customer_signin
+    if body.display_mode is not None:
+        row.display_mode = body.display_mode
+    if body.auto_open is not None:
+        row.auto_open = body.auto_open
+    if body.auto_open_delay is not None:
+        row.auto_open_delay = body.auto_open_delay
+    if body.teaser_text is not None:
+        row.teaser_text = body.teaser_text.strip()
+    if body.launcher_label is not None:
+        row.launcher_label = body.launcher_label.strip()
     if body.allow_guests is not None:
         row.allow_guests = body.allow_guests
     if body.active is not None:
