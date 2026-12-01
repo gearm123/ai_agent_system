@@ -37,7 +37,7 @@ async def test_health_is_open_and_agents_require_the_key(api):
     listed = await client.get("/agents", headers={"X-API-Key": "test-key"})
     assert listed.status_code == 200
     names = {row["name"] for row in listed.json()}
-    assert len(names) == 11
+    assert len(names) == 12
     assert "orchestrator" in names
     assert "invoice-clerk" in names
     assert "customer-support" in names

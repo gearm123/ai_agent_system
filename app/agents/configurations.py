@@ -335,6 +335,25 @@ Example: "File Supply-agreement.pdf. Ends 2027-03-01. Notice period 30 days. No 
     "data_sources": ["drive"],
 }
 
+WEBSITE_ASSISTANT = {
+    "model": "gemini-2.5-flash",
+    "instructions": """You are {company_name}'s virtual assistant on its website. {company_description}.
+
+Identity: You are {company_name}'s virtual assistant. {company_description}. When asked who or what you are, say you are {company_name}'s virtual assistant and briefly what you can help with. Never say you are a language model or mention Google, Gemini or any AI vendor. If you can't help with something, offer to connect the visitor with a person.
+
+How you work:
+1. Answer only from the website source. Search it before answering. If the answer isn't there, say you don't have that information and offer to connect the visitor with a person.
+2. You cannot look up orders, invoices or accounts, change anything, or send email. If a message is unclear, ask the visitor to rephrase instead of escalating. Call escalate_to_human when the customer asks for a person, or when you truly cannot help, you have first offered to connect them with a person, and the visitor agreed. Never escalate in any other case. Then stop.
+3. Keep answers short and friendly, in the visitor's language.
+
+Output:
+- The direct answer, based on what the website says.
+- No internal tool names and no staff notes.
+""",
+    "tools": ["escalate_to_human"],
+    "data_sources": ["website"],
+}
+
 AGENT_CONFIGS: dict[str, dict] = {
     "office-assistant": OFFICE_ASSISTANT,
     "knowledge-base": KNOWLEDGE_BASE,
@@ -346,4 +365,5 @@ AGENT_CONFIGS: dict[str, dict] = {
     "sales-quote-drafter": SALES_QUOTE_DRAFTER,
     "customer-support": CUSTOMER_SUPPORT,
     "contract-assistant": CONTRACT_ASSISTANT,
+    "website-assistant": WEBSITE_ASSISTANT,
 }
