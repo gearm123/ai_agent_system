@@ -68,6 +68,19 @@ from app.tools.input_documents import prepare_documents
 from app.logging_config import conversation_id_var, run_id_var
 
 logger = logging.getLogger(__name__)
+
+# Staff-only tools. A chat run with no signed-in user (a website visitor) never gets them.
+VISITOR_BLOCKED_TOOLS = {
+    "email_send",
+    "email_draft_reply",
+    "create_reminder",
+    "list_reminders",
+    "delegate_to_agent",
+    "request_approval",
+    "drive_upload_file",
+    "drive_move_file",
+    "drive_create_draft_document",
+}
 _reply_ids: ContextVar[set[str] | None] = ContextVar("reply_ids", default=None)
 _DRIVE_ID = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{28,}(?![A-Za-z0-9_-])")
 _MADE_UP_ID = re.compile(r"\bitem_[A-Za-z0-9_.:-]{4,}\b", re.IGNORECASE)
@@ -110,6 +123,9 @@ async def run_agent(
         raise ValueError("A message or task is required.")
     if trigger == "delegation":
         agent = replace(agent, tools=[name for name in agent.tools if name != "delegate_to_agent"])
+
+    if user_id is None and trigger == "chat":
+        agent = replace(agent, tools=[name for name in agent.tools if name not in VISITOR_BLOCKED_TOOLS])
 
     conversation = await _open_conversation(
         session,
