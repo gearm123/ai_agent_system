@@ -1034,6 +1034,83 @@ async def staff_create_company(
     return {"id": customer.id, "name": customer.name}
 
 
+class QuickSetupIn(BaseModel):
+    business_name: str = Field(min_length=1, max_length=200)
+    website_url: str = Field(min_length=3, max_length=500)
+    lead_email: str = Field(min_length=3, max_length=320)
+    description: str = ""
+
+
+@router.post("/staff/companies/quick-setup")
+async def staff_quick_setup(
+    body: QuickSetupIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Company, website sync and a website-assistant widget in one step. Platform admins only."""
+    import re
+    from urllib.parse import urlparse
+
+    from app.knowledge.trigger import request_sync
+
+    actor = require_actor(request.state.actor)
+    if not actor.platform_admin:
+        raise HTTPException(status_code=403, detail="Platform admin role is required.")
+    name = body.business_name.strip()
+    email = body.lead_email.strip()
+    if "@" not in email:
+        raise HTTPException(status_code=400, detail="Enter a valid lead email.")
+    site = body.website_url.strip()
+    if "://" not in site:
+        site = "https://" + site
+    parsed = urlparse(site)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Enter a valid website URL.")
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "company"
+    company_id, number = base, 1
+    while await session.get(Customer, company_id) is not None:
+        number += 1
+        company_id = f"{base}-{number}"
+    try:
+        await save_customer(session, customer_id=company_id, name=name, agents=["website-assistant"], sources=["website"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await save_company_config(
+        session,
+        request.app.state.settings,
+        company_id,
+        {"website_url": site, "description": body.description.strip()},
+        {},
+    )
+    jobs = await request_sync(session, company_id)
+    secret = new_identity_secret()
+    row = Widget(
+        id=new_id(),
+        company_id=company_id,
+        public_key=new_public_key(),
+        agent_name="website-assistant",
+        allowed_origins=_origins([f"{parsed.scheme}://{parsed.netloc}"]),
+        branding=_branding({}),
+        greeting="Hello. How can we help?",
+        language="en",
+        allow_guests=True,
+        identity_secret_enc=seal_secret(request.app.state.settings, secret),
+        active=True,
+        handoff_mode="notify",
+        handoff_email=email,
+    )
+    session.add(row)
+    await session.commit()
+    base_url = request.app.state.settings.public_base_url.rstrip("/")
+    return {
+        "company_id": company_id,
+        "widget_id": row.id,
+        "public_key": row.public_key,
+        "sync_job_id": jobs[-1].id if jobs else None,
+        "snippet": f'<script src="{base_url}/widget.js" data-key="{row.public_key}" async></script>',
+    }
+
+
 @router.get("/staff/agents/admin")
 async def staff_agent_admin(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
     actor, _user = await _ready(request, session, "admin")

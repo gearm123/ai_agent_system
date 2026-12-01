@@ -228,12 +228,39 @@ function Companies() {
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [message, setMessage] = useState("");
+  const [quick, setQuick] = useState({ business_name: "", website_url: "", lead_email: "", description: "" });
+  const [quickMessage, setQuickMessage] = useState("");
+  const [snippet, setSnippet] = useState("");
   return (
+    <>
     <form className="card" onSubmit={(event) => { event.preventDefault(); api("/staff/companies", { method: "POST", body: JSON.stringify({ id, name, agents: ["orchestrator"] }) }).then(() => setMessage("Created")).catch((error: Error) => setMessage(error.message)); }}>
       <input placeholder="id" value={id} onChange={(event) => setId(event.target.value)} required />
       <input placeholder="name" value={name} onChange={(event) => setName(event.target.value)} required />
       <button type="submit">{t("save")}</button>
       {message ? <p>{message}</p> : null}
     </form>
+    <form className="card" onSubmit={(event) => {
+      event.preventDefault();
+      setQuickMessage("");
+      setSnippet("");
+      api<{ company_id: string; snippet: string }>("/staff/companies/quick-setup", { method: "POST", body: JSON.stringify(quick) })
+        .then((result) => { setSnippet(result.snippet); setQuickMessage("Created " + result.company_id); })
+        .catch((error: Error) => setQuickMessage(error.message));
+    }}>
+      <h3>Quick setup</h3>
+      <input placeholder="Business name" aria-label="Business name" value={quick.business_name} onChange={(event) => setQuick({ ...quick, business_name: event.target.value })} required />
+      <input placeholder="Website URL" aria-label="Website URL" value={quick.website_url} onChange={(event) => setQuick({ ...quick, website_url: event.target.value })} required />
+      <input type="email" placeholder="Lead email" aria-label="Lead email" value={quick.lead_email} onChange={(event) => setQuick({ ...quick, lead_email: event.target.value })} required />
+      <textarea rows={3} placeholder="Description (optional)" aria-label="Description" value={quick.description} onChange={(event) => setQuick({ ...quick, description: event.target.value })} />
+      <button type="submit">{t("save")}</button>
+      {quickMessage ? <p>{quickMessage}</p> : null}
+      {snippet ? (
+        <>
+          <textarea rows={3} readOnly value={snippet} aria-label="Embed snippet" />
+          <button type="button" onClick={() => navigator.clipboard?.writeText(snippet).then(() => setQuickMessage("Copied")).catch(() => undefined)}>Copy</button>
+        </>
+      ) : null}
+    </form>
+    </>
   );
 }
