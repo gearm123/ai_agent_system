@@ -384,12 +384,14 @@
       node.className = "bubble " + role;
       node.dir = "auto";
       if (who) {
-        const label = document.createElement("span");
+        const label = document.createElement("div");
         label.className = "who";
         label.textContent = who;
         node.appendChild(label);
       }
-      node.appendChild(document.createTextNode(value || ""));
+      const body = document.createElement("div");
+      body.textContent = value || "";
+      node.appendChild(body);
       if (documents && documents.length) {
         const files = document.createElement("div");
         files.className = "files";
