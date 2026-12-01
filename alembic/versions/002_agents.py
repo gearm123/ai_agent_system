@@ -12,7 +12,6 @@ from alembic import op
 from sqlalchemy import insert
 
 from app.agents.loader import agent_table_rows
-from app.db.models import Agent
 
 revision: str = "002_agents"
 down_revision: Union[str, None] = "001_initial"
@@ -46,7 +45,10 @@ def upgrade() -> None:
         sa.Column("phone", sa.String(length=50), nullable=True),
         sa.Column("allowed_agents", sa.JSON(), nullable=False),
     )
-    op.get_bind().execute(insert(Agent.__table__), agent_table_rows())
+    columns = ("name", "title", "model", "instructions", "tools", "max_steps")
+    agents = sa.table("agents", *(sa.column(name, sa.JSON() if name == "tools" else None) for name in columns))
+    rows = [{key: row[key] for key in columns} for row in agent_table_rows()]
+    op.get_bind().execute(insert(agents), rows)
     for table_name, constraint_name in _AGENT_LINKS:
         with op.batch_alter_table(table_name) as batch:
             batch.create_foreign_key(constraint_name, "agents", ["agent_name"], ["name"])
