@@ -135,6 +135,7 @@ class Widget(Base):
     greeting: Mapped[str] = mapped_column(Text, default="")
     language: Mapped[str] = mapped_column(String(16), default="en")
     allow_guests: Mapped[bool] = mapped_column(Boolean, default=True)
+    customer_signin: Mapped[bool] = mapped_column(Boolean, default=False)
     identity_secret_enc: Mapped[str] = mapped_column(Text, default="")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

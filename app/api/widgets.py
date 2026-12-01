@@ -36,6 +36,7 @@ class WidgetIn(BaseModel):
     greeting: str = ""
     language: str = "en"
     allow_guests: bool = True
+    customer_signin: bool = False
     active: bool = True
 
 
@@ -46,6 +47,7 @@ class WidgetPatch(BaseModel):
     greeting: str | None = None
     language: str | None = None
     allow_guests: bool | None = None
+    customer_signin: bool | None = None
     active: bool | None = None
     rotate_identity_secret: bool = False
 
@@ -95,6 +97,7 @@ def _public(row: Widget, *, secret: str | None = None) -> dict:
         "greeting": row.greeting,
         "language": row.language,
         "allow_guests": row.allow_guests,
+        "customer_signin": row.customer_signin,
         "active": row.active,
         "identity_secret_set": bool(row.identity_secret_enc),
         "hosted_path": f"/c/{row.public_key}",
@@ -153,6 +156,7 @@ async def create_widget(
         greeting=(body.greeting or "Hello. How can we help?").strip(),
         language=(body.language or "en").strip()[:16] or "en",
         allow_guests=body.allow_guests,
+        customer_signin=body.customer_signin,
         identity_secret_enc=seal_secret(request.app.state.settings, secret),
         active=body.active,
     )
@@ -209,6 +213,8 @@ async def patch_widget(
         row.greeting = body.greeting.strip()
     if body.language is not None:
         row.language = body.language.strip()[:16] or "en"
+    if body.customer_signin is not None:
+        row.customer_signin = body.customer_signin
     if body.allow_guests is not None:
         row.allow_guests = body.allow_guests
     if body.active is not None:
