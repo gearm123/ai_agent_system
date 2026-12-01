@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.api.widgets import DisplayMode, _branding, _origins, _public, _require_agent
+from app.api.widgets import DisplayMode, HandoffMode, _branding, _origins, _public, _require_agent
 from app.companies import load_company, overlay, save_company_config
 from app.core.approvals import apply_edits, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
@@ -167,6 +167,9 @@ class WidgetIn(BaseModel):
     auto_open_delay: int = Field(default=5, ge=0, le=600)
     teaser_text: str = Field(default="", max_length=120)
     launcher_label: str = Field(default="", max_length=30)
+    handoff_mode: HandoffMode = "team"
+    handoff_email: str = Field(default="", max_length=320)
+    handoff_whatsapp: str = Field(default="", max_length=40)
     active: bool = True
 
 
@@ -188,6 +191,9 @@ class WidgetPatch(BaseModel):
     auto_open_delay: int | None = Field(default=None, ge=0, le=600)
     teaser_text: str | None = Field(default=None, max_length=120)
     launcher_label: str | None = Field(default=None, max_length=30)
+    handoff_mode: HandoffMode | None = None
+    handoff_email: str | None = Field(default=None, max_length=320)
+    handoff_whatsapp: str | None = Field(default=None, max_length=40)
     active: bool | None = None
     rotate_identity_secret: bool = False
 
@@ -1315,6 +1321,9 @@ async def staff_widget_create(
         auto_open_delay=body.auto_open_delay,
         teaser_text=body.teaser_text.strip(),
         launcher_label=body.launcher_label.strip(),
+        handoff_mode=body.handoff_mode,
+        handoff_email=body.handoff_email.strip(),
+        handoff_whatsapp=body.handoff_whatsapp.strip(),
         identity_secret_enc=seal_secret(request.app.state.settings, secret),
         active=body.active,
     )
@@ -1361,6 +1370,12 @@ async def staff_widget_patch(
         row.teaser_text = body.teaser_text.strip()
     if body.launcher_label is not None:
         row.launcher_label = body.launcher_label.strip()
+    if body.handoff_mode is not None:
+        row.handoff_mode = body.handoff_mode
+    if body.handoff_email is not None:
+        row.handoff_email = body.handoff_email.strip()
+    if body.handoff_whatsapp is not None:
+        row.handoff_whatsapp = body.handoff_whatsapp.strip()
     if body.allow_guests is not None:
         row.allow_guests = body.allow_guests
     if body.active is not None:

@@ -133,6 +133,7 @@ def _config(widget: Widget) -> dict:
         "auto_open_delay": widget.auto_open_delay,
         "teaser_text": widget.teaser_text,
         "launcher_label": widget.launcher_label,
+        "handoff_mode": widget.handoff_mode,
     }
 
 
@@ -165,6 +166,8 @@ def _visible_message(row: Message) -> dict | None:
     if kind is None:
         return None
     content = row.content or {}
+    if kind == "event" and str(content.get("text") or "").startswith("Notified the team"):
+        return None
     documents = []
     for item in content.get("documents") or []:
         if isinstance(item, dict) and item.get("name"):

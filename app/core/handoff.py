@@ -14,6 +14,7 @@ from app.db.repositories import add_message
 from app.notifications.service import notify
 
 HANDOFF_REPLY = "I've passed this to our team. Someone will reply here shortly."
+NOTIFY_REPLY = "Thanks, a representative will contact you soon."
 SUPPORT_ROLE = "support"
 MANAGER_ROLE = "manager"
 STAFF_ROLES = {SUPPORT_ROLE, MANAGER_ROLE, "admin"}
