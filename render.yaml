@@ -74,7 +74,6 @@ services:
     plan: free
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
-    preDeployCommand: alembic upgrade head
     envVars:
       - fromGroup: bot-system-shared
       - key: DATABASE_URL
