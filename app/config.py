@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     timezone: str = "Asia/Jerusalem"
     company_name: str = "Demo Manufacturing Ltd"
-    company_description: str = "A manufacturer of industrial products"
+    company_description: str = ""
     company_website_url: str = ""
     company_api_mode: str = "mock"
     company_api_base_url: str = ""

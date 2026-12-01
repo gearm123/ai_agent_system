@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.channels.adapters import ChannelNotConfigured, send_email
 from app.companies import load_company, overlay
 from app.core.runner import run_agent
-from app.db.models import Contact, Conversation, Message, Widget
+from app.db.models import Contact, Conversation, Customer, Message, Widget
 from app.db.repositories import create_conversation, customer_agent_names, list_messages
 from app.deps import get_session
 from app.schemas import InputDocument
@@ -44,6 +44,9 @@ VISIBLE = {
     ("staff", "text"): "team",
     ("user", "event"): "event",
 }
+
+
+HANDOFF_VISITOR_TEXT = "I've passed this to our team, someone will get back to you here."
 
 
 class SessionIn(BaseModel):
@@ -124,6 +127,7 @@ def _config(widget: Widget) -> dict:
         "greeting": widget.greeting,
         "language": widget.language or "en",
         "allow_guests": widget.allow_guests,
+        "customer_signin": widget.customer_signin,
     }
 
 
@@ -161,11 +165,14 @@ def _visible_message(row: Message) -> dict | None:
         if isinstance(item, dict) and item.get("name"):
             documents.append({"name": item.get("name")})
     created = row.created_at
+    text = str(content.get("text") or "")
+    if kind == "event" and text.startswith("Passed to the team"):
+        text = HANDOFF_VISITOR_TEXT
     return {
         "id": row.id,
         "seq": row.seq,
         "role": kind,
-        "text": str(content.get("text") or ""),
+        "text": text,
         "author_name": content.get("author_name") or "",
         "documents": documents,
         "created_at": created.isoformat() if created else "",
@@ -186,7 +193,8 @@ async def widget_config(
 ) -> dict:
     widget = await _widget(session, public_key)
     await _guard(request, widget)
-    return _config(widget)
+    company = await session.get(Customer, widget.company_id)
+    return {**_config(widget), "company_name": company.name if company else ""}
 
 
 @router.post("/public/widgets/{public_key}/session")
@@ -404,6 +412,57 @@ async def public_messages(
         "title": conversation.title or "",
         "messages": visible,
     }
+
+
+def _step_label(name: str) -> str:
+    """A friendly, generic label for the tool being called. Never the tool name itself."""
+    for operation, label in (
+        ("read_items", "reading"),
+        ("read_item", "reading"),
+        ("list_items", "checking"),
+        ("search_knowledge", "searching"),
+        ("search_items", "searching"),
+        ("search_notes", "searching"),
+    ):
+        if name == operation or name.startswith(operation + "_"):
+            return label
+    if name.startswith(("get_", "search_")):
+        return "checking"
+    return "thinking"
+
+
+@router.get("/public/conversations/{conversation_id}/progress")
+async def public_progress(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    x_widget_key: str | None = Header(default=None),
+    x_session_token: str | None = Header(default=None),
+) -> dict:
+    """What the agent is doing right now, as one generic word. Own conversation only."""
+    widget = await _widget(session, x_widget_key)
+    if not origin_allowed(request.headers.get("origin"), request.url.netloc, widget.allowed_origins or []):
+        raise HTTPException(status_code=403, detail="This site cannot use this chat.")
+    _mark_cors(request)
+    contact, row = await _require_session(session, widget, x_session_token)
+    if not _limiter(request).allow("progress:" + row.id, 120, 60):
+        raise HTTPException(status_code=429, detail="Too many requests.")
+    conversation = await _owned(session, widget, contact, row, conversation_id)
+    messages = await list_messages(session, conversation.id)
+    start = 0
+    for index, message in enumerate(messages):
+        if message.role == "user" and message.type in {"text", "event"}:
+            start = index + 1
+    recent = messages[start:]
+    answered = {str((m.content or {}).get("id") or "") for m in recent if m.type == "function_response"}
+    for message in reversed(recent):
+        if message.type != "function_call":
+            continue
+        call = message.content or {}
+        call_id = str(call.get("id") or "")
+        if not call_id or call_id not in answered:
+            return {"step": _step_label(str(call.get("name") or ""))}
+    return {"step": "thinking"}
 
 
 @router.post("/public/conversations/{conversation_id}/messages")
