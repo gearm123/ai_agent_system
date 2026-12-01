@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import httpx
@@ -13,6 +14,7 @@ class LiveCompanyApi:
     def __init__(self, settings: Settings) -> None:
         self.base = settings.company_api_base_url.rstrip("/")
         self.token = settings.company_api_token
+        self.auth = (settings.company_api_auth or "bearer").strip()
 
     async def get_order(self, order_id: str) -> dict | None:
         return await self._get(f"/orders/{order_id}")
@@ -67,7 +69,16 @@ class LiveCompanyApi:
         url = self.base + (path if path.startswith("/") else f"/{path}")
         headers = {}
         if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+            style, _, name = self.auth.partition(":")
+            style, name = style.strip().lower(), name.strip()
+            if style == "header" and name:
+                headers[name] = self.token
+            elif style == "query" and name:
+                params = {**(params or {}), name: self.token}
+            elif style == "basic":
+                headers["Authorization"] = "Basic " + base64.b64encode(self.token.encode("utf-8")).decode("ascii")
+            elif style != "none":
+                headers["Authorization"] = f"Bearer {self.token}"
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.request(method.upper(), url, params=params, json=body, headers=headers)
         if response.status_code >= 400:

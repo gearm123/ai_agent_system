@@ -99,6 +99,8 @@ class CustomerConfig(Base):
     timezone: Mapped[str] = mapped_column(String(64), default="")
     company_api_mode: Mapped[str] = mapped_column(String(20), default="mock")
     company_api_base_url: Mapped[str] = mapped_column(Text, default="")
+    company_api_guide: Mapped[str] = mapped_column(Text, default="")
+    company_api_auth: Mapped[str] = mapped_column(String(200), default="bearer")
     drive_folders_json: Mapped[str] = mapped_column(Text, default="{}")
     drive_scope: Mapped[str] = mapped_column(String(20), default="selected")
     google_delegated_user: Mapped[str] = mapped_column(String(320), default="")

@@ -15,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.approvals import queue_approval, summarize_action
-from app.core.context_builder import insert_data_sources, instruction_sections, load_notes, section_sizes
+from app.core.context_builder import (
+    company_api_guide_section,
+    insert_data_sources,
+    instruction_sections,
+    load_notes,
+    section_sizes,
+)
 from app.core.run_log import (
     logged_tokens,
     next_call_number,
@@ -368,6 +374,7 @@ async def run_agent(
                     context=context or {},
                 )
                 system_instruction = insert_data_sources(system_instruction, source_map)
+                system_instruction = insert_data_sources(system_instruction, company_api_guide_section(bound, tool_names))
                 call_note = ""
                 call_trigger = None
                 if follow_up:

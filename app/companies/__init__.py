@@ -32,6 +32,8 @@ class CompanyCredentials:
     company_api_mode: str = "mock"
     company_api_base_url: str = ""
     company_api_token: str = ""
+    company_api_guide: str = ""
+    company_api_auth: str = "bearer"
     drive_folders: dict[str, str] = field(default_factory=dict)
     drive_scope: str = "selected"
     google_service_account_json: str = ""
@@ -78,6 +80,8 @@ def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
             "company_api_mode": company.company_api_mode or "mock",
             "company_api_base_url": company.company_api_base_url,
             "company_api_token": company.company_api_token,
+            "company_api_guide": company.company_api_guide,
+            "company_api_auth": company.company_api_auth or "bearer",
             "google_service_account_json": company.google_service_account_json,
             "google_delegated_user": company.google_delegated_user,
             "drive_folders_json": json.dumps(company.drive_folders),
@@ -121,6 +125,8 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         company_api_mode=(config.company_api_mode if config else "") or "mock",
         company_api_base_url=(config.company_api_base_url if config else "") or "",
         company_api_token=secrets.get("company_api_token", ""),
+        company_api_guide=(config.company_api_guide if config else "") or "",
+        company_api_auth=(config.company_api_auth if config else "") or "bearer",
         drive_folders=folders,
         drive_scope=(config.drive_scope if config and config.drive_scope else "") or "selected",
         google_service_account_json=secrets.get("google_service_account_json", ""),
@@ -309,6 +315,8 @@ async def seed_local_from_server(session: AsyncSession, settings: Settings) -> N
             "website_url": settings.company_website_url,
             "company_api_mode": settings.company_api_mode or "mock",
             "company_api_base_url": settings.company_api_base_url,
+            "company_api_guide": settings.company_api_guide,
+            "company_api_auth": settings.company_api_auth or "bearer",
             "drive_folders_json": settings.drive_folders_json or "{}",
             "google_delegated_user": settings.google_delegated_user,
             "imap_host": settings.imap_host,

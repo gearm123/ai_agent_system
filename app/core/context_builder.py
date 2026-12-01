@@ -351,6 +351,17 @@ def insert_data_sources(text: str, section: str) -> str:
     return text + block
 
 
+def company_api_guide_section(settings, tool_names: list[str]) -> str:
+    """The admin's description of the live company API, for agents that can call it."""
+    guide = str(getattr(settings, "company_api_guide", "") or "").strip()
+    if not guide or "company_api_request" not in tool_names:
+        return ""
+    mode = str(getattr(settings, "company_api_mode", "") or "").strip().lower()
+    if mode != "live" or not str(getattr(settings, "company_api_base_url", "") or "").strip():
+        return ""
+    return f"Company API guide:\n{guide[:6000]}"
+
+
 def _clock(timezone_name: str) -> str:
     try:
         zone = ZoneInfo((timezone_name or "").strip() or "UTC")

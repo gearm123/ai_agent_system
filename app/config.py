@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     company_api_mode: str = "mock"
     company_api_base_url: str = ""
     company_api_token: str = ""
+    company_api_guide: str = ""
+    company_api_auth: str = "bearer"
     google_service_account_json: str = ""
     google_delegated_user: str = ""
     drive_folders_json: str = "{}"
