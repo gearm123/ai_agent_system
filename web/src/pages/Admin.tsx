@@ -168,9 +168,67 @@ function Widgets() {
           {row.identity_secret ? <p>Secret: {row.identity_secret}</p> : null}
           {row.snippets ? <pre>{row.snippets.hosted + "\n" + row.snippets.iframe + "\n" + row.snippets.bubble}</pre> : null}
           <button type="button" onClick={() => api(`/staff/widgets/${row.id}`, { method: "PATCH", body: JSON.stringify({ rotate_identity_secret: true }) }).then(load)}>Rotate secret</button>
+          <WidgetSettings row={row as WidgetRow} onSaved={load} />
         </article>
       ))}
     </div>
+  );
+}
+
+type WidgetRow = {
+  id: string; public_key: string; greeting?: string; branding?: { logo?: string; position?: string; colors?: { primary?: string } };
+  display_mode?: string; launcher_label?: string; teaser_text?: string; auto_open?: boolean; auto_open_delay?: number;
+  customer_signin?: boolean; handoff_mode?: string; handoff_email?: string; snippets?: { bubble: string };
+};
+
+function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void }) {
+  const { t } = useI18n();
+  const [f, setF] = useState({
+    greeting: row.greeting || "", primary: row.branding?.colors?.primary || "#1f6b4a", logo: row.branding?.logo || "",
+    position: row.branding?.position || "right", display_mode: row.display_mode || "bubble", launcher_label: row.launcher_label || "",
+    teaser_text: row.teaser_text || "", auto_open: !!row.auto_open, auto_open_delay: row.auto_open_delay ?? 5,
+    customer_signin: !!row.customer_signin, handoff_mode: row.handoff_mode || "team", handoff_email: row.handoff_email || "",
+  });
+  const [copied, setCopied] = useState(false);
+  const set = (patch: Partial<typeof f>) => setF({ ...f, ...patch });
+  const bubble = row.snippets?.bubble || "";
+  const snippet = f.display_mode === "inline"
+    ? `<div id="bot-chat"></div>\n${bubble.replace("<script ", '<script data-target="#bot-chat" ')}`
+    : bubble;
+  function save(event: React.FormEvent) {
+    event.preventDefault();
+    api(`/staff/widgets/${row.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        greeting: f.greeting, display_mode: f.display_mode, launcher_label: f.launcher_label, teaser_text: f.teaser_text,
+        auto_open: f.auto_open, auto_open_delay: Number(f.auto_open_delay) || 0, customer_signin: f.customer_signin,
+        handoff_mode: f.handoff_mode, handoff_email: f.handoff_email,
+        branding: { logo: f.logo, position: f.position, colors: { primary: f.primary } },
+      }),
+    }).then(onSaved);
+  }
+  return (
+    <form className="cards" onSubmit={save}>
+      <label>Greeting <input value={f.greeting} onChange={(e) => set({ greeting: e.target.value })} /></label>
+      <label>Primary color <input type="color" value={f.primary} onChange={(e) => set({ primary: e.target.value })} /></label>
+      <label>Logo URL <input value={f.logo} onChange={(e) => set({ logo: e.target.value })} /></label>
+      <label>Position <select value={f.position} onChange={(e) => set({ position: e.target.value })}><option value="right">Right</option><option value="left">Left</option></select></label>
+      <label>Display mode <select value={f.display_mode} onChange={(e) => set({ display_mode: e.target.value })}><option value="bubble">Bubble</option><option value="panel">Panel</option><option value="inline">Inline</option></select></label>
+      <label>Launcher label <input maxLength={30} value={f.launcher_label} onChange={(e) => set({ launcher_label: e.target.value })} /></label>
+      <label>Teaser text <input maxLength={120} value={f.teaser_text} onChange={(e) => set({ teaser_text: e.target.value })} /></label>
+      <label><input type="checkbox" checked={f.auto_open} onChange={(e) => set({ auto_open: e.target.checked })} /> Auto-open</label>
+      <label>Auto-open delay (s) <input type="number" min={0} max={600} value={f.auto_open_delay} onChange={(e) => set({ auto_open_delay: Number(e.target.value) })} /></label>
+      <label><input type="checkbox" checked={f.customer_signin} onChange={(e) => set({ customer_signin: e.target.checked })} /> Customer sign-in</label>
+      <label>Handoff mode <select value={f.handoff_mode} onChange={(e) => set({ handoff_mode: e.target.value })}><option value="team">Team</option><option value="notify">Notify</option></select></label>
+      <label>Handoff email <input type="email" value={f.handoff_email} onChange={(e) => set({ handoff_email: e.target.value })} /></label>
+      <button type="submit">{t("save")}</button>
+      {bubble ? (
+        <>
+          <pre>{snippet}</pre>
+          <button type="button" onClick={() => { navigator.clipboard?.writeText(snippet).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined); }}>{copied ? "Copied" : "Copy"}</button>
+        </>
+      ) : null}
+    </form>
   );
 }
 
