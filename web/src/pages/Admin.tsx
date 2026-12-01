@@ -176,13 +176,14 @@ function Widgets() {
 
 function Settings() {
   const { t } = useI18n();
-  const [form, setForm] = useState({ name: "", description: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "" });
+  const [form, setForm] = useState({ name: "", description: "", website_url: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "" });
   const [secret, setSecret] = useState("");
   useEffect(() => {
-    api<{ name: string; description: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[] }>("/staff/settings").then((row) => {
+    api<{ name: string; description: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[] }>("/staff/settings").then((row) => {
       setForm({
         name: row.name,
         description: row.description,
+        website_url: row.website_url || "",
         timezone: row.timezone,
         business_hours: JSON.stringify(row.business_hours || {}, null, 2),
         branding: JSON.stringify(row.branding || {}, null, 2),
@@ -197,6 +198,7 @@ function Settings() {
       api("/staff/settings", { method: "PUT", body: JSON.stringify({
         name: form.name,
         description: form.description,
+        website_url: form.website_url,
         timezone: form.timezone,
         business_hours: JSON.parse(form.business_hours || "{}"),
         branding: JSON.parse(form.branding || "{}"),
@@ -205,7 +207,10 @@ function Settings() {
       }) });
     }}>
       <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
-      <textarea rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} />
+      <label>Description</label>
+      <textarea rows={3} aria-label="Description" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} />
+      <label>Website URL</label>
+      <input type="url" aria-label="Website URL" placeholder="https://www.example.com" value={form.website_url} onChange={(event) => setForm({ ...form, website_url: event.target.value })} />
       <input value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })} />
       <textarea rows={4} value={form.business_hours} onChange={(event) => setForm({ ...form, business_hours: event.target.value })} />
       <textarea rows={4} value={form.branding} onChange={(event) => setForm({ ...form, branding: event.target.value })} />

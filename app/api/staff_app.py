@@ -143,6 +143,7 @@ class SwitchIn(BaseModel):
 class SettingsIn(BaseModel):
     name: str | None = None
     description: str | None = None
+    website_url: str | None = None
     timezone: str | None = None
     business_hours: dict | None = None
     branding: dict | None = None
@@ -1401,6 +1402,7 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
         "id": company.id if company else actor.customer_id,
         "name": company.name if company else "",
         "description": config.description if config else "",
+        "website_url": (config.website_url if config else "") or "",
         "timezone": config.timezone if config else "",
         "business_hours": (config.business_hours if config else None) or {},
         "branding": (config.branding if config else None) or {},
@@ -1426,6 +1428,8 @@ async def staff_settings_save(
     values = {}
     if body.description is not None:
         values["description"] = body.description
+    if body.website_url is not None:
+        values["website_url"] = body.website_url.strip()
     if body.timezone is not None:
         values["timezone"] = body.timezone.strip()
     if body.business_hours is not None:
