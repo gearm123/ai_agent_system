@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     company_api_token: str = ""
     company_api_guide: str = ""
     company_api_auth: str = "bearer"
+    company_api_paths: list[str] = []
     google_service_account_json: str = ""
     google_delegated_user: str = ""
     drive_folders_json: str = "{}"

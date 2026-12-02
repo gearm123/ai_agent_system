@@ -73,6 +73,7 @@ class ConfigIn(BaseModel):
     company_api_base_url: str | None = None
     company_api_guide: str | None = None
     company_api_auth: str | None = None
+    company_api_paths: list[str] | None = None
     drive_folders_json: str | None = None
     google_delegated_user: str | None = None
     imap_host: str | None = None
@@ -119,6 +120,7 @@ async def get_config(customer_id: str, request: Request, session: AsyncSession =
         "company_api_base_url": company.company_api_base_url,
         "company_api_guide": company.company_api_guide,
         "company_api_auth": company.company_api_auth,
+        "company_api_paths": company.company_api_paths,
         "drive_folders": company.drive_folders,
         "google_delegated_user": company.google_delegated_user,
         "imap_host": company.imap_host,

@@ -47,7 +47,7 @@ def allowed_folder_ids(ctx: ToolContext) -> dict[str, str]:
 
 
 def path_allowed(ctx: ToolContext, path: str) -> bool:
-    allowed = ctx.permissions.company_api_paths
+    allowed = ctx.permissions.company_api_paths or list(getattr(ctx.settings, "company_api_paths", None) or [])
     if not allowed:
         return False
     normalized = path if path.startswith("/") else f"/{path}"

@@ -235,10 +235,14 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
 function Settings() {
   const { t } = useI18n();
   const [form, setForm] = useState({ name: "", description: "", website_url: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "", embed_agent: "" });
+  const [api_, setApi] = useState({ mode: "mock", base_url: "", token: "", token_set: false, kind: "bearer", param: "", guide: "", paths: "" });
   const [agentNames, setAgentNames] = useState<string[]>([]);
   const [secret, setSecret] = useState("");
   useEffect(() => {
-    api<{ name: string; description: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[]; embed_agent?: string }>("/staff/settings").then((row) => {
+    api<{ name: string; description: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[]; embed_agent?: string; company_api_mode?: string; company_api_base_url?: string; company_api_auth?: string; company_api_guide?: string; company_api_paths?: string[]; company_api_token_set?: boolean }>("/staff/settings").then((row) => {
+      const auth = row.company_api_auth || "bearer";
+      const cut = auth.indexOf(":");
+      setApi({ mode: row.company_api_mode || "mock", base_url: row.company_api_base_url || "", token: "", token_set: !!row.company_api_token_set, kind: cut > 0 ? auth.slice(0, cut) : auth, param: cut > 0 ? auth.slice(cut + 1) : "", guide: row.company_api_guide || "", paths: (row.company_api_paths || []).join("\n") });
       setForm({
         name: row.name,
         description: row.description,
@@ -266,7 +270,13 @@ function Settings() {
         custom_domains: form.custom_domains.split(",").map((item) => item.trim()).filter(Boolean),
         embed_origins: form.embed_origins.split(",").map((item) => item.trim()).filter(Boolean),
         embed_agent: form.embed_agent,
-      }) });
+        company_api_mode: api_.mode,
+        company_api_base_url: api_.base_url,
+        company_api_auth: api_.kind === "header" || api_.kind === "query" ? `${api_.kind}:${api_.param.trim()}` : api_.kind,
+        company_api_guide: api_.guide,
+        company_api_paths: api_.paths.split("\n").map((item) => item.trim()).filter(Boolean),
+        ...(api_.token ? { company_api_token: api_.token } : {}),
+      }) }).then(() => setApi((current) => ({ ...current, token: "", token_set: current.token_set || !!current.token })));
     }}>
       <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
       <label>Description</label>
@@ -283,6 +293,29 @@ function Settings() {
         <option value="">First enabled agent</option>
         {agentNames.map((name) => <option key={name} value={name}>{name}</option>)}
       </select>
+      <h3>Company API</h3>
+      <label>Mode</label>
+      <select aria-label="Company API mode" value={api_.mode} onChange={(event) => setApi({ ...api_, mode: event.target.value })}>
+        <option value="mock">mock</option>
+        <option value="live">live</option>
+      </select>
+      <label>Base URL</label>
+      <input type="url" aria-label="Company API base URL" placeholder="https://erp.example.com/api" value={api_.base_url} onChange={(event) => setApi({ ...api_, base_url: event.target.value })} />
+      <label>Token {api_.token_set ? "(set)" : "(not set)"}</label>
+      <input type="password" aria-label="Company API token" autoComplete="new-password" placeholder={api_.token_set ? "Leave empty to keep the current token" : ""} value={api_.token} onChange={(event) => setApi({ ...api_, token: event.target.value })} />
+      <label>Auth style</label>
+      <select aria-label="Company API auth style" value={api_.kind} onChange={(event) => setApi({ ...api_, kind: event.target.value })}>
+        <option value="bearer">bearer</option>
+        <option value="header">header:&lt;Name&gt;</option>
+        <option value="query">query:&lt;param&gt;</option>
+        <option value="basic">basic</option>
+        <option value="none">none</option>
+      </select>
+      {api_.kind === "header" || api_.kind === "query" ? <input aria-label="Auth name" placeholder={api_.kind === "header" ? "X-Api-Key" : "api_key"} value={api_.param} onChange={(event) => setApi({ ...api_, param: event.target.value })} /> : null}
+      <label>API guide</label>
+      <textarea rows={8} aria-label="Company API guide" value={api_.guide} onChange={(event) => setApi({ ...api_, guide: event.target.value })} />
+      <label>Allowed paths (one per line)</label>
+      <textarea rows={4} aria-label="Company API allowed paths" placeholder="/v2/stock" value={api_.paths} onChange={(event) => setApi({ ...api_, paths: event.target.value })} />
       <button type="submit">{t("save")}</button>
       <button type="button" onClick={() => api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" }).then((result) => setSecret(result.embed_secret))}>Rotate embed secret</button>
       {secret ? <p>{secret}</p> : null}

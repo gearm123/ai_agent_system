@@ -13,6 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.widgets import DisplayMode, HandoffMode, _branding, _origins, _public, _require_agent
 from app.companies import load_company, overlay, save_company_config
+from app.security.crypto import decrypt_secrets
 from app.core.approvals import apply_edits, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
 from app.core.runner import run_agent
@@ -150,6 +151,12 @@ class SettingsIn(BaseModel):
     custom_domains: list[str] | None = None
     embed_origins: list[str] | None = None
     embed_agent: str | None = None
+    company_api_mode: str | None = None
+    company_api_base_url: str | None = None
+    company_api_token: str | None = None
+    company_api_auth: str | None = None
+    company_api_guide: str | None = None
+    company_api_paths: list[str] | None = None
 
 
 class FoldersIn(BaseModel):
@@ -1508,6 +1515,14 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
         "embed_agent": (config.embed_agent if config else "") or "",
         "embed_secret_set": secret_set,
         "embed_path": "/app/embed/chat",
+        "company_api_mode": (config.company_api_mode if config else "") or "mock",
+        "company_api_base_url": (config.company_api_base_url if config else "") or "",
+        "company_api_auth": (config.company_api_auth if config else "") or "bearer",
+        "company_api_guide": (config.company_api_guide if config else "") or "",
+        "company_api_paths": list((config.company_api_paths if config else None) or []),
+        "company_api_token_set": bool(
+            config and config.secrets_enc and decrypt_secrets(request.app.state.settings, config.secrets_enc).get("company_api_token")
+        ),
     }
 
 
@@ -1543,7 +1558,24 @@ async def staff_settings_save(
         if chosen and chosen not in (await customer_agent_names(session, actor.customer_id) or []):
             raise HTTPException(status_code=400, detail="Choose one of the enabled agents.")
         values["embed_agent"] = chosen
-    await save_company_config(session, request.app.state.settings, actor.customer_id, values, {})
+    if body.company_api_mode is not None:
+        mode = body.company_api_mode.strip().lower()
+        if mode not in {"mock", "live"}:
+            raise HTTPException(status_code=400, detail="Mode must be mock or live.")
+        values["company_api_mode"] = mode
+    if body.company_api_base_url is not None:
+        values["company_api_base_url"] = body.company_api_base_url.strip()
+    if body.company_api_auth is not None:
+        auth = body.company_api_auth.strip() or "bearer"
+        if auth not in {"bearer", "basic", "none"} and not auth.startswith(("header:", "query:")):
+            raise HTTPException(status_code=400, detail="Auth must be bearer, header:<Name>, query:<param>, basic or none.")
+        values["company_api_auth"] = auth
+    if body.company_api_guide is not None:
+        values["company_api_guide"] = body.company_api_guide
+    if body.company_api_paths is not None:
+        values["company_api_paths"] = [item.strip() for item in body.company_api_paths if item.strip()]
+    secrets = {"company_api_token": body.company_api_token.strip()} if body.company_api_token else {}
+    await save_company_config(session, request.app.state.settings, actor.customer_id, values, secrets)
     await ensure_embed_secret(session, request.app.state.settings, actor.customer_id)
     return await staff_settings(request, session)
 
