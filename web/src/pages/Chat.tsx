@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import { DragEvent, FormEvent, KeyboardEvent,useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -15,8 +15,20 @@ interface OpenThread {
   approvals: ApprovalLine[];
 }
 
+const MAX_FILES = 5;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const ATTACH_TEXT = {
+  en: { drop: "Drop files to attach", remove: "Remove", tooBig: "is over 20 MB and was not attached.", tooMany: "was not attached. The limit is 5 files." },
+  he: { drop: "שחררו קבצים כדי לצרף", remove: "הסרה", tooBig: "גדול מ-20MB ולא צורף.", tooMany: "לא צורף. אפשר לצרף עד 5 קבצים." },
+};
+
 export function Chat({ embedded = false }: { embedded?: boolean }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const attachText = ATTACH_TEXT[lang];
+  const [files, setFiles] = useState<File[]>([]);
+  const [fileErrors, setFileErrors] = useState<string[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
   const [params] = useSearchParams();
   const requested = params.get("conversation") || "";
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -160,6 +172,24 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     await api(`/staff/conversations/${id}`, { method: "PATCH", body: JSON.stringify({ title }) });
   }
 
+  function addFiles(added: File[]) {
+    const next = [...files];
+    const problems: string[] = [];
+    for (const file of added) {
+      if (file.size > MAX_FILE_BYTES) problems.push(`${file.name} ${attachText.tooBig}`);
+      else if (next.length >= MAX_FILES) problems.push(`${file.name} ${attachText.tooMany}`);
+      else next.push(file);
+    }
+    setFiles(next);
+    setFileErrors(problems);
+  }
+
+  function dragFiles(event: DragEvent<HTMLElement>) {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    setDragging(true);
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault();
     const value = text.trim();
@@ -168,6 +198,10 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     setText("");
     setError("");
     setPending(value);
+    const attached = files;
+    setFiles([]);
+    setFileErrors([]);
+    setPendingFiles(attached.map((file) => file.name));
     setActivity("");
     sendingRef.current = true;
     setSending(true);
@@ -189,9 +223,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
         if (!existing) return [named, ...rows];
         return rows.map((item) => (item.id === id ? { ...item, title, updated_at: named.updated_at } : item));
       });
-      const file = (document.getElementById("file") as HTMLInputElement).files?.[0];
-      const documents = file ? [await readFile(file)] : [];
-      (document.getElementById("file") as HTMLInputElement).value = "";
+      const documents = await Promise.all(attached.map(readFile));
       await api(`/staff/conversations/${id}/messages`, {
         method: "POST",
         body: JSON.stringify({ agent_name: speaking, message: value, documents }),
@@ -206,6 +238,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
       setSending(false);
       setActivity("");
       setPending("");
+      setPendingFiles([]);
     }
   }
 
@@ -345,7 +378,21 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
           ))}
         </aside>
       )}
-      <section className="chat-stage">
+      <section
+        className="chat-stage"
+        onDragEnter={dragFiles}
+        onDragOver={dragFiles}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          setDragging(false);
+          addFiles(Array.from(event.dataTransfer.files));
+        }}
+      >
+        {dragging ? <div className="drop-overlay">{attachText.drop}</div> : null}
         <div className="chat-column">
           <div className="chat-toolbar">
 <button className="chat-back" type="button" onClick={() => setPane("list")}>{t("threads")}</button>
@@ -385,11 +432,13 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
               <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">
                 {message.role === "staff" ? <small>{speaker(message.role)}</small> : null}
                 <div className="md">{message.role === "user" || message.role === "staff" || message.type !== "text" ? String(message.content.text || "") : <Markdown text={String(message.content.text || "")} />}</div>
+                {message.role === "user" ? <SentFiles names={((message.content.documents || []) as { name: string }[]).map((item) => item.name)} /> : null}
               </div>
             ))}
             {pending ? (
               <div className="bubble user" dir="auto">
                 <div>{pending}</div>
+                <SentFiles names={pendingFiles} />
               </div>
             ) : null}
             {sending ? <Thinking label={activity || t("thinking")} /> : null}
@@ -400,8 +449,20 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             <div ref={bottom} />
           </div>
           {error ? <p className="error">{error}</p> : null}
+          {fileErrors.map((problem, index) => <p className="error" role="alert" dir="auto" key={index}>{problem}</p>)}
+          {files.length ? (
+            <div className="file-chips">
+              {files.map((file, index) => (
+                <span className="file-chip" key={index}>
+                  <bdi>{file.name}</bdi>
+                  <small dir="ltr">{fileSize(file.size)}</small>
+                  <button type="button" aria-label={`${attachText.remove} ${file.name}`} onClick={() => { setFiles(files.filter((item) => item !== file)); setFileErrors([]); }}>✕</button>
+                </span>
+              ))}
+            </div>
+          ) : null}
           <form className="composer" onSubmit={send}>
-            <input id="file" type="file" hidden />
+            <input id="file" type="file" multiple hidden onChange={(event) => { addFiles(Array.from(event.target.files || [])); event.target.value = ""; }} />
             <button className="plus" type="button" aria-label="Attach" onClick={() => document.getElementById("file")?.click()}>+</button>
             <textarea
               rows={1}
@@ -439,6 +500,21 @@ function ApprovalNote({ item }: { item: ApprovalLine }) {
       </details>
     </div>
   );
+}
+
+function SentFiles({ names }: { names: string[] }) {
+  if (!names.length) return null;
+  return (
+    <div className="file-chips sent">
+      {names.map((name, index) => <span className="file-chip" key={index}><bdi>{name}</bdi></span>)}
+    </div>
+  );
+}
+
+function fileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function Thinking({ label }: { label: string }) {
