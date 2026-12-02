@@ -107,6 +107,7 @@ def register(registry: Registry) -> None:
                 "path": {"type": "string", "description": "Path beginning with /, for example /orders."},
                 "params": {"type": "object", "description": "Query parameters."},
                 "body": {"type": "object", "description": "JSON body for write methods."},
+                "summary": {"type": "string", "description": "Short plain description of a change, for example 'Approve photographer tempo (ID 5)'."},
             },
             "required": ["method", "path"],
         },
@@ -204,6 +205,7 @@ async def company_api_request(
     path: str,
     params: dict | None = None,
     body: dict | None = None,
+    summary: str | None = None,
 ) -> dict:
     if not path_allowed(ctx, path):
         return {"error": "This agent is not allowed to call that company API path."}

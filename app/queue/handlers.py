@@ -128,7 +128,9 @@ async def handle_deliver(session: AsyncSession, payload: dict, ctx: WorkerContex
     bound = overlay(ctx.settings, company)
     token = current_company.set(company)
     try:
-        await send_to_conversation(conversation, str(payload.get("text") or ""), session=session, settings=bound)
+        await send_to_conversation(
+            conversation, str(payload.get("text") or ""), session=session, settings=bound, approval=payload.get("approval")
+        )
     finally:
         current_company.reset(token)
 

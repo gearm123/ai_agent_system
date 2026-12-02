@@ -6,12 +6,13 @@ import { Markdown } from "../Markdown";
 
 interface Agent { name: string; title: string; description: string }
 interface Thread { id: string; agent_name: string; title: string; handled_by: string; updated_at: string }
+interface ApprovalLine { id: string; status: string; summary: string; method?: string; path?: string; note?: string }
 interface Msg { id: string; role: string; type: string; content: Record<string, unknown> }
 interface OpenThread {
   handled_by: string;
   agent_name?: string;
   messages: Msg[];
-  approvals: { id: string; status: string; summary: string }[];
+  approvals: ApprovalLine[];
 }
 
 export function Chat({ embedded = false }: { embedded?: boolean }) {
@@ -380,6 +381,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
           {open?.handled_by === "human" ? <div className="banner">{t("banner")}</div> : null}
           <div className="messages">
             {(open?.messages || []).filter((message) => message.type === "text" || message.type === "event" || message.type === "notice").map((message) => (
+              message.content.approval ? <ApprovalNote key={message.id} item={message.content.approval as ApprovalLine} /> :
               <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">
                 {message.role === "staff" ? <small>{speaker(message.role)}</small> : null}
                 <div className="md">{message.role === "user" || message.role === "staff" || message.type !== "text" ? String(message.content.text || "") : <Markdown text={String(message.content.text || "")} />}</div>
@@ -391,7 +393,10 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
               </div>
             ) : null}
             {sending ? <Thinking label={activity || t("thinking")} /> : null}
-            {(open?.approvals || []).map((item) => <div key={item.id} className="banner">{item.summary} · {item.status}</div>)}
+            {(open?.approvals || []).filter((item) => !(open?.messages || []).some((message) => {
+              const shown = message.content.approval as ApprovalLine | undefined;
+              return shown?.id === item.id && shown.status === item.status;
+            })).map((item) => <ApprovalNote key={item.id} item={item} />)}
             <div ref={bottom} />
           </div>
           {error ? <p className="error">{error}</p> : null}
@@ -415,6 +420,23 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
           </form>
         </div>
       </section>
+    </div>
+  );
+}
+
+const APPROVAL_STATES = { pending: "lineWaiting", approved: "lineApproved", executed: "lineDone", rejected: "lineRejected", failed: "lineFailed" } as const;
+
+function ApprovalNote({ item }: { item: ApprovalLine }) {
+  const { t } = useI18n();
+  const state = APPROVAL_STATES[item.status as keyof typeof APPROVAL_STATES];
+  return (
+    <div className="banner" dir="auto">
+      <div>{state ? t(state) : item.status}: {item.summary}</div>
+      <details>
+        <summary>{t("details")}</summary>
+        <div dir="ltr">{[item.method, item.path, item.status].filter(Boolean).join(" · ")}</div>
+        {item.note ? <div dir="auto">{item.note}</div> : null}
+      </details>
     </div>
   );
 }

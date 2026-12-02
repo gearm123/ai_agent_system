@@ -26,7 +26,9 @@ async def push_external(conversation: Conversation, text: str, *, settings: Sett
         raise RuntimeError(f"This conversation's channel '{channel}' is not supported.")
 
 
-async def send_to_conversation(conversation: Conversation, text: str, *, session: AsyncSession, settings: Settings) -> dict:
+async def send_to_conversation(
+    conversation: Conversation, text: str, *, session: AsyncSession, settings: Settings, approval: dict | None = None
+) -> dict:
     """Write the text where this conversation lives, and keep a copy in the thread."""
     channel = (conversation.channel or "web").strip() or "web"
     body = text.strip()
@@ -37,6 +39,6 @@ async def send_to_conversation(conversation: Conversation, text: str, *, session
         run_id=None,
         role="user",
         type="event",
-        content={"text": body},
+        content={"text": body, **({"approval": approval} if approval else {})},
     )
     return {"channel": channel, "status": "sent", "conversation_id": conversation.id}

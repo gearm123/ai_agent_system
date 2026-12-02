@@ -14,7 +14,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.api.widgets import DisplayMode, HandoffMode, _branding, _origins, _public, _require_agent
 from app.companies import load_company, overlay, save_company_config
 from app.security.crypto import decrypt_secrets
-from app.core.approvals import apply_edits, publish_approval_event, reject_approval
+from app.core.approvals import apply_edits, approval_line, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
 from app.core.runner import run_agent
 from app.core.run_log import costs_by_model
@@ -448,7 +448,7 @@ async def staff_messages(
         )
     approvals = await list_approvals(session, customer_id=actor.customer_id, status=None, limit=100)
     badges = [
-        {"id": row.id, "action": row.action, "status": row.status, "summary": row.summary}
+        {"action": row.action, **approval_line(row)}
         for row in approvals
         if row.conversation_id == conversation.id or row.parent_conversation_id == conversation.id
     ]

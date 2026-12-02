@@ -1018,7 +1018,7 @@ async def _execute_call(
             parent_conversation_id=ctx.parent_conversation_id,
             run_id=ctx.run_id,
             action=name,
-            args=clean,
+            args={key: value for key, value in clean.items() if not (name == "company_api_request" and key == "summary")},
             summary=summary,
             context=ctx.context,
             user_id=ctx.user_id,

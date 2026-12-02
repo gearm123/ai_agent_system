@@ -71,8 +71,8 @@ export function Approvals() {
           const currentEdits = edits[row.id] || {};
           return (
             <article key={row.id} id={row.id} className="card">
-              <strong>{row.action}</strong>
-              <p>{row.summary}</p>
+              <strong>{row.action === "company_api_request" ? row.summary : row.action}</strong>
+              {row.action === "company_api_request" ? null : <p>{row.summary}</p>}
               <p>{row.agent_name} · {row.requested_by || row.payload._user_id || ""}</p>
               <p><Link to={`/chat?conversation=${row.conversation_id}`}>{t("conversation")}</Link></p>
               {row.status === "pending" ? fields.map(([key, value]) => (

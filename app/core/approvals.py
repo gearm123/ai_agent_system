@@ -37,7 +37,8 @@ def summarize_action(action: str, args: dict[str, Any]) -> str:
     if action == "drive_create_draft_document":
         return f"Create draft document '{args.get('title')}' in folder {args.get('folder')}."
     if action == "company_api_request":
-        return f"{args.get('method', 'POST')} {args.get('path')} on the company API."
+        title = " ".join(str(args.get("summary") or "").split())
+        return title or f"{args.get('method', 'POST')} {args.get('path')} on the company API."
     preview = json.dumps(args, ensure_ascii=False, default=str)
     if len(preview) > 300:
         preview = preview[:300] + "..."
@@ -86,6 +87,20 @@ async def queue_approval(
     return approval
 
 
+def approval_line(approval: Approval) -> dict[str, str]:
+    """What the staff chat needs to show one state of an approval."""
+    args = (approval.payload or {}).get("args") or {}
+    result = approval.result if isinstance(approval.result, dict) else {}
+    return {
+        "id": approval.id,
+        "summary": approval.summary,
+        "status": approval.status,
+        "method": str(args.get("method") or ""),
+        "path": str(args.get("path") or ""),
+        "note": str(result.get("reason") or result.get("error") or ""),
+    }
+
+
 def approval_conversation_ids(approval: Approval) -> list[str]:
     found: list[str] = []
     for value in (approval.conversation_id, approval.parent_conversation_id):
@@ -114,7 +129,7 @@ async def publish_approval_event(
         await enqueue(
             session,
             DELIVER_MESSAGE,
-            {"conversation_id": conversation_id, "text": text},
+            {"conversation_id": conversation_id, "text": text, "approval": approval_line(approval)},
             customer_id=approval.customer_id,
             max_attempts=1,
             commit=False,
