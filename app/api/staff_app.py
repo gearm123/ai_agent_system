@@ -51,7 +51,7 @@ from app.db.repositories import (
     save_customer,
 )
 from app.deps import get_session, identify, require_actor
-from app.knowledge.access import DATA_SOURCES, SOURCE_LABELS
+from app.knowledge.access import DATA_SOURCES, SOURCE_LABELS, effective_sources
 from app.oauth.flow import PLATFORM_SOURCES, consent_url, sign_state, sources_for
 from app.tools.email_tools import gmail_can_send
 from app.queue.jobs import EXECUTE_APPROVAL, enqueue
@@ -1149,6 +1149,7 @@ async def staff_agent_admin(request: Request, session: AsyncSession = Depends(ge
                 "name": agent.name,
                 "title": agent.title,
                 "description": agent.description,
+                "data_sources": await effective_sources(session, customer_id=actor.customer_id, user_id=None, agent=agent),
                 "enabled": agent.name in enabled,
                 "model": agent.model,
                 "max_steps": agent.max_steps,

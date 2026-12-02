@@ -333,13 +333,31 @@ function Widgets() {
   );
 }
 
+function CopyBox({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div>
+      <strong style={{ display: "block", marginBottom: 4 }}>{label}</strong>
+      <pre style={{ fontFamily: "monospace", whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: "0 0 6px" }}>{value}</pre>
+      <button type="button" onClick={() => { navigator.clipboard?.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined); }}>{copied ? "Copied" : "Copy"}</button>
+    </div>
+  );
+}
+
 function RotateSecret({ id, onSaved }: { id: string; onSaved: () => void }) {
   const { status, saving, run } = useSave();
+  const [secret, setSecret] = useState("");
   return (
     <div style={{ margin: "10px 0" }}>
-      <button type="button" disabled={saving} onClick={() => run(() => api(`/staff/widgets/${id}`, { method: "PATCH", body: JSON.stringify({ rotate_identity_secret: true }) }), onSaved)}>Rotate identity secret (for signed-in visitors)</button>
+      <button type="button" disabled={saving} onClick={() => run(() => api<{ identity_secret: string }>(`/staff/widgets/${id}`, { method: "PATCH", body: JSON.stringify({ rotate_identity_secret: true }) }), (result) => { setSecret(result.identity_secret); onSaved(); })}>Rotate identity secret (for signed-in visitors)</button>
       <SaveNote status={status} />
       <small style={helpStyle}>Replaces the secret your site uses to sign in visitors.</small>
+      {secret ? (
+        <div style={{ marginTop: 8 }}>
+          <CopyBox key={secret} label="New identity secret" value={secret} />
+          <small style={helpStyle}>Shown once. Use it to sign visitor identities on your server.</small>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -347,7 +365,7 @@ function RotateSecret({ id, onSaved }: { id: string; onSaved: () => void }) {
 type WidgetRow = {
   id: string; public_key: string; greeting?: string; branding?: { logo?: string; position?: string; colors?: { primary?: string } };
   display_mode?: string; launcher_label?: string; teaser_text?: string; auto_open?: boolean; auto_open_delay?: number;
-  customer_signin?: boolean; handoff_mode?: string; handoff_email?: string; snippets?: { bubble: string };
+  customer_signin?: boolean; handoff_mode?: string; handoff_email?: string; snippets?: { hosted: string; iframe: string; bubble: string };
 };
 
 function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void }) {
@@ -358,7 +376,6 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
     teaser_text: row.teaser_text || "", auto_open: !!row.auto_open, auto_open_delay: row.auto_open_delay ?? 5,
     customer_signin: !!row.customer_signin, handoff_mode: row.handoff_mode || "team", handoff_email: row.handoff_email || "",
   });
-  const [copied, setCopied] = useState(false);
   const { status, saving, run } = useSave();
   const set = (patch: Partial<typeof f>) => setF({ ...f, ...patch });
   const bubble = row.snippets?.bubble || "";
@@ -392,12 +409,9 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
       <Field label="Handoff mode" help="What happens when a person is needed."><select value={f.handoff_mode} onChange={(e) => set({ handoff_mode: e.target.value })}><option value="team">Team</option><option value="notify">Notify</option></select></Field>
       <Field label="Handoff email" help="Address that receives handoff messages."><input type="email" value={f.handoff_email} onChange={(e) => set({ handoff_email: e.target.value })} /></Field>
       <div><button type="submit" disabled={saving}>{t("save")}</button><SaveNote status={status} /></div>
-      {bubble ? (
-        <>
-          <pre>{snippet}</pre>
-          <button type="button" onClick={() => { navigator.clipboard?.writeText(snippet).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined); }}>{copied ? "Copied" : "Copy"}</button>
-        </>
-      ) : null}
+      {bubble ? <CopyBox label="Embed code" value={snippet} /> : null}
+      {row.snippets?.hosted ? <CopyBox label="Hosted chat link" value={row.snippets.hosted} /> : null}
+      {row.snippets?.iframe ? <CopyBox label="Iframe snippet" value={row.snippets.iframe} /> : null}
     </form>
   );
 }
