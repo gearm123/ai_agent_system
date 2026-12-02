@@ -550,6 +550,8 @@ async def create_reminder(
     text: str,
     due_at: datetime,
     recurrence: str | None = None,
+    run_task: bool = False,
+    conversation_id: str | None = None,
 ) -> Reminder:
     reminder = Reminder(
         customer_id=customer_id,
@@ -558,6 +560,8 @@ async def create_reminder(
         text=text.strip(),
         due_at=due_at,
         recurrence=recurrence,
+        run_task=run_task,
+        conversation_id=conversation_id,
         status="pending",
     )
     session.add(reminder)

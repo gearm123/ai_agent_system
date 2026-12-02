@@ -17,6 +17,7 @@ from app.core.approvals import execute_approval, publish_approval_event
 from app.core.registry import Registry
 from app.core.types import AgentConfig
 from app.db.models import Conversation, Notification, Reminder, utcnow
+from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
 from app.queue.jobs import RESUME_RUN, enqueue
@@ -139,7 +140,7 @@ async def handle_fire_reminder(session: AsyncSession, payload: dict, ctx: Worker
     reminder = await session.get(Reminder, payload.get("reminder_id"))
     if reminder is None or reminder.status == "sent":
         return
-    conversation = await _open_conversation(session, reminder)
+    conversation = await _reminder_conversation(session, reminder)
     await notify(
         session,
         reminder.user_id or "",
@@ -150,20 +151,33 @@ async def handle_fire_reminder(session: AsyncSession, payload: dict, ctx: Worker
         conversation_id=conversation.id if conversation else None,
         commit=False,
     )
-    await enqueue(
-        session,
-        RESUME_RUN,
-        {
-            "customer_id": reminder.customer_id,
-            "agent_name": reminder.agent_name,
-            "conversation_id": conversation.id if conversation else None,
-            "user_id": reminder.user_id,
-            "message": f"Reminder is due: {reminder.text}",
-        },
-        customer_id=reminder.customer_id,
-        max_attempts=1,
-        commit=False,
-    )
+    plain = f"⏰ Reminder: {reminder.text}"
+    if reminder.run_task:
+        await enqueue(
+            session,
+            RESUME_RUN,
+            {
+                "customer_id": reminder.customer_id,
+                # A delegated agent's reminder lives in the chat of the agent the user talks to.
+                "agent_name": conversation.agent_name if conversation else reminder.agent_name,
+                "conversation_id": conversation.id if conversation else None,
+                "user_id": reminder.user_id,
+                "message": f"Reminder is due: {reminder.text}",
+            },
+            customer_id=reminder.customer_id,
+            max_attempts=1,
+            commit=False,
+        )
+    elif conversation is not None and (conversation.channel or "web") != "web":
+        from app.channels.deliver import push_external
+
+        company = await load_company(session, ctx.settings, conversation.customer_id)
+        bound = overlay(ctx.settings, company)
+        token = current_company.set(company)
+        try:
+            await push_external(conversation, plain, settings=bound)
+        finally:
+            current_company.reset(token)
     if reminder.recurrence:
         from app.tools.reminders import advance_due, company_zone
 
@@ -172,6 +186,11 @@ async def handle_fire_reminder(session: AsyncSession, payload: dict, ctx: Worker
         reminder.status = "pending"
     else:
         reminder.status = "sent"
+    if conversation is not None and not reminder.run_task:
+        # A "notice" is shown in the chat but is not sent to the model.
+        await add_message(
+            session, conversation_id=conversation.id, run_id=None, role="model", type="notice", content={"text": plain}
+        )
     await session.commit()
 
 
@@ -236,6 +255,15 @@ async def _send_channel(settings: Settings, row: Notification) -> None:
         await send_telegram(settings, str(data.get("telegram_chat_id") or ""), row.body)
         return
     raise ChannelNotConfigured(f"Channel '{row.channel}' is not supported.")
+
+
+async def _reminder_conversation(session: AsyncSession, reminder: Reminder) -> Conversation | None:
+    """The chat the reminder was created in, or the most recent one if that chat is gone."""
+    if reminder.conversation_id:
+        created_in = await session.get(Conversation, reminder.conversation_id)
+        if created_in is not None and created_in.customer_id == reminder.customer_id:
+            return created_in
+    return await _open_conversation(session, reminder)
 
 
 async def _open_conversation(session: AsyncSession, reminder: Reminder) -> Conversation | None:

@@ -11,14 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
-from app.db.models import CustomerConfig
+from app.db.models import Conversation, CustomerConfig
 from app.db.repositories import create_reminder, list_reminders
 
 
 def register(registry: Registry) -> None:
     registry.register(ToolSpec(
         name="create_reminder",
-        description="Save a reminder with a due time. due_at is an ISO date or datetime in the company's local time, without a UTC offset, for example 2026-12-01 or 2026-12-01T09:00:00.",
+        description="Save a reminder with a due time. due_at is an ISO date or datetime in the company's local time, without a UTC offset, for example 2026-12-01 or 2026-12-01T09:00:00. When due, the user gets the text as a notification. Set run_task to true only when the user asks for something to be done at that time, for example \"at 8:00 summarize my unread emails\".",
         parameters={
             "type": "object",
             "properties": {
@@ -28,6 +28,10 @@ def register(registry: Registry) -> None:
                     "type": "string",
                     "description": "Optional repeat: daily, weekly, or monthly.",
                     "enum": ["daily", "weekly", "monthly"],
+                },
+                "run_task": {
+                    "type": "boolean",
+                    "description": "Default false. True only when the user asks for something to be done at that time.",
                 },
             },
             "required": ["text", "due_at"],
@@ -42,7 +46,9 @@ def register(registry: Registry) -> None:
     ))
 
 
-async def create_reminder_tool(ctx: ToolContext, text: str, due_at: str, recurrence: str | None = None) -> dict:
+async def create_reminder_tool(
+    ctx: ToolContext, text: str, due_at: str, recurrence: str | None = None, run_task: bool = False
+) -> dict:
     zone = await company_zone(ctx.session, ctx.settings, ctx.customer_id)
     try:
         parsed = _parse_due(due_at, zone)
@@ -59,6 +65,8 @@ async def create_reminder_tool(ctx: ToolContext, text: str, due_at: str, recurre
         text=text,
         due_at=parsed,
         recurrence=rule,
+        run_task=bool(run_task),
+        conversation_id=await _user_conversation_id(ctx),
     )
     return {
         "id": reminder.id,
@@ -67,6 +75,16 @@ async def create_reminder_tool(ctx: ToolContext, text: str, due_at: str, recurre
         "text": reminder.text,
         "recurrence": rule,
     }
+
+
+async def _user_conversation_id(ctx: ToolContext) -> str:
+    """The chat the user sees: a delegated run's conversation points back to it."""
+    current = ctx.conversation_id
+    row = await ctx.session.get(Conversation, current)
+    while row is not None and row.parent_conversation_id:
+        current = row.parent_conversation_id
+        row = await ctx.session.get(Conversation, current)
+    return current
 
 
 async def list_reminders_tool(ctx: ToolContext) -> dict:

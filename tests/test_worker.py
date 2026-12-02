@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.channels.deliver import send_to_conversation
-from app.db.models import Conversation, Job, Notification, Reminder, Schedule, utcnow
+from app.db.models import Conversation, Job, Message, Notification, Reminder, Schedule, utcnow
 from app.notifications import notify
 from app.queue.handlers import WorkerContext
 from app.queue.jobs import claim_job, claim_sql, enqueue, release_stale
@@ -131,6 +131,26 @@ async def test_due_reminder_notifies_and_resumes_on_the_worker(api):
     await client.put("/customers/plant", headers=admin, json={"name": "Plant", "agents": ["office-assistant"]})
     application.state.gemini = FakeGemini([text_response("I will follow up on the invoice.")])
     async with application.state.session_factory() as session:
+        session.add(Conversation(customer_id="plant", agent_name="office-assistant", user_id="dana"))
+        session.add(
+            Reminder(
+                customer_id="plant",
+                agent_name="office-assistant",
+                user_id="dana",
+                text="Check the drone site.",
+                due_at=utcnow() - timedelta(minutes=5),
+                status="pending",
+            )
+        )
+        await session.commit()
+    await process_available(application.state.session_factory, _ctx(application, application.state.gemini))
+    async with application.state.session_factory() as session:
+        texts = [row.content.get("text") for row in (await session.execute(select(Message))).scalars()]
+        jobs = list((await session.execute(select(Job))).scalars())
+    assert "⏰ Reminder: Check the drone site." in texts
+    assert not any(row.kind == "resume_run" for row in jobs)
+    assert application.state.gemini.calls == []
+    async with application.state.session_factory() as session:
         session.add(
             Reminder(
                 customer_id="plant",
@@ -139,12 +159,13 @@ async def test_due_reminder_notifies_and_resumes_on_the_worker(api):
                 text="Check invoice INV-7001.",
                 due_at=utcnow() - timedelta(minutes=5),
                 status="pending",
+                run_task=True,
             )
         )
         await session.commit()
     await process_available(application.state.session_factory, _ctx(application, application.state.gemini))
     async with application.state.session_factory() as session:
-        reminder = (await session.execute(select(Reminder))).scalar_one()
+        reminder = (await session.execute(select(Reminder).where(Reminder.run_task))).scalar_one()
         jobs = list((await session.execute(select(Job))).scalars())
         notes = list((await session.execute(select(Notification))).scalars())
     assert reminder.status == "sent"
