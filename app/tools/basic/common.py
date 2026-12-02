@@ -20,6 +20,10 @@ logger = logging.getLogger(__name__)
 NOT_BUILT = "No embeddings for this source; use search_items, which searches names and summaries."
 
 
+EXCERPT_CHARS = 800
+FIND_RESULT_CHARS = 4000
+
+
 def clamp(value: int | None, default: int, upper: int) -> int:
     if value is None:
         return default
@@ -121,11 +125,16 @@ def find_in_text(
     matches = []
     for hits, index in chosen:
         start, end = _excerpt_span(lines, index, window, cells)
-        matches.append({"line": index + 1, "terms": hits, "excerpt": "\n".join(lines[start:end])})
+        if not cells:
+            start, end = _within_chars(lines, index, start, end)
+        excerpt = "\n".join(lines[start:end])
+        if not cells and len(excerpt) > EXCERPT_CHARS:
+            excerpt = _around_match(excerpt, query, regex)
+        matches.append({"line": index + 1, "terms": hits, "excerpt": excerpt})
     return matches
 
 
-def fit_find_result(result: dict, max_chars: int = 8000) -> dict:
+def fit_find_result(result: dict, max_chars: int = FIND_RESULT_CHARS) -> dict:
     """Keep the find result valid JSON at or under max_chars, and count what was left out."""
     matches = [dict(item) for item in result.get("matches") or [] if isinstance(item, dict)]
     omitted = 0
@@ -270,6 +279,32 @@ def _excerpt_span(
         if start <= index < end:
             return start, end
     return max(0, index - window), min(len(lines), index + window + 1)
+
+
+def _within_chars(lines: list[str], index: int, start: int, end: int) -> tuple[int, int]:
+    """Grow outward from the matching line while the excerpt stays short. Document lines can be whole paragraphs."""
+    low, high = index, index + 1
+    size = len(lines[index])
+    grew = True
+    while grew:
+        grew = False
+        if low > start and size + len(lines[low - 1]) + 1 <= EXCERPT_CHARS:
+            low -= 1
+            size += len(lines[low]) + 1
+            grew = True
+        if high < end and size + len(lines[high]) + 1 <= EXCERPT_CHARS:
+            size += len(lines[high]) + 1
+            high += 1
+            grew = True
+    return low, high
+
+
+def _around_match(line: str, query: str, regex: bool) -> str:
+    """The part of one very long line that surrounds the first match."""
+    words = [str(query or "")] if regex else [rf"\b{re.escape(word)}\b" for word in re.findall(r"\w+", str(query or ""))]
+    found = [match.start() for word in words if (match := re.search(word, line, re.IGNORECASE))]
+    start = max(0, min(found, default=0) - EXCERPT_CHARS // 2)
+    return line[start : start + EXCERPT_CHARS]
 
 
 def finish_text(text: str, offset: int | None, limit: int, note: str = "", reserve: int = 800) -> dict:

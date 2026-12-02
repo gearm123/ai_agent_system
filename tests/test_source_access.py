@@ -315,6 +315,9 @@ def test_find_in_text_returns_context_around_the_match():
     merged = find_in_text("Code:\nalpha lr\nbeta lr and loss\n", "lr loss", notebook=True)
     assert len(merged) == 1
     assert merged[0]["terms"] == 2
+    paragraphs = "\n".join(["a" * 700, "b" * 3000 + " lr 5e-5 " + "c" * 3000, "d" * 700])
+    long = find_in_text(paragraphs, "lr")[0]["excerpt"]
+    assert "lr 5e-5" in long and len(long) <= 800
     from app.tools.basic.common import fit_find_result
 
     wide = fit_find_result({"matches": [{"line": index, "terms": 1, "excerpt": "x" * 500} for index in range(40)]})

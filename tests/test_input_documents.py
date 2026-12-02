@@ -2,7 +2,7 @@
 
 import base64
 
-from app.tools.input_documents import prepare_documents
+from app.tools.input_documents import IMAGE_MAX_BYTES, prepare_documents
 
 
 def _data(raw: bytes) -> str:
@@ -34,7 +34,12 @@ def test_unreadable_files_get_a_note():
 
 
 def test_images_get_a_note():
-    [image] = prepare_documents(
-        [{"name": "photo.png", "mime_type": "image/png", "data_base64": _data(b"\x89PNG\x00")}], max_chars=15_000
-    )
-    assert image["text"] == "[Image photo.png attached; image contents are not read yet]"
+    images: dict = {}
+    small = {"name": "photo.png", "mime_type": "image/png", "data_base64": _data(b"\x89PNG\x00")}
+    large = {"name": "huge.png", "mime_type": "image/png", "data_base64": _data(b"x" * (IMAGE_MAX_BYTES + 1))}
+    results = prepare_documents([small, large], max_chars=15_000, images=images)
+    assert images == {0: ("image/png", b"\x89PNG\x00")}
+    assert [item["text"] for item in results] == [
+        "[Image photo.png was attached earlier]",
+        "[Image huge.png attached but not read: it is over the 7 MB limit]",
+    ]

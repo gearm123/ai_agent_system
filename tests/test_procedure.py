@@ -94,10 +94,10 @@ async def test_an_empty_final_response_is_retried_then_rejected(session):
 async def test_a_run_stops_at_the_input_token_budget(session):
     huge = SimpleNamespace(
         candidates=[SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(text=None, function_call=SimpleNamespace(name="get_current_datetime", args={}, id="a"))]))],
-        usage_metadata=SimpleNamespace(prompt_token_count=60000, candidates_token_count=2, thoughts_token_count=10, cached_content_token_count=4),
+        usage_metadata=SimpleNamespace(prompt_token_count=150000, candidates_token_count=2, thoughts_token_count=10, cached_content_token_count=4),
         text=None,
     )
-    gemini = FakeGemini([huge, text_response("This should not be called.")])
+    gemini = FakeGemini([huge, text_response("From what I read: 5e-5.")])
     result = await run_agent(
         session=session,
         agent=agent_with("get_current_datetime"),
@@ -113,8 +113,9 @@ async def test_a_run_stops_at_the_input_token_budget(session):
         context=None,
         trigger="chat",
     )
-    assert len(gemini.calls) == 1
-    assert "input token budget" in result.reply
+    assert len(gemini.calls) == 2
+    assert "no more tools" in gemini.calls[1]["system_instruction"]
+    assert result.reply == "From what I read: 5e-5."
     run = await session.get(AgentRun, result.run_id)
     assert run.thinking_tokens == 10
     assert run.cached_tokens == 4
@@ -1085,3 +1086,54 @@ async def test_a_website_absence_without_reading_a_page_is_retried_once(session,
     assert len(gemini.calls) == 3
     assert all(nudge not in call["system_instruction"] for call in gemini.calls)
     assert result.reply == absence
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("searched", [False, True])
+async def test_asking_which_file_without_searching_is_retried_once(session, monkeypatch, searched):
+    async def website_only(*args, **kwargs):
+        return ["website"]
+
+    monkeypatch.setattr("app.core.runner.effective_sources", website_only)
+
+    async def search(ctx, **kwargs):
+        return {"count": 2, "items": [{"name": "thesis_a"}, {"name": "thesis_b"}]}
+
+    registry = Registry()
+    registry.register(ToolSpec(
+        name="search_items_website",
+        description="search_items_website",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+        implementation=search,
+    ))
+
+    from app.agents.loader import load_agents
+    from app.tools import register_all
+
+    real = Registry()
+    register_all(real)
+
+    question = "Which file do you mean?"
+    responses = [text_response(question), text_response(question), text_response("This should not be called.")]
+    if searched:
+        responses.insert(0, call_response("search_items_website", {"query": "thesis השקה"}))
+    gemini = FakeGemini(responses)
+    result = await run_agent(
+        session=session,
+        agent=load_agents(real)["website-assistant"],
+        settings=make_settings(),
+        registry=registry,
+        gemini=gemini,
+        agents={},
+        conversation_id=None,
+        customer_id="plant",
+        user_id="staff-1",
+        message="What does my thesis notebook say about the learning rate?",
+        task=None,
+        context=None,
+        trigger="chat",
+    )
+    nudge = "Search your sources first. Only ask which one"
+    assert len(gemini.calls) == 2
+    assert (nudge in gemini.calls[1]["system_instruction"]) is not searched
+    assert result.reply == question

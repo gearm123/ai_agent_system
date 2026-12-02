@@ -38,7 +38,7 @@ def test_system_instruction_is_the_agent_text_plus_notes():
     assert "For comparisons, reviews or questions about what a file contains, read the whole file." in text
     assert "Never end with a promise to do something; if another search or read would help, do it now." in text
     assert "Never show internal item IDs; refer to items by name, sender and date." in text
-    assert "When a reference could mean several items, say which one you mean and mention the others." in text
+    assert "ask which one, listing the candidates by name. If exactly one matches, use it." in text
     assert "When answering from earlier turns, make sure what was read covers the question" in text
     assert "first search your connected sources." in text
     assert "For personal documents or numbers (policies, contracts, IDs), search both Drive and Gmail." in text

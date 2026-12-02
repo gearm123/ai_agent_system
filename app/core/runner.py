@@ -245,6 +245,7 @@ async def run_agent(
             empty_find = False
             read_website = False
             used_website = False
+            browsed_items = False
             strong_search = False
             hebrew_query = False
             coverage: dict[str, dict] = {}
@@ -346,21 +347,8 @@ async def run_agent(
             for old in await list_messages(session, conversation.id):
                 remember_ids(seen_ids, getattr(old, "content", None))
             for step in range(agent.max_steps):
-                if input_tokens >= bound.input_token_budget:
-                    reply = (
-                        "This run reached its input token budget, so I stopped before reading the rest. "
-                        "The answer uses only the parts already retrieved."
-                    )
-                    plain = reply
-                    reply = _with_coverage(plain, coverage)
-                    await event("token_budget", {"reply": reply})
-                    if reply != plain:
-                        await event("partial_read", {"text": reply[len(plain):].strip()})
-                        await _visible(session, conversation.id, run.id, reply)
-                    else:
-                        await _say(session, conversation.id, run.id, reply)
-                    await event("final_reply", {"source": "token_budget", "call_number": final_call})
-                    break
+                # Over budget: one last call without tools, so the user still gets an answer.
+                out_of_budget = input_tokens >= bound.input_token_budget
                 history = await list_messages(session, conversation.id)
                 trimmed = trim_history(history, settings.history_message_limit)
                 notes = await load_notes(
@@ -411,10 +399,15 @@ async def run_agent(
                     system_instruction = f"{system_instruction}\n\n{call_note}"
                     nudge = None
                     pending_trigger = None
+                if out_of_budget:
+                    call_note = _BUDGET_NOTE
+                    call_trigger = "token_budget"
+                    system_instruction = f"{system_instruction}\n\n{call_note}"
+                    await event("token_budget", {"system_note": call_note})
                 contents = to_gemini_contents(trimmed, turn_images)
                 composition = history_composition(trimmed)
                 history_messages, history_chars = composition["history_messages"], composition["history_chars"]
-                declarations = await prepare_delegate_declarations(
+                declarations = [] if out_of_budget else await prepare_delegate_declarations(
                     session,
                     declarations_for(registry, tool_names, sources),
                     customer_id=customer_id,
@@ -455,7 +448,7 @@ async def run_agent(
                     note_ids=[note.id for note in notes],
                 )
                 neutral = from_gemini_response(response)
-                if not neutral:
+                if not neutral and not out_of_budget:
                     response = await one_call(
                         trigger="empty_response_retry",
                         note="",
@@ -475,6 +468,20 @@ async def run_agent(
                     output_tokens = sum(item["output"] or 0 for item in call_usage)
                     thinking_tokens = sum(item["thinking"] or 0 for item in call_usage)
                     cached_tokens = sum(item["cached"] or 0 for item in call_usage)
+                if out_of_budget:
+                    reply = "\n".join(
+                        str(item.content.get("text") or "") for item in neutral if item.type == "text"
+                    ).strip()
+                    reply = strip_reply(reply) if reply else _BUDGET_FALLBACK
+                    plain = reply
+                    reply = _with_coverage(plain, coverage)
+                    if reply != plain:
+                        await event("partial_read", {"text": reply[len(plain):].strip()})
+                        await _visible(session, conversation.id, run.id, reply)
+                    else:
+                        await _say(session, conversation.id, run.id, reply)
+                    await event("final_reply", {"source": "token_budget", "call_number": final_call})
+                    break
                 if not neutral:
                     reply = "I could not produce a reply for this request. Please try again."
                     await _say(session, conversation.id, run.id, reply)
@@ -541,6 +548,21 @@ async def run_agent(
                     and _claims_absence(reply)
                     and step + 1 < agent.max_steps
                 )
+                continue_which = (
+                    agent.name != "orchestrator"
+                    and bool(sources)
+                    and not calls
+                    and bool(reply)
+                    and not continue_promise
+                    and not continue_absence
+                    and not continue_hebrew
+                    and not continue_lookup
+                    and not continue_find
+                    and not extended
+                    and not browsed_items
+                    and step + 1 < agent.max_steps
+                    and _WHICH_FILE.search(reply) is not None
+                )
                 continue_website = (
                     agent.name != "orchestrator"
                     and "website" in sources
@@ -552,6 +574,7 @@ async def run_agent(
                     and not continue_hebrew
                     and not continue_lookup
                     and not continue_find
+                    and not continue_which
                     and not extended
                     and not read_website
                     and step + 1 < agent.max_steps
@@ -559,7 +582,7 @@ async def run_agent(
                 )
                 extra = (
                     continue_promise or continue_absence or continue_hebrew or continue_lookup or continue_find
-                    or continue_website
+                    or continue_which or continue_website
                 )
                 notice = "" if extra or calls or not reply else _coverage_notice(coverage)
                 if notice:
@@ -616,6 +639,13 @@ async def run_agent(
                             "find nothing."
                         )
                         nudge = nudge_text
+                    elif continue_which:
+                        pending_trigger = "which_file"
+                        nudge_text = (
+                            "Search your sources first. Only ask which one if the search returns several "
+                            "plausible matches; then list them by name."
+                        )
+                        nudge = nudge_text
                     elif continue_website:
                         pending_trigger = "website_read"
                         nudge_text = "Before saying it's not there, list the website's pages and read the most relevant one (usually the main page), then answer."
@@ -669,6 +699,8 @@ async def run_agent(
                                 strong_search = True
                         if call_name.endswith("_website"):
                             used_website = True
+                        if call_name.startswith(("search_items_", "list_items_")):
+                            browsed_items = True
                         if call_name in ("read_item_website", "read_items_website"):
                             read_website = True
                         if call_name.startswith("find_in_item") and "error" not in result and result.get("matches") == []:
@@ -1135,6 +1167,21 @@ _ABSENCE = re.compile(
     re.IGNORECASE,
 )
 
+
+_BUDGET_NOTE = (
+    "You have reached this run's reading budget and have no more tools. Answer the question now from what you "
+    "already retrieved. If that is only part of the material, say so briefly."
+)
+_BUDGET_FALLBACK = (
+    "This run reached its input token budget, so I stopped before reading the rest. "
+    "The answer uses only the parts already retrieved."
+)
+
+_WHICH_FILE = re.compile(
+    r"\b(?:which|what)\b(?:[ \t]+[\w'-]+){0,3}?[ \t]+(?:file|document|doc|notebook|spreadsheet|sheet|pdf)s?\b[^.!\n]*\?|"
+    r"(?:איזה|לאיזה|באיזה)[ \t]+(?:קובץ|מסמך)[^.!\n]*\?",
+    re.IGNORECASE,
+)
 
 _WEBSITE_ABSENCE = re.compile(
     r"(?:(?:don't|do not|doesn't|does not) have(?: \w+){0,3} information|no information|"
