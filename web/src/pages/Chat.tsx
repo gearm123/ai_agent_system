@@ -2,6 +2,7 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { Markdown } from "../Markdown";
 
 interface Agent { name: string; title: string; description: string }
 interface Thread { id: string; agent_name: string; title: string; handled_by: string; updated_at: string }
@@ -381,7 +382,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             {(open?.messages || []).filter((message) => message.type === "text" || message.type === "event" || message.type === "notice").map((message) => (
               <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">
                 {message.role === "staff" ? <small>{speaker(message.role)}</small> : null}
-                <div>{String(message.content.text || "")}</div>
+                <div className="md">{message.role === "user" || message.role === "staff" || message.type !== "text" ? String(message.content.text || "") : <Markdown text={String(message.content.text || "")} />}</div>
               </div>
             ))}
             {pending ? (

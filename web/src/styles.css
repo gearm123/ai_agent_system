@@ -56,6 +56,10 @@ input, textarea, select { border: 1px solid var(--line); border-radius: 8px; pad
 .thread { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--paper); }
 .messages { flex: 1; overflow: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; }
 .bubble { max-width: min(78%, 560px); padding: 10px 12px; border-radius: 14px; white-space: pre-wrap; }
+.bubble .md p { margin: 0 0 8px; white-space: normal; }
+.bubble .md p:last-child, .bubble .md ul:last-child, .bubble .md ol:last-child { margin-bottom: 0; }
+.bubble .md ul, .bubble .md ol { margin: 0 0 8px; padding-inline-start: 22px; white-space: normal; }
+.bubble .md a { color: inherit; text-decoration: underline; }
 .bubble.user { align-self: flex-end; background: var(--accent); color: var(--text); }
 .bubble.model, .bubble.event { align-self: flex-start; background: transparent; padding-inline: 0; }
 .bubble.staff { align-self: flex-start; background: #f3f6f4; }
