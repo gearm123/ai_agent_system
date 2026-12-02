@@ -61,6 +61,10 @@ _DISPLAY = {
         "Website assistant",
         "Answers website visitors from the company's website and hands off to a person when needed.",
     ),
+    "admin-assistant": (
+        "Admin assistant",
+        "Helps a company's admins work with their own system's records through the company API, and answers from the company's website.",
+    ),
     "contract-assistant": (
         "Contract assistant",
         "Summarizes contracts, extracts dates and terms, flags unusual clauses, and creates renewal reminders.",
@@ -82,6 +86,7 @@ _LIMITS: dict[str, tuple[int, AgentPermissions]] = {
     "customer-support": (6, AgentPermissions(enforce_customer_scope=True)),
     "contract-assistant": (8, AgentPermissions(drive_folders=["Contracts", "Drafts"])),
     "website-assistant": (6, AgentPermissions()),
+    "admin-assistant": (8, AgentPermissions()),
 }
 
 
