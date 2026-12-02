@@ -57,6 +57,7 @@ def shared_rules(*, knowledge: bool) -> str:
         f"{search}\n\n"
         "Answers\n"
         "- Answer in the user's language.\n"
+        "- Write numbers and formulas in plain text (e.g. 5e-5 or 5×10⁻⁵), never LaTeX or $...$ math.\n"
         "- When the user asks to summarize, read the items first with read_items for up to 5, then summarize. "
         "Never present titles as a summary.\n"
         "- Do not describe tool errors or your process. Retry, or explain the result plainly.\n"

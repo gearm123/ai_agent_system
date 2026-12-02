@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -52,7 +53,7 @@ from app.knowledge.catalog import sources_section
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
-from app.db.models import Conversation, User, utcnow
+from app.db.models import AgentRun, Conversation, User, utcnow
 from app.db.repositories import (
     add_message,
     create_conversation,
@@ -95,6 +96,17 @@ SECRET_KEYS = {
     "imap_password",
     "google_service_account_json",
 }
+
+
+active_runs: set[str] = set()  # runs executing in this process; a row left "running" by a killed one is not here
+
+
+class _Stopped(Exception):
+    """The user asked this run to stop."""
+
+
+async def _stop_requested(session: AsyncSession, run_id: str) -> bool:
+    return bool(await session.scalar(select(AgentRun.stop_requested).where(AgentRun.id == run_id)))
 
 
 async def run_agent(
@@ -203,6 +215,7 @@ async def run_agent(
             speaker_email = (person.email or "").strip()
 
     try:
+        active_runs.add(run.id)
         if conversation.handled_by == "human":
             await notify_waiting_staff(session, conversation, text, bound)
             status = "with_human"
@@ -280,6 +293,8 @@ async def run_agent(
                 note_ids: list[str],
             ) -> Any:
                 nonlocal call_number, final_call
+                if await _stop_requested(session, run.id):
+                    raise _Stopped
                 call_number = await next_call_number(session, run.id)
                 final_call = call_number
                 if history.get("compacted_results"):
@@ -685,8 +700,23 @@ async def run_agent(
                         registry=registry,
                         settings=settings,
                     )
-                    for call, (result, approval_id, clean_args, duration_ms, started_at, finished_at, sent_chars, truncated_for_model) in zip(calls, outcomes, strict=True):
+                    for call, outcome in zip(calls, outcomes, strict=True):
                         call_name = str(call.content.get("name") or "")
+                        if outcome is None:  # every call still gets a response, so the history stays valid
+                            await add_message(
+                                session,
+                                conversation_id=conversation.id,
+                                run_id=run.id,
+                                role="tool",
+                                type="function_response",
+                                content={
+                                    "id": call.content.get("id"),
+                                    "name": call.content.get("name"),
+                                    "result": {"error": "Not run: the user stopped this run."},
+                                },
+                            )
+                            continue
+                        result, approval_id, clean_args, duration_ms, started_at, finished_at, sent_chars, truncated_for_model = outcome
                         if _counts_as_looked(call_name):
                             looked = True
                         if call_name.startswith(("search_items", "search_knowledge")):
@@ -773,6 +803,8 @@ async def run_agent(
                                     "status": str(result.get("status") or ""),
                                 },
                             )
+                    if None in outcomes:
+                        raise _Stopped
                     if handed_off:
                         await session.refresh(conversation)
                     stop_for_errors = trigger != "delegation" and tool_errors >= 2
@@ -834,6 +866,10 @@ async def run_agent(
                     await event("step_limit", {})
                     await event("escalation", {"reason": "the assistant reached its step limit"})
                     await event("final_reply", {"source": "step_limit", "call_number": final_call})
+    except _Stopped:
+        status = "stopped"
+        reply = "Stopped."
+        await _say(session, conversation.id, run.id, reply)
     except GeminiNotConfigured as exc:
         status = "failed"
         error = str(exc)
@@ -846,6 +882,7 @@ async def run_agent(
         reply = "I could not complete this request. Please try again."
         await _safe_note(session, conversation.id, run.id, reply)
     finally:
+        active_runs.discard(run.id)
         await finish_run(
             session,
             run,
@@ -966,8 +1003,11 @@ async def _run_tool_calls(
     agent: AgentConfig,
     registry: Registry,
     settings: Settings,
-) -> list[tuple[dict[str, Any], str | None, dict[str, Any], int, Any, Any, int, bool]]:
-    """Run several delegate_to_agent calls in one step together. At most three run at once."""
+) -> list[tuple[dict[str, Any], str | None, dict[str, Any], int, Any, Any, int, bool] | None]:
+    """Run several delegate_to_agent calls in one step together. At most three run at once.
+
+    A call not started because the user stopped the run is None.
+    """
     delegate_at = [
         index
         for index, call in enumerate(calls)
@@ -976,6 +1016,8 @@ async def _run_tool_calls(
     results: list[tuple[dict[str, Any], str | None, dict[str, Any], int, Any, Any, int, bool] | None] = [None] * len(calls)
 
     async def run_at(index: int) -> None:
+        if await _stop_requested(ctx.session, ctx.run_id):
+            return
         started_at = utcnow()
         started = time.perf_counter()
         result, approval_id, clean, sent_chars, truncated_for_model = await _execute_call(
@@ -1005,12 +1047,12 @@ async def _run_tool_calls(
 
         await asyncio.gather(*(run_delegate(index) for index in delegate_at))
         for index, _call in enumerate(calls):
-            if results[index] is None:
+            if index not in delegate_at:
                 await run_at(index)
     else:
         for index, _call in enumerate(calls):
             await run_at(index)
-    return [item for item in results if item is not None]
+    return results
 
 
 async def _execute_call(

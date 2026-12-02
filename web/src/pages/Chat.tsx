@@ -8,8 +8,11 @@ interface Agent { name: string; title: string; description: string }
 interface Thread { id: string; agent_name: string; title: string; handled_by: string; updated_at: string }
 interface ApprovalLine { id: string; status: string; summary: string; method?: string; path?: string; note?: string }
 interface Msg { id: string; role: string; type: string; content: Record<string, unknown> }
-interface Run { text: string; files: string[]; asked: number }
+interface Run { text: string; files: string[]; asked: number; stopping?: boolean }
 interface OpenThread {
+  id?: string;
+  running?: boolean;
+  stopping?: boolean;
   handled_by: string;
   agent_name?: string;
   messages: Msg[];
@@ -53,7 +56,10 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   currentRef.current = current;
   const viewKey = current || `new:${agent}`;
   const run = runs[viewKey];
-  const sending = Boolean(run);
+  // A run this page started, or one the server reports (for example after a reload).
+  const resumed = Boolean(current && open?.id === current && open.running);
+  const sending = Boolean(run) || resumed;
+  const stopping = sending && Boolean(run?.stopping || (resumed && open?.stopping));
   const pending = run && userCount(open) <= run.asked ? run.text : "";
 
   function savedChat(name: string) {
@@ -193,7 +199,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     const speaking = agentRef.current || agent;
     let id = current;
     let key = id || `new:${speaking}`;
-    if (!value || !speaking || switching || runningRef.current.has(key)) return;
+    if (!value || !speaking || switching || resumed || runningRef.current.has(key)) return;
     setText("");
     setError("");
     const attached = files;
@@ -258,6 +264,27 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     if (role === "user") return t("you");
     if (role === "staff") return t("team");
     return speakerTitle;
+  }
+
+  async function stopRun() {
+    const id = current;
+    if (!id || !sending) return;
+    const mark = (value: boolean) => {
+      setRuns((all) => (all[id] ? { ...all, [id]: { ...all[id], stopping: value } } : all));
+      setOpen((thread) => (thread?.id === id ? { ...thread, stopping: value } : thread));
+    };
+    mark(true);
+    try {
+      // The server may not have created the run yet, so ask until it takes the request or the run ends.
+      do {
+        const answer = await api<{ stopping: boolean }>(`/staff/conversations/${id}/stop`, { method: "POST" });
+        if (answer.stopping) return;
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+      } while (runningRef.current.has(id));
+    } catch (reason) {
+      mark(false);
+      setError(reason instanceof Error ? reason.message : "Request failed");
+    }
   }
 
   function selectThread(thread: Thread) {
@@ -449,7 +476,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
                 <SentFiles names={run?.files || []} />
               </div>
             ) : null}
-            {sending ? <Thinking label={activity || t("thinking")} /> : null}
+            {sending ? <Thinking label={stopping ? t("stopping") : activity || t("thinking")} /> : null}
             {(open?.approvals || []).filter((item) => !(open?.messages || []).some((message) => {
               const shown = message.content.approval as ApprovalLine | undefined;
               return shown?.id === item.id && shown.status === item.status;
@@ -485,7 +512,11 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
                 }
               }}
             />
-            {text.trim() ? <button className="send" type="submit" disabled={sending || switching} aria-label={t("send")}>↑</button> : null}
+            {sending ? (
+              <button key="stop" className="send" type="button" onClick={stopRun} disabled={!current || stopping} aria-label={t("stop")} title={t("stop")}>
+                <StopIcon />
+              </button>
+            ) : text.trim() ? <button key="send" className="send" type="submit" disabled={switching} aria-label={t("send")}>↑</button> : null}
           </form>
         </div>
       </section>
@@ -646,6 +677,14 @@ function age(iso: string) {
   const weeks = days / 7;
   if (weeks < 8) return `${Math.floor(weeks)}w`;
   return new Date(iso).toLocaleDateString();
+}
+
+function StopIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+      <rect width="10" height="10" rx="1.5" fill="currentColor" />
+    </svg>
+  );
 }
 
 function ComposeIcon() {

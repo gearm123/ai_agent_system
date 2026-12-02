@@ -291,6 +291,7 @@ class AgentRun(Base):
     prompt_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     cost: Mapped[float | None] = mapped_column(Float, nullable=True)
     model_duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stop_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -16,7 +16,7 @@ from app.companies import load_company, overlay, save_company_config
 from app.security.crypto import decrypt_secrets
 from app.core.approvals import apply_edits, approval_line, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
-from app.core.runner import run_agent
+from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
 from app.db.models import (
     AgentRun,
@@ -452,15 +452,54 @@ async def staff_messages(
         for row in approvals
         if row.conversation_id == conversation.id or row.parent_conversation_id == conversation.id
     ]
+    running = (
+        await session.scalars(
+            select(AgentRun.stop_requested).where(
+                AgentRun.conversation_id == conversation.id,
+                AgentRun.status == "running",
+                AgentRun.id.in_(list(active_runs)),
+            )
+        )
+    ).all()
     return {
         "id": conversation.id,
         "title": conversation.title or "",
         "agent_name": conversation.agent_name,
         "handled_by": conversation.handled_by,
         "status": conversation.status,
+        "running": bool(running),  # lets a reloaded page show the run and offer Stop
+        "stopping": any(running),
         "messages": messages,
         "approvals": badges,
     }
+
+
+@router.post("/staff/conversations/{conversation_id}/stop")
+async def staff_stop(
+    conversation_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Ask the running run of this conversation to stop before its next step."""
+    actor, user = await _ready(request, session, "chat")
+    conversation = await session.get(Conversation, conversation_id)
+    if (
+        conversation is None
+        or conversation.customer_id != actor.customer_id
+        or not (
+            conversation.user_id == actor.user_id
+            or actor.platform_admin
+            or "admin" in await sections_for(session, user, actor.customer_id)
+        )
+    ):
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    changed = await session.execute(
+        update(AgentRun)
+        .where(AgentRun.conversation_id == conversation.id, AgentRun.status == "running")
+        .values(stop_requested=True)
+    )
+    await session.commit()
+    return {"stopping": changed.rowcount > 0}
 
 
 @router.post("/staff/conversations/{conversation_id}/messages")
