@@ -40,9 +40,9 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
-    gemini_expansion_model: str = "gemini-2.5-flash-lite"
-    gemini_summary_model: str = "gemini-2.5-flash-lite"
-    gemini_folder_model: str = "gemini-2.5-flash-lite"
+    gemini_expansion_model: str = "gemini-3.5-flash-lite"
+    gemini_summary_model: str = "gemini-3.5-flash-lite"
+    gemini_folder_model: str = "gemini-3.5-flash-lite"
     gemini_extract_model: str = "gemini-2.5-flash"
     gemini_file_model: str = "gemini-2.5-flash"
     gemini_embedding_model: str = "gemini-embedding-001"
