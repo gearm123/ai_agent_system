@@ -28,7 +28,7 @@ async def test_assist_reuses_a_thread_and_checks_the_key_and_agent(api):
     body = {"thread_key": "site.test/chat/1", "image_png_base64": PNG}
     first = await client.post("/assist", headers=headers, json=body)
     second = await client.post("/assist", headers=headers, json={"thread_key": body["thread_key"], "request": "Shorter"})
-    assert first.status_code == 200 and first.json()["reply"] == "Try this."
+    assert first.status_code == 200 and first.json()["reply"] == "Try this"
     assert second.json()["conversation_id"] == first.json()["conversation_id"]
     assert application.state.gemini.calls[0]["contents"][-1].parts[0].text.startswith("Platform: site.test\nSuggest a reply")
     async with application.state.session_factory() as session:

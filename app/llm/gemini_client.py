@@ -40,6 +40,7 @@ class GeminiClient:
         contents: list[Any],
         declarations: list[Any],
         temperature: float | None,
+        thinking_level: str | None = None,
     ) -> Any:
         tools = None
         if declarations:
@@ -63,6 +64,13 @@ class GeminiClient:
             config_kwargs["tools"] = tools
         if temperature is not None:
             config_kwargs["temperature"] = temperature
+        if thinking_level:
+            # 2.5 models take a token budget instead of a level.
+            config_kwargs["thinking_config"] = (
+                types.ThinkingConfig(thinking_budget=1024)
+                if model.startswith("gemini-2.5")
+                else types.ThinkingConfig(thinking_level=thinking_level)
+            )
         return await self._call(
             model=model,
             contents=contents,

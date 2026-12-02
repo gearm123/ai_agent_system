@@ -133,6 +133,8 @@ async def run_agent(
     text = text.strip()
     if not text:
         raise ValueError("A message or task is required.")
+    if agent.name == "dating-coach" and settings.dating_coach_model.strip():
+        agent = replace(agent, model=settings.dating_coach_model.strip())
     if trigger == "delegation":
         agent = replace(agent, tools=[name for name in agent.tools if name != "delegate_to_agent"])
 
@@ -255,6 +257,9 @@ async def run_agent(
             tool_errors = 0
             extended = False
             follow_up: str | None = None
+            # The dating coach shows one message per turn: no retry checks, and only the last text.
+            single_reply = agent.name == "dating-coach"
+            held = ""  # its text that came with tool calls, not shown yet
             nudge: str | None = None
             looked = False
             used_tools = False
@@ -319,6 +324,8 @@ async def run_agent(
                     contents=contents,
                     declarations=declarations,
                     temperature=None,
+                    # Short chat replies need little thinking.
+                    **({"thinking_level": "low"} if agent.name == "dating-coach" else {}),
                 )
                 duration_ms = int((time.perf_counter() - started) * 1000)
                 neutral_now = from_gemini_response(response)
@@ -468,7 +475,7 @@ async def run_agent(
                     note_ids=[note.id for note in notes],
                 )
                 neutral = from_gemini_response(response)
-                if not neutral and not out_of_budget:
+                if not neutral and not out_of_budget and not held:
                     response = await one_call(
                         trigger="empty_response_retry",
                         note="",
@@ -502,6 +509,11 @@ async def run_agent(
                         await _say(session, conversation.id, run.id, reply)
                     await event("final_reply", {"source": "token_budget", "call_number": final_call})
                     break
+                if not neutral and held and not out_of_budget:
+                    reply = held
+                    await _visible(session, conversation.id, run.id, reply)
+                    await event("final_reply", {"source": "gemini", "call_number": final_call})
+                    break
                 if not neutral:
                     reply = "I could not produce a reply for this request. Please try again."
                     await _say(session, conversation.id, run.id, reply)
@@ -511,6 +523,11 @@ async def run_agent(
                 calls = [item for item in neutral if item.type == "function_call"]
                 texts = [item.content.get("text") or "" for item in neutral if item.type == "text"]
                 reply = "\n".join(part for part in texts if part).strip()
+                if single_reply:
+                    reply = _texting(next((part.strip() for part in reversed(texts) if part.strip()), ""))
+                    if calls:  # text sent with a tool call arrives as an aside
+                        asides = [str(item.content.get("text") or "").strip() for item in neutral if item.type == "aside"]
+                        held = _texting(next((part for part in reversed(asides) if part), held))
                 continue_promise = (
                     not calls
                     and bool(reply)
@@ -600,7 +617,7 @@ async def run_agent(
                     and step + 1 < agent.max_steps
                     and (_claims_absence(reply) or _WEBSITE_ABSENCE.search(reply) is not None)
                 )
-                extra = (
+                extra = not single_reply and (
                     continue_promise or continue_absence or continue_hebrew or continue_lookup or continue_find
                     or continue_which or continue_website
                 )
@@ -612,7 +629,7 @@ async def run_agent(
                 for item in neutral:
                     if item.type == "text" and not str(item.content.get("text") or "").strip():
                         continue
-                    if item.type == "text" and (extra or notice):
+                    if item.type == "text" and (extra or notice or single_reply):
                         continue
                     content = item.content
                     if item.type == "text":
@@ -677,6 +694,8 @@ async def run_agent(
                     await event("extra_call", {"trigger": pending_trigger, "system_note": nudge_text})
                     extended = True
                 elif notice and reply:
+                    await _visible(session, conversation.id, run.id, reply)
+                elif single_reply and reply and not calls:
                     await _visible(session, conversation.id, run.id, reply)
                 if calls:
                     used_tools = True
@@ -833,6 +852,12 @@ async def run_agent(
                             await _say(session, conversation.id, run.id, reply)
                         await event("escalation", {"reason": "handed off" if handed_off else "repeated tool errors"})
                         await event("final_reply", {"source": "escalation", "call_number": final_call})
+                        break
+                    # A reply that only saved a note is finished. Asking again invites a second, invented turn.
+                    if held and all(str(call.content.get("name") or "") == "save_note" for call in calls):
+                        reply = held
+                        await _visible(session, conversation.id, run.id, reply)
+                        await event("final_reply", {"source": "gemini", "call_number": final_call})
                         break
                     continue
 
@@ -1517,6 +1542,11 @@ def remember_ids(found: set[str], payload: Any) -> None:
     elif isinstance(payload, str):
         found.update(_DRIVE_ID.findall(payload))
         found.update(_MADE_UP_ID.findall(payload))
+
+
+def _texting(text: str) -> str:
+    """Drop the period that ends a line, as in texting. An ellipsis stays."""
+    return re.sub(r"(?<!\.)\.[ \t\r]*$", "", text, flags=re.MULTILINE).strip()
 
 
 def strip_reply(text: str) -> str:

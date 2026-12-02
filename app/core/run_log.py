@@ -31,6 +31,7 @@ DEFAULT_PRICES: dict[str, tuple[float, float, float]] = {
     "gemini-2.5-flash": (0.30, 0.03, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.01, 0.40),
     "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
+    "gemini-4-carbon": (4.00, 0.20, 20.00),
     # Embeddings bill input only. Output is not charged. Cached input is not published, so it follows the tenth-of-input ratio.
     "gemini-embedding-001": (0.15, 0.015, 0.0),
 }
