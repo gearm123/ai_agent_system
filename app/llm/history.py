@@ -88,10 +88,13 @@ def history_composition(messages: list[Any]) -> dict[str, Any]:
     }
 
 
-def to_gemini_contents(messages: list[Any]) -> list[types.Content]:
+def to_gemini_contents(
+    messages: list[Any], images: dict[str, dict[int, tuple[str, bytes]]] | None = None
+) -> list[types.Content]:
+    """``images`` holds attachment bytes by message id and position. Other messages keep their stored text note."""
     token = _current_run.set(_latest_run(messages))
     try:
-        return _to_gemini_contents(messages)
+        return _to_gemini_contents(messages, images or {})
     finally:
         _current_run.reset(token)
 
@@ -105,7 +108,7 @@ def _latest_run(messages: list[Any]) -> str | None:
     return current
 
 
-def _to_gemini_contents(messages: list[Any]) -> list[types.Content]:
+def _to_gemini_contents(messages: list[Any], images: dict) -> list[types.Content]:
     contents: list[types.Content] = []
     role: str | None = None
     parts: list[types.Part] = []
@@ -128,7 +131,7 @@ def _to_gemini_contents(messages: list[Any]) -> list[types.Content]:
             and str(content.get("text") or "").startswith("I could not complete this request.")
         ):
             continue
-        message_role, new_parts = _parts(message)
+        message_role, new_parts = _parts(message, images.get(getattr(message, "id", None)) or {})
         # Function responses share the user role but keep a turn of their own.
         is_response = getattr(message, "type", None) == "function_response"
         if role is None:
@@ -142,13 +145,18 @@ def _to_gemini_contents(messages: list[Any]) -> list[types.Content]:
     return contents
 
 
-def _parts(message: Any) -> tuple[str, list[types.Part]]:
+def _parts(message: Any, images: dict[int, tuple[str, bytes]]) -> tuple[str, list[types.Part]]:
     role, part = _one_part(message)
     parts = [part]
     if role == "user" and message.type == "text":
-        for document in (message.content or {}).get("documents") or []:
+        for index, document in enumerate((message.content or {}).get("documents") or []):
             name = document.get("name") or "document"
             body = document.get("text") or ""
+            if index in images:
+                mime, data = images[index]
+                parts.append(types.Part.from_text(text=f"Attached image: {name}"))
+                parts.append(types.Part.from_bytes(data=data, mime_type=mime))
+                continue
             parts.append(types.Part.from_text(text=f"Attached document: {name}\n{body}"))
     return role, parts
 

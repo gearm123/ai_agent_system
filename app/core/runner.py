@@ -150,10 +150,11 @@ async def run_agent(
     logger.info("Run started trigger=%s agent=%s", trigger, agent.name)
 
     content: dict[str, Any] = {"text": text}
-    attached = prepare_documents(documents, max_chars=settings.tool_result_max_chars)
+    images: dict[int, tuple[str, bytes]] = {}  # kept in memory for this run only
+    attached = prepare_documents(documents, max_chars=settings.tool_result_max_chars, images=images)
     if attached:
         content["documents"] = attached
-    await add_message(
+    user_message = await add_message(
         session,
         conversation_id=conversation.id,
         run_id=run.id,
@@ -161,6 +162,7 @@ async def run_agent(
         type="text" if trigger in {"chat", "delegation"} else "event",
         content=content,
     )
+    turn_images = {user_message.id: images}
 
     sources = await effective_sources(
         session,
@@ -409,7 +411,7 @@ async def run_agent(
                     system_instruction = f"{system_instruction}\n\n{call_note}"
                     nudge = None
                     pending_trigger = None
-                contents = to_gemini_contents(trimmed)
+                contents = to_gemini_contents(trimmed, turn_images)
                 composition = history_composition(trimmed)
                 history_messages, history_chars = composition["history_messages"], composition["history_chars"]
                 declarations = await prepare_delegate_declarations(

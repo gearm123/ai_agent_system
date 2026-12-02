@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 
 from app.tools.documents import extract_csv, extract_docx_text, extract_pdf_text, extract_spreadsheet, extract_text_file
 
@@ -10,10 +11,19 @@ from app.tools.documents import extract_csv, extract_docx_text, extract_pdf_text
 ATTACHMENT_MAX_CHARS = 80_000
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic")
 _TEXT_SUFFIXES = (".txt", ".md")
+IMAGE_MAX_COUNT = 5
+IMAGE_MAX_BYTES = 7 * 1024 * 1024
+_VISIBLE_IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
 
 
-def prepare_documents(documents: list[dict] | None, *, max_chars: int) -> list[dict]:
-    """Text of each attachment, sharing one per-message limit. Problems are noted in the text."""
+def prepare_documents(
+    documents: list[dict] | None, *, max_chars: int, images: dict[int, tuple[str, bytes]] | None = None
+) -> list[dict]:
+    """Text of each attachment, sharing one per-message limit. Problems are noted in the text.
+
+    Readable images are put into ``images`` by position, for the current turn only. Their stored text is what later turns see.
+    """
+    images = {} if images is None else images
     prepared = []
     remaining = max(max_chars, ATTACHMENT_MAX_CHARS)
     for document in documents or []:
@@ -22,7 +32,12 @@ def prepare_documents(documents: list[dict] | None, *, max_chars: int) -> list[d
         text = str(document.get("text") or "").strip()
         note = ""
         if not text and (mime.startswith("image/") or name.lower().endswith(_IMAGE_SUFFIXES)):
-            note = f"[Image {name} attached; image contents are not read yet]"
+            image, reason = _image(document, name, mime, len(images))
+            if image:
+                images[len(prepared)] = image
+                note = f"[Image {name} was attached earlier]"
+            else:
+                note = f"[Image {name} attached but not read: {reason}]"
         elif not text:
             text, reason = _read(document, name, mime)
             if reason:
@@ -35,6 +50,26 @@ def prepare_documents(documents: list[dict] | None, *, max_chars: int) -> list[d
                 body = f"{body}\n{marker}".lstrip()
         prepared.append({"name": name, "mime_type": mime, "text": body})
     return prepared
+
+
+def _image(document: dict, name: str, mime: str, accepted: int) -> tuple[tuple[str, bytes] | None, str]:
+    """Return ((mime type, bytes), "") or (None, reason the image is not sent to the model)."""
+    kind = mime if mime in _VISIBLE_IMAGES.values() else _VISIBLE_IMAGES.get(os.path.splitext(name.lower())[1])
+    if not kind:
+        return None, "only png, jpg, webp and gif images can be read"
+    if not document.get("data_base64"):
+        return None, "no image data was received"
+    try:
+        raw = base64.b64decode(document["data_base64"])
+    except ValueError:
+        return None, "the file is corrupt or invalid"
+    if not raw:
+        return None, "the file is empty"
+    if len(raw) > IMAGE_MAX_BYTES:
+        return None, "it is over the 7 MB limit"
+    if accepted >= IMAGE_MAX_COUNT:
+        return None, f"only {IMAGE_MAX_COUNT} images per message are read"
+    return (kind, raw), ""
 
 
 def _read(document: dict, name: str, mime: str) -> tuple[str, str]:
