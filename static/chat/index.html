@@ -379,6 +379,51 @@
       if (!lastStamp && config.greeting && !body.messages.length) addBubble("agent", config.greeting, "");
     }
 
+    function escapeHtml(value) {
+      return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function inlineMarkdown(line) {
+      const links = [];
+      function stash(label, url) {
+        links.push('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>");
+        return "\u0000" + (links.length - 1) + "\u0000";
+      }
+      let out = escapeHtml(line);
+      out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g, function (_m, label, url) { return stash(label, url); });
+      out = out.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, function (_m, lead, url) { return lead + stash(url, url); });
+      out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      out = out.replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\*)/g, "$1<em>$2</em>");
+      return out.replace(/\u0000(\d+)\u0000/g, function (_m, index) { return links[Number(index)]; });
+    }
+
+    function renderMarkdown(value) {
+      const lines = String(value || "").replace(/\r\n?/g, "\n").split("\n");
+      let html = "";
+      let list = "";
+      let first = true;
+      function closeList() {
+        if (list) { html += "</" + list + ">"; list = ""; }
+      }
+      lines.forEach(function (raw) {
+        const bullet = /^\s*[-*•]\s+(.*)$/.exec(raw);
+        const number = /^\s*\d+[.)]\s+(.*)$/.exec(raw);
+        if (bullet || number) {
+          const kind = bullet ? "ul" : "ol";
+          if (list !== kind) { closeList(); html += "<" + kind + ">"; list = kind; }
+          html += "<li>" + inlineMarkdown((bullet || number)[1]) + "</li>";
+          first = false;
+          return;
+        }
+        closeList();
+        if (!first) html += "<br>";
+        html += inlineMarkdown(raw);
+        first = false;
+      });
+      closeList();
+      return html;
+    }
+
     function addBubble(role, value, who, documents) {
       const node = document.createElement("div");
       node.className = "bubble " + role;
@@ -390,7 +435,8 @@
         node.appendChild(label);
       }
       const body = document.createElement("div");
-      body.textContent = value || "";
+      if (role === "agent" || role === "team") body.innerHTML = renderMarkdown(value);
+      else body.textContent = value || "";
       node.appendChild(body);
       if (documents && documents.length) {
         const files = document.createElement("div");
