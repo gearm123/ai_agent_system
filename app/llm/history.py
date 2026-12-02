@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import uuid
 from contextvars import ContextVar
@@ -108,6 +109,7 @@ def _to_gemini_contents(messages: list[Any]) -> list[types.Content]:
     contents: list[types.Content] = []
     role: str | None = None
     parts: list[types.Part] = []
+    responding = False
 
     def flush() -> None:
         nonlocal role, parts
@@ -127,11 +129,14 @@ def _to_gemini_contents(messages: list[Any]) -> list[types.Content]:
         ):
             continue
         message_role, new_parts = _parts(message)
+        # Function responses share the user role but keep a turn of their own.
+        is_response = getattr(message, "type", None) == "function_response"
         if role is None:
             role = message_role
-        elif message_role != role:
+        elif message_role != role or is_response != responding:
             flush()
             role = message_role
+        responding = is_response
         parts.extend(new_parts)
     flush()
     return contents
@@ -222,7 +227,7 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
         body = str(content.get("text") or "")
         return "model", types.Part.from_text(text=f"[Team member {name}]: {body}")
     if role == "model" and kind == "text":
-        return "model", types.Part.from_text(text=str(content.get("text") or ""))
+        return "model", _signed(types.Part.from_text(text=str(content.get("text") or "")), content)
     if role == "model" and kind == "function_call":
         part = types.Part.from_function_call(
             name=str(content.get("name") or ""),
@@ -234,7 +239,7 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
                 part.function_call.id = call_id
             except (AttributeError, TypeError):
                 pass
-        return "model", part
+        return "model", _signed(part, content)
     if role == "tool" and kind == "function_response":
         response = content.get("result")
         if not isinstance(response, dict):
@@ -245,7 +250,7 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
         part = types.Part.from_function_response(name=name, response=response)
         if call_id and part.function_response is not None:
             part.function_response.id = call_id
-        return "tool", part
+        return "user", part
     raise ValueError(f"Cannot convert message role={role} type={kind}")
 
 
@@ -257,7 +262,7 @@ def from_gemini_response(response: Any) -> list[NeutralMessage]:
         parts = list(getattr(content, "parts", None) or [])
     messages: list[NeutralMessage] = []
     calls: list[NeutralMessage] = []
-    texts: list[str] = []
+    texts: list[dict] = []
     for part in parts:
         function_call = getattr(part, "function_call", None)
         if function_call is not None and getattr(function_call, "name", None):
@@ -267,26 +272,41 @@ def from_gemini_response(response: Any) -> list[NeutralMessage]:
                 NeutralMessage(
                     role="model",
                     type="function_call",
-                    content={"id": call_id, "name": function_call.name, "args": args},
+                    content={"id": call_id, "name": function_call.name, "args": args, **_signature(part)},
                 )
             )
             continue
         text = getattr(part, "text", None)
         if text:
-            texts.append(text)
+            texts.append({"text": text, **_signature(part)})
     if calls:
         messages.extend(calls)
         # Text returned with a tool call is the model's process, not the answer.
-        for text in texts:
-            messages.append(NeutralMessage(role="model", type="aside", content={"text": text}))
+        for content in texts:
+            messages.append(NeutralMessage(role="model", type="aside", content=content))
         return messages
-    for text in texts:
-        messages.append(NeutralMessage(role="model", type="text", content={"text": text}))
+    for content in texts:
+        messages.append(NeutralMessage(role="model", type="text", content=content))
     if not messages:
         text = getattr(response, "text", None)
         if text:
             messages.append(NeutralMessage(role="model", type="text", content={"text": text}))
     return messages
+
+
+def _signature(part: Any) -> dict:
+    """The part's thought signature as base64, to be stored with the message."""
+    value = getattr(part, "thought_signature", None)
+    if not value:
+        return {}
+    return {"thought_signature": base64.b64encode(value).decode("ascii")}
+
+
+def _signed(part: types.Part, content: dict) -> types.Part:
+    value = content.get("thought_signature")
+    if value:
+        part.thought_signature = base64.b64decode(value)
+    return part
 
 
 def plain_args(value: Any) -> dict:

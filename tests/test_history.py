@@ -87,7 +87,7 @@ def test_convert_history_round_trip_shape():
         message("model", "text", text="Nothing is overdue."),
     ]
     contents = to_gemini_contents(rows)
-    assert [item.role for item in contents] == ["user", "model", "tool", "model"]
+    assert [item.role for item in contents] == ["user", "model", "user", "model"]
     assert contents[0].parts[0].text == "What is open?"
     assert contents[1].parts[0].function_call.name == "get_open_invoices"
     assert contents[2].parts[0].function_response.name == "get_open_invoices"
