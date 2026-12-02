@@ -63,34 +63,115 @@ function Users() {
   );
 }
 
+type SaveState = { kind: "idle" | "saving" | "saved" | "error"; text: string };
+
+function useSave() {
+  const [status, setStatus] = useState<SaveState>({ kind: "idle", text: "" });
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  function run<T>(request: () => Promise<T>, done?: (result: T) => void) {
+    window.clearTimeout(timer.current);
+    setStatus({ kind: "saving", text: "Saving…" });
+    request().then((result) => {
+      done?.(result);
+      setStatus({ kind: "saved", text: "Saved" });
+      timer.current = window.setTimeout(() => setStatus({ kind: "idle", text: "" }), 3000);
+    }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message || "Could not save" }));
+  }
+  return { status, saving: status.kind === "saving", run };
+}
+
+function SaveNote({ status }: { status: SaveState }) {
+  if (status.kind === "idle") return null;
+  const color = status.kind === "saved" ? "#1a7f37" : status.kind === "error" ? "#c62828" : "#777";
+  return <span role={status.kind === "error" ? "alert" : "status"} style={{ color, marginInlineStart: 10 }}>{status.text}</span>;
+}
+
+function localTime(value: string) {
+  if (!value) return "never";
+  const zoned = /(Z|[+-]\d\d:?\d\d)$/.test(value) ? value : value + "Z";
+  return new Date(zoned).toLocaleString();
+}
+
+const tagStyle = { display: "inline-block", background: "#f1f1ee", borderRadius: 999, padding: "2px 9px", fontSize: 12, marginInlineEnd: 6, marginBottom: 6 } as const;
+const helpStyle = { display: "block", color: "#777", marginTop: 3 } as const;
+const checkStyle = { width: "auto", marginInlineEnd: 8 } as const;
+
+function Tags({ label, items }: { label: string; items?: string[] }) {
+  if (!items?.length) return null;
+  return <div style={{ marginTop: 8 }}><small style={{ color: "#777", marginInlineEnd: 8 }}>{label}</small>{items.map((item) => <span key={item} style={tagStyle}>{item}</span>)}</div>;
+}
+
+type AgentRow = { name: string; title: string; description?: string; enabled: boolean; model: string | null; tools: string[]; data_sources?: string[]; instructions: string };
+
+function useEnabledAgents() {
+  const [agents, setAgents] = useState<AgentRow[]>([]);
+  useEffect(() => { api<AgentRow[]>("/staff/agents/admin").then((rows) => setAgents(rows.filter((item) => item.enabled))).catch(() => undefined); }, []);
+  return agents;
+}
+
 function Agents() {
-  const [rows, setRows] = useState<{ name: string; title: string; enabled: boolean; model: string | null; tools: string[]; instructions: string }[]>([]);
-  const [open, setOpen] = useState("");
-  function load() { api<typeof rows>("/staff/agents/admin").then(setRows).catch(() => undefined); }
+  const [rows, setRows] = useState<AgentRow[]>([]);
+  function load() { api<AgentRow[]>("/staff/agents/admin").then(setRows).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
-      {rows.map((row) => (
-        <article key={row.name} className="card">
-          <strong>{row.title}</strong>
-          <p>{row.model}</p>
-          <button type="button" onClick={() => api(`/staff/agents/${row.name}`, { method: "PUT", body: JSON.stringify({ enabled: !row.enabled }) }).then(load)}>{row.enabled ? "Disable" : "Enable"}</button>
-          <button className="ghost" type="button" onClick={() => setOpen(open === row.name ? "" : row.name)}>View</button>
-          {open === row.name ? <pre>{`${row.instructions}\n${row.tools.join(", ")}`}</pre> : null}
-        </article>
-      ))}
+      {rows.map((row) => <AgentCard key={row.name} row={row} onSaved={load} />)}
     </div>
   );
+}
+
+function AgentCard({ row, onSaved }: { row: AgentRow; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const { status, saving, run } = useSave();
+  return (
+    <article className="card">
+      <strong>{row.title}</strong>
+      {row.description ? <p>{row.description}</p> : null}
+      <p>Model: {row.model}</p>
+      <Tags label="Data sources" items={row.data_sources} />
+      <Tags label="Tools" items={row.tools} />
+      <div style={{ marginTop: 8 }}>
+        <label style={{ cursor: "pointer" }}>
+          <input type="checkbox" role="switch" style={checkStyle} checked={row.enabled} disabled={saving} onChange={() => run(() => api(`/staff/agents/${row.name}`, { method: "PUT", body: JSON.stringify({ enabled: !row.enabled }) }), onSaved)} />
+          <strong style={{ color: row.enabled ? "#1a7f37" : "#777" }}>{row.enabled ? "Enabled" : "Disabled"}</strong>
+        </label>
+        <SaveNote status={status} />
+        <small style={helpStyle}>Only enabled agents can be used by your company.</small>
+      </div>
+      <button className="ghost" type="button" onClick={() => setOpen(!open)}>{open ? "Hide instructions" : "View instructions"}</button>
+      {open ? <pre>{row.instructions}</pre> : null}
+    </article>
+  );
+}
+
+const STATUS_COLORS: Record<string, [string, string]> = {
+  ready: ["#e3f4e6", "#1a7f37"], failed: ["#fbe7e5", "#c62828"], running: ["#e6effb", "#1d5fb4"], queued: ["#fbf3dc", "#7a5a00"],
+};
+
+function folderError(text: string) {
+  try {
+    const value: unknown = JSON.parse(text || "{}");
+    if (!value || typeof value !== "object" || Array.isArray(value)) return "Enter a JSON object, e.g. {\"name\": \"folder id\"}.";
+    if (Object.values(value).some((item) => typeof item !== "string")) return "Every value must be text in quotes.";
+    return "";
+  } catch {
+    return "Invalid JSON.";
+  }
 }
 
 function Sources() {
   const { t } = useI18n();
   const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
   const [folders, setFolders] = useState("{}");
+  const sync = useSave();
+  const limits = useSave();
+  const invalid = folderError(folders);
   function load() { api<typeof data>("/staff/sources").then((result) => { setData(result); setFolders(JSON.stringify(result.drive_folders || {}, null, 2)); }).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
+      <p>Synced content agents can search. Live records come from Settings → Company API.</p>
       {data.connections.map((item) => {
         const needsConnect = !item.connected || item.needs_reconnect || (item.platform === "google" && !item.can_send);
         return (
@@ -100,50 +181,120 @@ function Sources() {
           </article>
         );
       })}
-      {data.sources.map((item) => <article key={item.source} className="card">{item.label} · {item.status} ({item.processed || 0} of {item.items || 0} files, {item.failed || 0} failed) {item.error} {item.finished_at}</article>)}
-      <button type="button" onClick={() => api("/staff/sources/sync", { method: "POST" }).then(load)}>{t("sync")}</button>
-      <textarea rows={5} value={folders} onChange={(event) => setFolders(event.target.value)} />
-      <button type="button" onClick={() => api("/staff/sources/folders", { method: "PUT", body: JSON.stringify({ drive_folders: JSON.parse(folders) }) }).then(load)}>{t("save")}</button>
+      {data.sources.map((item) => {
+        const [background, color] = STATUS_COLORS[item.status] || ["#f1f1ee", "#555"];
+        return (
+          <article key={item.source} className="card">
+            <strong>{item.label}</strong> <span style={{ ...tagStyle, background, color, marginInlineStart: 8 }}>{item.status}</span>
+            <p>{item.processed || 0} of {item.items || 0} files, {item.failed || 0} failed · Last sync: {localTime(item.finished_at)}</p>
+            {item.error ? <p style={{ color: "#c62828" }}>{item.error}</p> : null}
+          </article>
+        );
+      })}
+      <div>
+        <button type="button" disabled={sync.saving} onClick={() => sync.run(() => api("/staff/sources/sync", { method: "POST" }), load)}>Sync all sources</button>
+        <SaveNote status={sync.status} />
+        <small style={helpStyle}>Queues a fresh sync of every source.</small>
+      </div>
+      <details>
+        <summary><strong>Advanced: Drive folder limits</strong></summary>
+        <Field label="Drive folders (JSON)" help='Folder names and their Drive folder IDs, e.g. {"invoices": "1AbC..."}'><textarea rows={5} value={folders} aria-invalid={!!invalid} onChange={(event) => setFolders(event.target.value)} /></Field>
+        {invalid ? <p role="alert" style={{ color: "#c62828" }}>{invalid}</p> : null}
+        <button type="button" disabled={!!invalid || limits.saving} onClick={() => limits.run(() => api("/staff/sources/folders", { method: "PUT", body: JSON.stringify({ drive_folders: JSON.parse(folders || "{}") }) }), load)}>{t("save")}</button>
+        <SaveNote status={limits.status} />
+      </details>
     </div>
   );
 }
+
+// The backend's approvable actions (SENSITIVE_ACTIONS in app/core/approval_auth.py); "*" matches any action.
+const APPROVABLE_ACTIONS: [string, string][] = [
+  ["email_send", "Send email"],
+  ["drive_upload_file", "Upload a Drive file"],
+  ["drive_move_file", "Move a Drive file"],
+  ["drive_create_draft_document", "Create a Drive draft document"],
+  ["company_api_request", "Change records through the company API"],
+  ["*", "Any other action"],
+];
 
 function Policies() {
   const { t } = useI18n();
   const [rows, setRows] = useState<{ id: string; action: string; approver_role: string }[]>([]);
+  const [roles, setRoles] = useState<string[]>([]);
   const [action, setAction] = useState("");
   const [role, setRole] = useState("");
+  const create = useSave();
+  const remove = useSave();
   function load() { api<typeof rows>("/staff/policies").then(setRows).catch(() => undefined); }
   useEffect(load, []);
+  useEffect(() => { api<{ roles: string[] }>("/staff/users").then((result) => setRoles(result.roles)).catch(() => undefined); }, []);
+  const actionName = (value: string) => APPROVABLE_ACTIONS.find((item) => item[0] === value)?.[1] || value;
   return (
     <div className="cards">
-      <form className="row" onSubmit={(event) => { event.preventDefault(); api("/staff/policies", { method: "POST", body: JSON.stringify({ action, approver_role: role, conditions: {} }) }).then(load); }}>
-        <input placeholder="action" value={action} onChange={(event) => setAction(event.target.value)} required />
-        <input placeholder={t("role")} value={role} onChange={(event) => setRole(event.target.value)} required />
-        <button type="submit">{t("save")}</button>
+      <form className="card" onSubmit={(event) => { event.preventDefault(); create.run(() => api("/staff/policies", { method: "POST", body: JSON.stringify({ action, approver_role: role, conditions: {} }) }), load); }}>
+        <p>Who must approve this kind of action.</p>
+        <Field label="Action" help="The kind of change that needs approval.">
+          <select value={action} onChange={(event) => setAction(event.target.value)} required>
+            <option value="">Choose an action</option>
+            {APPROVABLE_ACTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </Field>
+        <Field label="Approver role" help="People with this role can approve it.">
+          <select value={role} onChange={(event) => setRole(event.target.value)} required>
+            <option value="">Choose a role</option>
+            {roles.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </Field>
+        <button type="submit" disabled={create.saving}>{t("save")}</button>
+        <SaveNote status={create.status} />
       </form>
-      {rows.map((row) => <article key={row.id} className="card row"><span>{row.action} · {row.approver_role}</span><button className="danger" type="button" onClick={() => api(`/staff/policies/${row.id}`, { method: "DELETE" }).then(load)}>Delete</button></article>)}
+      <SaveNote status={remove.status} />
+      {rows.map((row) => <article key={row.id} className="card row"><span>{actionName(row.action)} · {row.approver_role}</span><button className="danger" type="button" onClick={() => remove.run(() => api(`/staff/policies/${row.id}`, { method: "DELETE" }), load)}>Delete</button></article>)}
     </div>
   );
 }
 
+const TIMINGS: [string, string][] = [
+  ["0 8 * * 1-5", "Every weekday 8:00"],
+  ["0 8 * * *", "Every day 8:00"],
+  ["0 9 * * 1", "Every Monday 9:00"],
+];
+
 function Schedules() {
   const { t } = useI18n();
   const [rows, setRows] = useState<{ id: string; agent_name: string | null; job_kind: string | null; cron: string; task: string; next_run_at: string }[]>([]);
-  const [cron, setCron] = useState("0 8 * * 1-5");
-  const [agent, setAgent] = useState("orchestrator");
+  const [timing, setTiming] = useState(TIMINGS[0][0]);
+  const [custom, setCustom] = useState("0 8 * * 1-5");
+  const [chosen, setChosen] = useState("");
   const [task, setTask] = useState("");
+  const agents = useEnabledAgents();
+  const agent = chosen || (agents.find((item) => item.name === "orchestrator") || agents[0])?.name || "";
+  const cron = timing === "custom" ? custom : timing;
+  const create = useSave();
+  const remove = useSave();
   function load() { api<typeof rows>("/staff/schedules").then(setRows).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
-      <form className="row" onSubmit={(event: FormEvent) => { event.preventDefault(); api("/staff/schedules", { method: "POST", body: JSON.stringify({ agent_name: agent, cron, task }) }).then(load); }}>
-        <input value={agent} onChange={(event) => setAgent(event.target.value)} />
-        <input value={cron} onChange={(event) => setCron(event.target.value)} />
-        <input placeholder="task" value={task} onChange={(event) => setTask(event.target.value)} />
-        <button type="submit">{t("save")}</button>
+      <form className="card" onSubmit={(event: FormEvent) => { event.preventDefault(); create.run(() => api("/staff/schedules", { method: "POST", body: JSON.stringify({ agent_name: agent, cron, task }) }), load); }}>
+        <Field label="Agent" help="The enabled agent that runs on this schedule.">
+          <select value={agent} onChange={(event) => setChosen(event.target.value)} required>
+            {agents.map((item) => <option key={item.name} value={item.name}>{item.title}</option>)}
+          </select>
+        </Field>
+        <Field label="Timing" help="Times are in the company timezone.">
+          <select value={timing} onChange={(event) => setTiming(event.target.value)}>
+            {TIMINGS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            <option value="custom">Custom cron</option>
+          </select>
+        </Field>
+        {timing === "custom" ? <Field label="Cron expression" help="Minute, hour, day of month, month, day of week."><input value={custom} onChange={(event) => setCustom(event.target.value)} required /></Field> : null}
+        <Field label="Task" help="What the agent should do on each run."><input value={task} onChange={(event) => setTask(event.target.value)} /></Field>
+        <button type="submit" disabled={create.saving || !agent}>{t("save")}</button>
+        <SaveNote status={create.status} />
       </form>
-      {rows.map((row) => <article key={row.id} className="card row"><span>{row.agent_name || row.job_kind} · {row.cron} · {row.next_run_at}</span><button className="danger" type="button" onClick={() => api(`/staff/schedules/${row.id}`, { method: "DELETE" }).then(load)}>Delete</button></article>)}
+      <SaveNote status={remove.status} />
+      {rows.map((row) => <article key={row.id} className="card row"><span>{row.agent_name || row.job_kind} · {TIMINGS.find((item) => item[0] === row.cron)?.[1] || row.cron} · Next run: {row.next_run_at ? localTime(row.next_run_at) : "not scheduled"}{row.task ? ` · ${row.task}` : ""}</span><button className="danger" type="button" onClick={() => remove.run(() => api(`/staff/schedules/${row.id}`, { method: "DELETE" }), load)}>Delete</button></article>)}
     </div>
   );
 }
@@ -151,26 +302,44 @@ function Schedules() {
 function Widgets() {
   const { t } = useI18n();
   const [rows, setRows] = useState<{ id: string; public_key: string; agent_name: string; snippets?: { hosted: string; iframe: string; bubble: string }; identity_secret?: string }[]>([]);
-  const [agent, setAgent] = useState("customer-support");
+  const [chosen, setChosen] = useState("");
   const [origins, setOrigins] = useState("");
+  const agents = useEnabledAgents();
+  const agent = chosen || (agents.find((item) => item.name === "website-assistant") || agents[0])?.name || "";
+  const create = useSave();
   function load() { api<typeof rows>("/staff/widgets").then(setRows).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
-      <form className="row" onSubmit={(event) => { event.preventDefault(); api("/staff/widgets", { method: "POST", body: JSON.stringify({ agent_name: agent, allowed_origins: origins.split(",").map((item) => item.trim()).filter(Boolean) }) }).then((created) => { setRows([created as (typeof rows)[number], ...rows]); }); }}>
-        <input value={agent} onChange={(event) => setAgent(event.target.value)} />
-        <input placeholder="https://shop.example" value={origins} onChange={(event) => setOrigins(event.target.value)} />
-        <button type="submit">{t("save")}</button>
+      <form className="card" onSubmit={(event) => { event.preventDefault(); create.run(() => api("/staff/widgets", { method: "POST", body: JSON.stringify({ agent_name: agent, allowed_origins: origins.split(",").map((item) => item.trim()).filter(Boolean) }) }), (created) => { setRows((current) => [created as (typeof rows)[number], ...current]); }); }}>
+        <Field label="Agent" help="The enabled agent that answers in this widget.">
+          <select value={agent} onChange={(event) => setChosen(event.target.value)} required>
+            {agents.map((item) => <option key={item.name} value={item.name}>{item.title}</option>)}
+          </select>
+        </Field>
+        <Field label="Allowed website(s)" help="Sites that may show the widget, comma-separated."><input placeholder="https://shop.example" value={origins} onChange={(event) => setOrigins(event.target.value)} /></Field>
+        <button type="submit" disabled={create.saving || !agent}>{t("save")}</button>
+        <SaveNote status={create.status} />
       </form>
       {rows.map((row) => (
         <article key={row.id} className="card">
           <strong>{row.public_key}</strong> · {row.agent_name}
           {row.identity_secret ? <p>Secret: {row.identity_secret}</p> : null}
-          {row.snippets ? <pre>{row.snippets.hosted + "\n" + row.snippets.iframe + "\n" + row.snippets.bubble}</pre> : null}
-          <button type="button" onClick={() => api(`/staff/widgets/${row.id}`, { method: "PATCH", body: JSON.stringify({ rotate_identity_secret: true }) }).then(load)}>Rotate secret</button>
+          <RotateSecret id={row.id} onSaved={load} />
           <WidgetSettings row={row as WidgetRow} onSaved={load} />
         </article>
       ))}
+    </div>
+  );
+}
+
+function RotateSecret({ id, onSaved }: { id: string; onSaved: () => void }) {
+  const { status, saving, run } = useSave();
+  return (
+    <div style={{ margin: "10px 0" }}>
+      <button type="button" disabled={saving} onClick={() => run(() => api(`/staff/widgets/${id}`, { method: "PATCH", body: JSON.stringify({ rotate_identity_secret: true }) }), onSaved)}>Rotate identity secret (for signed-in visitors)</button>
+      <SaveNote status={status} />
+      <small style={helpStyle}>Replaces the secret your site uses to sign in visitors.</small>
     </div>
   );
 }
@@ -190,6 +359,7 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
     customer_signin: !!row.customer_signin, handoff_mode: row.handoff_mode || "team", handoff_email: row.handoff_email || "",
   });
   const [copied, setCopied] = useState(false);
+  const { status, saving, run } = useSave();
   const set = (patch: Partial<typeof f>) => setF({ ...f, ...patch });
   const bubble = row.snippets?.bubble || "";
   const snippet = f.display_mode === "inline"
@@ -197,7 +367,7 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
     : bubble;
   function save(event: React.FormEvent) {
     event.preventDefault();
-    api(`/staff/widgets/${row.id}`, {
+    run(() => api(`/staff/widgets/${row.id}`, {
       method: "PATCH",
       body: JSON.stringify({
         greeting: f.greeting, display_mode: f.display_mode, launcher_label: f.launcher_label, teaser_text: f.teaser_text,
@@ -205,23 +375,23 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
         handoff_mode: f.handoff_mode, handoff_email: f.handoff_email,
         branding: { logo: f.logo, position: f.position, colors: { primary: f.primary } },
       }),
-    }).then(onSaved);
+    }), onSaved);
   }
   return (
     <form className="cards" onSubmit={save}>
-      <label>Greeting <input value={f.greeting} onChange={(e) => set({ greeting: e.target.value })} /></label>
-      <label>Primary color <input type="color" value={f.primary} onChange={(e) => set({ primary: e.target.value })} /></label>
-      <label>Logo URL <input value={f.logo} onChange={(e) => set({ logo: e.target.value })} /></label>
-      <label>Position <select value={f.position} onChange={(e) => set({ position: e.target.value })}><option value="right">Right</option><option value="left">Left</option></select></label>
-      <label>Display mode <select value={f.display_mode} onChange={(e) => set({ display_mode: e.target.value })}><option value="bubble">Bubble</option><option value="panel">Panel</option><option value="inline">Inline</option></select></label>
-      <label>Launcher label <input maxLength={30} value={f.launcher_label} onChange={(e) => set({ launcher_label: e.target.value })} /></label>
-      <label>Teaser text <input maxLength={120} value={f.teaser_text} onChange={(e) => set({ teaser_text: e.target.value })} /></label>
-      <label><input type="checkbox" checked={f.auto_open} onChange={(e) => set({ auto_open: e.target.checked })} /> Auto-open</label>
-      <label>Auto-open delay (s) <input type="number" min={0} max={600} value={f.auto_open_delay} onChange={(e) => set({ auto_open_delay: Number(e.target.value) })} /></label>
-      <label><input type="checkbox" checked={f.customer_signin} onChange={(e) => set({ customer_signin: e.target.checked })} /> Customer sign-in</label>
-      <label>Handoff mode <select value={f.handoff_mode} onChange={(e) => set({ handoff_mode: e.target.value })}><option value="team">Team</option><option value="notify">Notify</option></select></label>
-      <label>Handoff email <input type="email" value={f.handoff_email} onChange={(e) => set({ handoff_email: e.target.value })} /></label>
-      <button type="submit">{t("save")}</button>
+      <Field label="Greeting" help="First message visitors see."><input value={f.greeting} onChange={(e) => set({ greeting: e.target.value })} /></Field>
+      <Field label="Primary color" help="Color of the launcher button."><input type="color" value={f.primary} onChange={(e) => set({ primary: e.target.value })} /></Field>
+      <Field label="Logo URL" help="Web address of your logo image."><input value={f.logo} onChange={(e) => set({ logo: e.target.value })} /></Field>
+      <Field label="Position" help="Side of the page where the widget sits."><select value={f.position} onChange={(e) => set({ position: e.target.value })}><option value="right">Right</option><option value="left">Left</option></select></Field>
+      <Field label="Display mode" help="Floating bubble, side panel, or inside your page."><select value={f.display_mode} onChange={(e) => set({ display_mode: e.target.value })}><option value="bubble">Bubble</option><option value="panel">Panel</option><option value="inline">Inline</option></select></Field>
+      <Field label="Launcher label" help="Optional text on the launcher button."><input maxLength={30} value={f.launcher_label} onChange={(e) => set({ launcher_label: e.target.value })} /></Field>
+      <Field label="Teaser text" help="Short invitation shown next to the bubble."><input maxLength={120} value={f.teaser_text} onChange={(e) => set({ teaser_text: e.target.value })} /></Field>
+      <Field label="Auto-open" help="Open the chat by itself once per visit."><input type="checkbox" style={checkStyle} checked={f.auto_open} onChange={(e) => set({ auto_open: e.target.checked })} /></Field>
+      <Field label="Auto-open delay (s)" help="Seconds to wait before opening."><input type="number" min={0} max={600} value={f.auto_open_delay} onChange={(e) => set({ auto_open_delay: Number(e.target.value) })} /></Field>
+      <Field label="Customer sign-in" help="Let visitors sign in as customers."><input type="checkbox" style={checkStyle} checked={f.customer_signin} onChange={(e) => set({ customer_signin: e.target.checked })} /></Field>
+      <Field label="Handoff mode" help="What happens when a person is needed."><select value={f.handoff_mode} onChange={(e) => set({ handoff_mode: e.target.value })}><option value="team">Team</option><option value="notify">Notify</option></select></Field>
+      <Field label="Handoff email" help="Address that receives handoff messages."><input type="email" value={f.handoff_email} onChange={(e) => set({ handoff_email: e.target.value })} /></Field>
+      <div><button type="submit" disabled={saving}>{t("save")}</button><SaveNote status={status} /></div>
       {bubble ? (
         <>
           <pre>{snippet}</pre>
