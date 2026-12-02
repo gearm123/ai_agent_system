@@ -120,6 +120,15 @@ tr:last-child td { border-bottom: 0; }
 .chat-account a { text-decoration: none; color: inherit; padding: 8px 10px; border-radius: 8px; }
 .chat-account a:hover { background: #f3f3f1; }
 .chat-back { display: none; }
+.embed-frame { display: flex; height: 100vh; height: 100dvh; width: 100%; overflow: hidden; }
+.chat-app.embedded { height: 100%; }
+@media (max-width: 720px) {
+  .chat-app.embedded.pane-list .chat-stage { display: none; }
+  .chat-app.embedded.pane-thread .chat-history { display: none; }
+  .chat-app.embedded.pane-thread .chat-back { display: inline-flex; background: transparent; color: #444; padding: 4px 8px; }
+  .chat-app.embedded .chat-history { width: 100%; border: 0; }
+  .chat-app.embedded .chat-column { padding: 0 12px; }
+}
 .chat-toolbar { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .chat-agent { border: 0; background: transparent; color: #1c1c1c; font-size: 14px; font-weight: 560; padding: 4px 2px; max-width: min(280px, 100%); }
 .chat-name { flex: 1; min-width: 140px; max-width: 280px; border: 1px solid #e6e6e6; border-radius: 10px; padding: 6px 10px; font: inherit; font-size: 13.5px; background: #fff; color: #1c1c1c; }

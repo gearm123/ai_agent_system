@@ -23,5 +23,5 @@ export function Embed() {
 
   if (error) return <p className="error">{error}</p>;
   if (!ready) return null;
-  return <Chat embedded />;
+  return <div className="embed-frame"><Chat embedded /></div>;
 }

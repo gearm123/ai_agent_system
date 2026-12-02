@@ -323,8 +323,8 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   }
 
   return (
-    <div className={embedded ? "panel" : "chat-app pane-" + pane}>
-      {embedded ? null : (
+    <div className={"chat-app pane-" + pane + (embedded ? " embedded" : "")}>
+      {(
         <aside className="chat-history">
           <button className="chat-new" type="button" onClick={startChat} disabled={creating || sending}>
             <ComposeIcon />
@@ -347,7 +347,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
       <section className="chat-stage">
         <div className="chat-column">
           <div className="chat-toolbar">
-            {embedded ? null : <button className="chat-back" type="button" onClick={() => setPane("list")}>{t("threads")}</button>}
+<button className="chat-back" type="button" onClick={() => setPane("list")}>{t("threads")}</button>
             {embedded ? null : <select className="chat-agent" aria-label={t("agent")} value={agent} disabled={!agent || sending || switching} onChange={(event) => chooseAgent(event.target.value)}>
               {agents.map((item) => <option key={item.name} value={item.name}>{item.title}</option>)}
             </select>}
