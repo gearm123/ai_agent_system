@@ -7,6 +7,7 @@ import { Inbox } from "./pages/Inbox";
 import { Reports } from "./pages/Reports";
 import { Admin } from "./pages/Admin";
 import { Embed } from "./pages/Embed";
+import { DatingDrafts } from "./pages/DatingDrafts";
 
 export function App() {
   return (
@@ -20,6 +21,7 @@ export function App() {
         <Route path="/approvals/:approvalId" element={<Approvals />} />
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/reports" element={<Reports />} />
+        <Route path="/drafts" element={<DatingDrafts />} />
         <Route path="/admin/:page" element={<AdminRoute />} />
       </Route>
     </Routes>

@@ -43,5 +43,6 @@ export interface Me {
   platform_admin: boolean;
   companies: { id: string; name: string }[];
   sections: string[];
+  dating_drafts?: boolean;
   branding: { name: string; logo: string; colors: Record<string, string> };
 }

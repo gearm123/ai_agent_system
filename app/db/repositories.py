@@ -13,6 +13,7 @@ from app.db.models import (
     AgentRun,
     Approval,
     Conversation,
+    Draft,
     Customer,
     CustomerAgent,
     CustomerConnection,
@@ -231,6 +232,7 @@ async def erase_conversations(session: AsyncSession, ids: list[str]) -> int:
     await session.execute(delete(GeminiCall).where(GeminiCall.conversation_id.in_(ids)))
     await session.execute(delete(ToolCallRecord).where(ToolCallRecord.conversation_id.in_(ids)))
     await session.execute(delete(RunEvent).where(RunEvent.conversation_id.in_(ids)))
+    await session.execute(delete(Draft).where(Draft.conversation_id.in_(ids)))
     await session.execute(delete(Message).where(Message.conversation_id.in_(ids)))
     await session.execute(
         delete(Approval).where(

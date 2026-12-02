@@ -10,11 +10,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.drafts import AGENT, kind_of
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
 from app.core.runner import run_agent
-from app.db.models import CompanyKey, Conversation, User
-from app.db.repositories import create_conversation, customer_agent_names
+from app.db.models import CompanyKey, Conversation, Draft, User
+from app.db.repositories import create_conversation, customer_agent_names, list_messages
 from app.deps import Actor, get_session, identify
 from app.staff.access import PLATFORM_ROLE
 from app.tools.input_documents import IMAGE_MAX_BYTES
@@ -71,6 +72,9 @@ class AssistIn(BaseModel):
     request: str = Field(default="Suggest a reply", max_length=4000)
     image_png_base64: str | None = None
     text: str | None = Field(default=None, max_length=20_000)
+    create_draft: bool = False
+    her_name: str = Field(default="", max_length=200)
+    her_last_messages: str | None = Field(default=None, max_length=20_000)
 
 
 def _image(data: str) -> list[dict]:
@@ -133,6 +137,8 @@ async def assist(
         message = f"{message}\n\n{body.text.strip()}"
     host = body.thread_key.split("://", 1)[-1].split("/", 1)[0]
     message = f"Platform: {host}\n{message}"
+    queue = body.create_draft and body.agent == AGENT
+    first = queue and not await list_messages(session, conversation.id)
     result = await run_agent(
         session=session,
         agent=agent,
@@ -149,4 +155,21 @@ async def assist(
         context={},
         trigger="chat",
     )
-    return {"conversation_id": result.conversation_id, "reply": result.reply}
+    answer = {"conversation_id": result.conversation_id, "reply": result.reply}
+    kind = kind_of(result.reply, first) if queue and result.status == "completed" else None
+    if kind:
+        draft = Draft(
+            company_id=customer_id,
+            user_id=user_id,
+            conversation_id=result.conversation_id,
+            thread_key=body.thread_key,
+            platform=host[:200],
+            her_name=body.her_name.strip(),
+            her_last_messages=body.text or "" if body.her_last_messages is None else body.her_last_messages,
+            draft_text=result.reply.strip(),
+            kind=kind,
+        )
+        session.add(draft)
+        await session.commit()
+        answer["draft_id"] = draft.id
+    return answer

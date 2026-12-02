@@ -1,0 +1,90 @@
+import { useEffect, useState } from "react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+
+interface Draft {
+  id: string;
+  thread_key: string;
+  platform: string;
+  her_name: string;
+  her_last_messages: string;
+  draft_text: string;
+  kind: "reply" | "opener" | "your_move" | "her_move" | "let_go";
+}
+
+export function DatingDrafts() {
+  const { t } = useI18n();
+  const [rows, setRows] = useState<Draft[] | null>(null);
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [error, setError] = useState("");
+
+  function load() {
+    api<Draft[]>("/staff/drafts").then(setRows).catch((reason: Error) => setError(reason.message));
+  }
+
+  useEffect(() => {
+    load();
+    const timer = window.setInterval(load, 10000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  function decide(id: string, path: "approve" | "skip", body?: unknown) {
+    setError("");
+    api(`/staff/drafts/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined })
+      .then(load)
+      .catch((reason: Error) => setError(reason.message));
+  }
+
+  const matches = new Map<string, Draft[]>();
+  for (const row of rows || []) matches.set(row.thread_key, [...(matches.get(row.thread_key) || []), row]);
+
+  return (
+    <div className="page">
+      <h2>{t("datingDrafts")}</h2>
+      {error ? <p className="error">{error}</p> : null}
+      {rows && rows.length === 0 ? <p className="empty">{t("emptyDrafts")}</p> : null}
+      <div className="cards">
+        {Array.from(matches.entries()).map(([thread, drafts]) => {
+          const latest = drafts[drafts.length - 1];
+          const name = [...drafts].reverse().find((row) => row.her_name)?.her_name || thread;
+          return (
+            <article key={thread} className="card">
+              <strong dir="auto">{name}</strong>
+              <p>{latest.platform}</p>
+              {drafts.map((row) => {
+                const text = edits[row.id] ?? row.draft_text;
+                const sendable = row.kind === "reply" || row.kind === "opener";
+                return (
+                  <div key={row.id}>
+                    {row.her_last_messages ? (
+                      <>
+                        <p>{t("herMessages")}</p>
+                        <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>{row.her_last_messages}</p>
+                      </>
+                    ) : null}
+                    {sendable ? (
+                      <>
+                        <label>{t("draft")}
+                          <textarea dir="auto" rows={3} value={text} onChange={(event) => setEdits((current) => ({ ...current, [row.id]: event.target.value }))} />
+                        </label>
+                        <div className="row">
+                          <button type="button" disabled={!text.trim()} onClick={() => decide(row.id, "approve", { draft_text: text })}>{t("approve")}</button>
+                          <button className="ghost" type="button" onClick={() => decide(row.id, "skip")}>{t("skip")}</button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="row">
+                        <span dir="auto">{t(`kind_${row.kind}` as "kind_your_move")}: {row.draft_text.replace(/^[^:]*:\s*/, "")}</span>
+                        <button className="ghost" type="button" onClick={() => decide(row.id, "skip")}>{t("dismiss")}</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

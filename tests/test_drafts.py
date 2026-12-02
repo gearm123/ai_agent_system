@@ -1,0 +1,76 @@
+"""The drafts queue: an automation fills it with a personal key, only its user decides."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.companies.keys import issue_key
+from app.db.models import User
+from app.db.repositories import save_customer
+from tests.fakes import FakeGemini, text_response
+
+
+async def _users(application, agents=("dating-coach",)):
+    keys = {}
+    async with application.state.session_factory() as session:
+        await save_customer(session, customer_id="mine", name="Mine", agents=list(agents), sources=["uploads"])
+        for name in ("gil", "other"):
+            session.add(User(id=name, customer_id="mine", name=name, role="admin", email=f"{name}@mine.test", active=True, allowed_agents=[]))
+        await session.commit()
+        for name in ("gil", "other"):
+            company = {"X-API-Key": await issue_key(session, "mine", name)}
+            personal = {"X-API-Key": await issue_key(session, "mine", name, personal=True)}
+            keys[name] = (company, personal)
+    return keys
+
+
+@pytest.mark.asyncio
+async def test_a_draft_is_created_approved_and_sent_only_by_its_user(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("מה שלומך?"), text_response("✋ Let it go: no interest")])
+    keys = await _users(application)
+    company, personal = keys["gil"]
+    other_company, other = keys["other"]
+    thread = "tinder.com/chat/1"
+
+    first = await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True, "her_name": "Noa", "text": "היי"})
+    second = await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True})
+    reply_id, info_id = first.json()["draft_id"], second.json()["draft_id"]
+
+    pending = (await client.get("/staff/drafts", headers=company)).json()
+    assert [(row["id"], row["kind"]) for row in pending] == [(reply_id, "opener"), (info_id, "let_go")]
+    assert pending[0]["her_name"] == "Noa" and pending[0]["platform"] == "tinder.com" and pending[0]["her_last_messages"] == "היי"
+
+    # Another user sees and touches nothing, and a personal key cannot approve.
+    assert (await client.get("/staff/drafts", headers=other_company)).json() == []
+    assert (await client.get("/drafts?status=pending", headers=other)).json() == []
+    assert (await client.post(f"/staff/drafts/{reply_id}/approve", headers=other_company, json={"draft_text": "x"})).status_code == 404
+    assert (await client.post(f"/drafts/{reply_id}/stale", headers=other)).status_code == 404
+    assert (await client.post("/drafts", headers=other, json={"thread_key": thread, "draft_text": "x"})).status_code == 404
+    stolen = {"thread_key": thread, "draft_text": "x", "conversation_id": first.json()["conversation_id"]}
+    assert (await client.post("/drafts", headers=other, json=stolen)).status_code == 404
+    assert (await client.get("/staff/drafts", headers=personal)).status_code == 403
+    assert (await client.post(f"/staff/drafts/{reply_id}/approve", headers=personal, json={"draft_text": "x"})).status_code == 403
+
+    assert (await client.post(f"/drafts/{reply_id}/sent", headers=personal)).status_code == 409
+    assert (await client.post(f"/staff/drafts/{info_id}/approve", headers=company, json={"draft_text": "x"})).status_code == 400
+    assert (await client.post(f"/staff/drafts/{info_id}/skip", headers=company)).json()["status"] == "skipped"
+    assert (await client.post(f"/staff/drafts/{reply_id}/approve", headers=company, json={"draft_text": "ערוך"})).status_code == 200
+
+    approved = (await client.get("/drafts?status=approved", headers=personal)).json()
+    assert [(row["id"], row["draft_text"]) for row in approved] == [(reply_id, "ערוך")]
+    assert (await client.post(f"/drafts/{reply_id}/sent", headers=personal)).json()["status"] == "sent"
+    assert (await client.post(f"/drafts/{reply_id}/stale", headers=personal)).status_code == 409
+
+    made = await client.post("/drafts", headers=personal, json={"thread_key": thread, "draft_text": "עוד"})
+    assert made.status_code == 200 and made.json()["status"] == "pending" and made.json()["conversation_id"] == first.json()["conversation_id"]
+    assert (await client.post(f"/drafts/{made.json()['id']}/stale", headers=personal)).json()["status"] == "stale"
+
+
+@pytest.mark.asyncio
+async def test_drafts_need_the_dating_coach(api):
+    client, application = api
+    keys = await _users(application, agents=("office-assistant",))
+    company, personal = keys["gil"]
+    assert (await client.get("/drafts", headers=personal)).status_code == 403
+    assert (await client.get("/staff/drafts", headers=company)).status_code == 403

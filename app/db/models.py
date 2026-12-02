@@ -317,6 +317,27 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Draft(Base):
+    """A dating-coach message waiting for its user to approve it before the automation sends it."""
+
+    __tablename__ = "drafts"
+    __table_args__ = (Index("ix_drafts_owner_status", "company_id", "user_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"))
+    user_id: Mapped[str] = mapped_column(String(200))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    thread_key: Mapped[str] = mapped_column(String(500))
+    platform: Mapped[str] = mapped_column(String(200), default="")
+    her_name: Mapped[str] = mapped_column(String(200), default="")
+    her_last_messages: Mapped[str] = mapped_column(Text, default="")
+    draft_text: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class MemoryNote(Base):
     __tablename__ = "memory_notes"
     __table_args__ = (Index("ix_memory_notes_agent_user", "agent_name", "user_id"),)

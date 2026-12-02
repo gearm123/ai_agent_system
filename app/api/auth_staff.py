@@ -132,7 +132,11 @@ async def profile(session: AsyncSession, request: Request) -> dict:
     if actor.platform_admin:
         result = await session.execute(select(Customer).order_by(Customer.name))
         companies = [{"id": row.id, "name": row.name} for row in result.scalars()]
+    sections = await sections_for(session, user, actor.customer_id or None)
+    from app.api.drafts import uses_drafts
+
     return {
+        "dating_drafts": company is not None and "chat" in sections and await uses_drafts(session, user, company.id),
         "user": {
             "id": user.id,
             "name": user.name,
@@ -144,7 +148,7 @@ async def profile(session: AsyncSession, request: Request) -> dict:
         else {"id": company.id, "name": company.name, "logo": branding["logo"], "colors": branding["colors"]},
         "platform_admin": actor.platform_admin,
         "companies": companies,
-        "sections": await sections_for(session, user, actor.customer_id or None),
+        "sections": sections,
         "branding": branding,
     }
 
