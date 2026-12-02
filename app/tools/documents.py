@@ -7,8 +7,11 @@ from typing import Any
 
 import pandas as pd
 from docx import Document
+from docx.oxml.ns import qn
 from openpyxl import load_workbook
 from pypdf import PdfReader
+
+_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 
 
 def extract_pdf_text(data: bytes) -> str:
@@ -29,8 +32,32 @@ def extract_pdf_tables(data: bytes) -> dict[str, Any]:
 
 
 def extract_docx_text(data: bytes) -> str:
-    document = Document(io.BytesIO(data))
-    return "\n".join(paragraph.text for paragraph in document.paragraphs).strip()
+    body = Document(io.BytesIO(data)).element.body
+    # Walk the XML: document.paragraphs skips content controls (w:sdt) and tables.
+    paragraphs = (node for node in body.iter(qn("w:p")) if not _in_fallback(node))
+    return "\n".join(_paragraph_text(node) for node in paragraphs).strip()
+
+
+def _paragraph_text(element: Any) -> str:
+    parts: list[str] = []
+    for child in element:
+        if child.tag in {qn("w:p"), _FALLBACK, qn("w:moveFrom")}:
+            continue  # nested paragraphs get their own line; the others repeat text
+        if child.tag == qn("w:t"):
+            parts.append(child.text or "")
+        elif child.tag in {qn("w:tab"), qn("w:ptab")} and element.tag == qn("w:r"):
+            parts.append("\t")
+        elif child.tag == qn("w:cr") or (child.tag == qn("w:br") and child.get(qn("w:type")) in {None, "textWrapping"}):
+            parts.append("\n")
+        elif child.tag == qn("w:noBreakHyphen"):
+            parts.append("-")
+        else:
+            parts.append(_paragraph_text(child))
+    return "".join(parts)
+
+
+def _in_fallback(element: Any) -> bool:
+    return any(parent.tag == _FALLBACK for parent in element.iterancestors())
 
 
 def extract_spreadsheet(data: bytes, sheet: str | None = None, max_rows: int = 200) -> dict[str, Any]:
