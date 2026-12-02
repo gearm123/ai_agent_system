@@ -32,7 +32,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   const [creating, setCreating] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [pending, setPending] = useState("");
-  const [pane, setPane] = useState<"list" | "thread">(() => (window.matchMedia("(max-width: 800px)").matches ? "list" : "thread"));
+  const [pane, setPane] = useState<"list" | "thread">(() => (!embedded && window.matchMedia("(max-width: 800px)").matches ? "list" : "thread"));
   const bottom = useRef<HTMLDivElement>(null);
 
   const agentRef = useRef("");
