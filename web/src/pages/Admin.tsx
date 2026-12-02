@@ -59,7 +59,35 @@ function Users() {
           <button className="ghost" type="button" onClick={() => api(`/staff/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ active: !user.active }) }).then(load)}>{user.active ? "Deactivate" : "Activate"}</button>
         </article>
       ))}
+      <AccessKeys />
     </div>
+  );
+}
+
+function AccessKeys() {
+  const [keys, setKeys] = useState<{ id: string; prefix: string; created_at: string }[]>([]);
+  const [created, setCreated] = useState("");
+  const [error, setError] = useState("");
+  function load() { api<typeof keys>("/staff/access-keys").then(setKeys).catch((reason: Error) => setError(reason.message)); }
+  useEffect(load, []);
+  function act(path: string, method: string) {
+    setError("");
+    api<{ key?: string }>(path, { method }).then((result) => { setCreated(result.key || ""); load(); }).catch((reason: Error) => setError(reason.message));
+  }
+  return (
+    <section className="card">
+      <strong>Access keys</strong>
+      <small style={helpStyle}>A personal key acts as you in this company. Keep it private.</small>
+      <button type="button" onClick={() => act("/staff/access-keys", "POST")}>Create access key</button>
+      {created ? <><CopyBox label="New key (shown only once)" value={created} /></> : null}
+      {error ? <p role="alert">{error}</p> : null}
+      {keys.map((item) => (
+        <div key={item.id} className="row">
+          <span>{item.prefix}… · created {localTime(item.created_at)}</span>
+          <button className="ghost" type="button" onClick={() => act(`/staff/access-keys/${item.id}`, "DELETE")}>Revoke</button>
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -102,7 +130,7 @@ function Tags({ label, items }: { label: string; items?: string[] }) {
   return <div style={{ marginTop: 8 }}><small style={{ color: "#777", marginInlineEnd: 8 }}>{label}</small>{items.map((item) => <span key={item} style={tagStyle}>{item}</span>)}</div>;
 }
 
-type AgentRow = { name: string; title: string; description?: string; enabled: boolean; model: string | null; tools: string[]; data_sources?: string[]; instructions: string };
+type AgentRow = { name: string; title: string; description?: string; enabled: boolean; model: string | null; tools: string[]; data_sources?: string[]; instructions: string; playbook?: string };
 
 function useEnabledAgents() {
   const [agents, setAgents] = useState<AgentRow[]>([]);
@@ -118,6 +146,19 @@ function Agents() {
     <div className="cards">
       {rows.map((row) => <AgentCard key={row.name} row={row} onSaved={load} />)}
     </div>
+  );
+}
+
+function Playbook({ initial }: { initial: string }) {
+  const [text, setText] = useState(initial);
+  const { status, saving, run } = useSave();
+  return (
+    <form style={{ marginTop: 8 }} onSubmit={(event) => { event.preventDefault(); run(() => api("/staff/agents/dating-coach/playbook", { method: "PUT", body: JSON.stringify({ playbook: text }) })); }}>
+      <label>Playbook<textarea rows={10} maxLength={20000} dir="auto" style={{ width: "100%" }} value={text} onChange={(event) => setText(event.target.value)} /></label>
+      <button type="submit" disabled={saving}>Save</button>
+      <SaveNote status={status} />
+      <small style={helpStyle}>How the coach should approach conversations and in what style.</small>
+    </form>
   );
 }
 
@@ -141,6 +182,7 @@ function AgentCard({ row, onSaved }: { row: AgentRow; onSaved: () => void }) {
       </div>
       <button className="ghost" type="button" onClick={() => setOpen(!open)}>{open ? "Hide instructions" : "View instructions"}</button>
       {open ? <pre>{row.instructions}</pre> : null}
+      {row.name === "dating-coach" && row.enabled ? <Playbook initial={row.playbook || ""} /> : null}
     </article>
   );
 }

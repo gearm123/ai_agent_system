@@ -122,6 +122,7 @@ class CustomerConfig(Base):
     embed_origins: Mapped[list | None] = mapped_column(JSON, nullable=True)
     embed_secret_enc: Mapped[str] = mapped_column(Text, default="")
     embed_agent: Mapped[str] = mapped_column(String(100), default="")
+    dating_playbook: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class Widget(Base):
@@ -209,6 +210,7 @@ class CompanyKey(Base):
     user_id: Mapped[str] = mapped_column(String(200))
     key_hash: Mapped[str] = mapped_column(String(64), unique=True)
     prefix: Mapped[str] = mapped_column(String(12))
+    personal: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -242,6 +244,7 @@ class Conversation(Base):
         Index("ix_conversations_agent_user", "agent_name", "user_id"),
         Index("ix_conversations_handoff", "customer_id", "handled_by"),
         Index("ix_conversations_parent", "parent_conversation_id"),
+        Index("uq_conversations_thread", "customer_id", "user_id", "thread_key", unique=True),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -253,6 +256,7 @@ class Conversation(Base):
     status: Mapped[str] = mapped_column(String(20), default="open")
     channel: Mapped[str] = mapped_column(String(20), default="web")
     channel_address: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    thread_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     handled_by: Mapped[str] = mapped_column(String(20), default="agent")
     assigned_to: Mapped[str | None] = mapped_column(String(200), nullable=True)
     escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -322,6 +326,7 @@ class MemoryNote(Base):
     agent_name: Mapped[str] = mapped_column(ForeignKey("agents.name"), index=True)
     user_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     content: Mapped[str] = mapped_column(Text)
+    key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     source: Mapped[str] = mapped_column(String(20), default="agent")
     created_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -21,7 +21,7 @@ async def find_key(session: AsyncSession, raw_key: str) -> CompanyKey | None:
     return result.scalar_one_or_none()
 
 
-async def issue_key(session: AsyncSession, customer_id: str, user_id: str) -> str:
+async def issue_key(session: AsyncSession, customer_id: str, user_id: str, *, personal: bool = False) -> str:
     raw = "ck_" + secrets.token_urlsafe(32)
     session.add(
         CompanyKey(
@@ -30,6 +30,7 @@ async def issue_key(session: AsyncSession, customer_id: str, user_id: str) -> st
             user_id=user_id.strip(),
             key_hash=hash_key(raw),
             prefix=raw[:8],
+            personal=personal,
             created_at=utcnow(),
         )
     )

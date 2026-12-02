@@ -16,6 +16,9 @@ from app.knowledge.access import DATA_SOURCES
 
 _ORCHESTRATOR_FILE = Path(__file__).resolve().parents[2] / "agents" / "definitions" / "orchestrator.yaml"
 
+# Enabled only when someone chooses them: never part of "all agents", and the orchestrator does not delegate to them.
+OPT_IN_AGENTS = ("dating-coach",)
+
 _DISPLAY = {
     "office-assistant": (
         "Office assistant",
@@ -65,6 +68,11 @@ _DISPLAY = {
         "Admin assistant",
         "Helps a company's admins work with their own system's records through the company API, and answers from the company's website.",
     ),
+    "dating-coach": (
+        "Dating coach",
+        "Personal helper for dating apps: understands conversations, follows the user's own guidelines and style, "
+        "keeps a card per match, suggests replies the user sends themselves, and flags when it's the user's move.",
+    ),
     "contract-assistant": (
         "Contract assistant",
         "Summarizes contracts, extracts dates and terms, flags unusual clauses, and creates renewal reminders.",
@@ -87,6 +95,7 @@ _LIMITS: dict[str, tuple[int, AgentPermissions]] = {
     "contract-assistant": (8, AgentPermissions(drive_folders=["Contracts", "Drafts"])),
     "website-assistant": (6, AgentPermissions()),
     "admin-assistant": (8, AgentPermissions()),
+    "dating-coach": (6, AgentPermissions()),
 }
 
 
@@ -106,7 +115,8 @@ def _configs() -> dict[str, dict]:
 
 def _limits(name: str, config: dict) -> tuple[int, AgentPermissions]:
     if name == "orchestrator":
-        return int(config["max_steps"]), AgentPermissions(delegate_agents=list(AGENT_CONFIGS))
+        delegates = [target for target in AGENT_CONFIGS if target not in OPT_IN_AGENTS]
+        return int(config["max_steps"]), AgentPermissions(delegate_agents=delegates)
     return _LIMITS[name]
 
 

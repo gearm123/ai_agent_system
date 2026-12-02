@@ -131,6 +131,10 @@ class ScheduleIn(BaseModel):
     enabled: bool = True
 
 
+class PlaybookIn(BaseModel):
+    playbook: str = Field(max_length=20_000)
+
+
 class CompanyIn(BaseModel):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
@@ -1181,10 +1185,13 @@ async def staff_quick_setup(
 async def staff_agent_admin(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
     actor, _user = await _ready(request, session, "admin")
     enabled = set(await customer_agent_names(session, actor.customer_id) or [])
+    config = await session.get(CustomerConfig, actor.customer_id) if actor.customer_id else None
     listed = []
     for agent in request.app.state.agents.values():
+        extra = {"playbook": (config.dating_playbook if config else "") or ""} if agent.name == "dating-coach" else {}
         listed.append(
             {
+                **extra,
                 "name": agent.name,
                 "title": agent.title,
                 "description": agent.description,
@@ -1197,6 +1204,20 @@ async def staff_agent_admin(request: Request, session: AsyncSession = Depends(ge
             }
         )
     return listed
+
+
+@router.put("/staff/agents/dating-coach/playbook")
+async def staff_save_playbook(body: PlaybookIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor, _user = await _ready(request, session, "admin")
+    if "dating-coach" not in (await customer_agent_names(session, actor.customer_id) or []):
+        raise HTTPException(status_code=400, detail="The dating coach is not enabled for this company.")
+    config = await session.get(CustomerConfig, actor.customer_id)
+    if config is None:
+        config = CustomerConfig(customer_id=actor.customer_id)
+        session.add(config)
+    config.dating_playbook = body.playbook.strip()
+    await session.commit()
+    return {"playbook": config.dating_playbook}
 
 
 @router.put("/staff/agents/{agent_name}")

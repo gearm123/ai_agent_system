@@ -33,6 +33,12 @@ async def get_session(request: Request):
             raise
 
 
+def allow_personal_key(endpoint):
+    """Mark an endpoint that uses ``identify`` as open to personal access keys. /assist reads its key itself."""
+    endpoint.personal_key_allowed = True
+    return endpoint
+
+
 async def identify(
     request: Request,
     session: AsyncSession = Depends(get_session),
@@ -48,6 +54,8 @@ async def identify(
         row = await find_key(session, x_api_key)
         if row is None:
             raise HTTPException(status_code=401, detail="Invalid API key.")
+        if row.personal and not getattr(request.scope.get("endpoint"), "personal_key_allowed", False):
+            raise HTTPException(status_code=403, detail="A personal access key cannot use this endpoint.")
         actor = Actor(customer_id=row.customer_id, user_id=row.user_id, via="key")
         request.state.actor = actor
         request.state.staff_session = None

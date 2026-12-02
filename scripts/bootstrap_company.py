@@ -16,6 +16,7 @@ import os
 
 from sqlalchemy import select
 
+from app.agents.loader import OPT_IN_AGENTS
 from app.config import get_settings
 from app.db.models import Agent, Customer, User
 from app.db.repositories import save_customer, sync_agents
@@ -36,7 +37,7 @@ async def main() -> None:
     async with factory() as session:
         await sync_agents(session)
         if await session.get(Customer, company_id) is None:
-            agents = list((await session.execute(select(Agent.name))).scalars())
+            agents = [agent for agent in (await session.execute(select(Agent.name))).scalars() if agent not in OPT_IN_AGENTS]
             await save_customer(session, customer_id=company_id, name=name, agents=agents, sources=list(DATA_SOURCES))
             await session.commit()
             print(f"Created company {company_id}.")

@@ -53,7 +53,7 @@ from app.knowledge.catalog import sources_section
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
-from app.db.models import AgentRun, Conversation, User, utcnow
+from app.db.models import AgentRun, Conversation, CustomerConfig, User, utcnow
 from app.db.repositories import (
     add_message,
     create_conversation,
@@ -185,6 +185,10 @@ async def run_agent(
     company = await load_company(session, settings, customer_id)
     bound = overlay(settings, company)
     company_token = current_company.set(company)
+    playbook = ""
+    if agent.name == "dating-coach":
+        config = await session.get(CustomerConfig, customer_id)
+        playbook = (config.dating_playbook if config else "") or ""
     tool_names = without_unindexed_knowledge(
         visible_tools(agent, sources, records=records_enabled(bound)),
         await sources_with_embeddings(session, customer_id, sources) if bound.semantic_search_enabled else set(),
@@ -383,6 +387,7 @@ async def run_agent(
                     user_email=speaker_email,
                     sources=sources,
                     tool_names=tool_names,
+                    playbook=playbook,
                 )
                 system_instruction = (
                     f"{parts['instructions']}\n\n{parts['person']}{parts['clock']}\n\n{parts['rules']}"

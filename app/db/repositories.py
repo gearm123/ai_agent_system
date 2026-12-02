@@ -433,16 +433,30 @@ async def create_note(
     content: str,
     source: str,
     created_by: str | None,
+    key: str | None = None,
 ) -> MemoryNote:
-    note = MemoryNote(
-        customer_id=customer_id,
-        agent_name=agent_name,
-        user_id=user_id,
-        content=content.strip(),
-        source=source,
-        created_by=created_by,
-        active=True,
-    )
+    """Add a note. A key this user already used with this agent replaces that note."""
+    key = (key or "").strip()[:200] or None
+    note = None
+    if key:
+        found = await session.execute(
+            select(MemoryNote).where(
+                MemoryNote.customer_id == customer_id,
+                MemoryNote.agent_name == agent_name,
+                MemoryNote.user_id == user_id,
+                func.lower(MemoryNote.key) == key.lower(),
+                MemoryNote.active.is_(True),
+            )
+        )
+        note = found.scalars().first()
+    if note is None:
+        note = MemoryNote(customer_id=customer_id, agent_name=agent_name, user_id=user_id, active=True)
+    else:
+        note.created_at = utcnow()
+    note.key = key
+    note.content = content.strip()
+    note.source = source
+    note.created_by = created_by
     session.add(note)
     await session.commit()
     await session.refresh(note)

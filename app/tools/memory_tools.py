@@ -17,6 +17,7 @@ def register(registry: Registry) -> None:
             "properties": {
                 "note": {"type": "string", "description": "One factual sentence."},
                 "scope": {"type": "string", "description": "agent or user.", "enum": ["agent", "user"]},
+                "key": {"type": "string", "description": "Optional name for this note. Saving the same key again replaces the note."},
             },
             "required": ["note"],
         },
@@ -34,7 +35,7 @@ def register(registry: Registry) -> None:
     ))
 
 
-async def save_note(ctx: ToolContext, note: str, scope: str = "agent") -> dict:
+async def save_note(ctx: ToolContext, note: str, scope: str = "agent", key: str | None = None) -> dict:
     user_id = ctx.user_id if scope == "user" else None
     if scope == "user" and not user_id:
         return {"error": "A user id is required to save a user-scoped note."}
@@ -46,6 +47,7 @@ async def save_note(ctx: ToolContext, note: str, scope: str = "agent") -> dict:
         content=note,
         source="agent",
         created_by=ctx.agent_name,
+        key=key,
     )
     return {"id": saved.id, "status": "saved"}
 

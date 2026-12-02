@@ -127,7 +127,7 @@ async def test_sync_catalogs_changes_and_deletes(session, monkeypatch):
     MemoryDrive.reset(files)
     install(monkeypatch)
     gemini = CatalogGemini([])
-    settings = make_settings()
+    settings = make_settings(semantic_search_enabled=False)
     first = await sync_customer(session, settings, gemini, "acme_test", "drive")
     assert first["sources"]["drive"]["processed"] >= 1
     assert first["sources"]["drive"]["changed"] == 0
@@ -236,7 +236,7 @@ async def test_search_items_finds_a_scan_by_its_summary(session, monkeypatch):
     MemoryDrive.reset(drive_files())
     install(monkeypatch)
     gemini = CatalogGemini([])
-    settings = make_settings()
+    settings = make_settings(semantic_search_enabled=False)
     await sync_customer(session, settings, gemini, "acme_test", "drive")
     registry = Registry()
     register_all(registry)
@@ -321,7 +321,7 @@ async def test_connected_drive_without_a_folder_map_is_cataloged(session, monkey
     )
     install(monkeypatch)
     gemini = CatalogGemini([])
-    report = await sync_customer(session, make_settings(drive_scope="all"), gemini, "open_drive", "drive")
+    report = await sync_customer(session, make_settings(drive_scope="all", semantic_search_enabled=False), gemini, "open_drive", "drive")
     assert report["sources"]["drive"]["processed"] == 1
     assert report["sources"]["drive"]["chunks"] == 0
     assert gemini.extract_calls

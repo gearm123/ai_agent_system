@@ -1,0 +1,152 @@
+"""Personal access keys, and the /assist call a browser extension makes with one."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.staff_app import _allowed_agent, _ready
+from app.companies.keys import find_key, issue_key
+from app.core.runner import run_agent
+from app.db.models import CompanyKey, Conversation, User
+from app.db.repositories import create_conversation, customer_agent_names
+from app.deps import Actor, get_session, identify
+from app.staff.access import PLATFORM_ROLE
+from app.tools.input_documents import IMAGE_MAX_BYTES
+
+staff_router = APIRouter(prefix="/staff/access-keys", dependencies=[Depends(identify)])
+router = APIRouter()
+
+
+async def _own_keys(session: AsyncSession, actor: Actor) -> list[CompanyKey]:
+    result = await session.execute(
+        select(CompanyKey)
+        .where(CompanyKey.customer_id == actor.customer_id, CompanyKey.user_id == actor.user_id)
+        .order_by(CompanyKey.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def _admin(request: Request, session: AsyncSession) -> Actor:
+    actor, _user = await _ready(request, session, "admin")
+    if not actor.customer_id:
+        raise HTTPException(status_code=400, detail="Choose a company.")
+    return actor
+
+
+@staff_router.get("")
+async def list_keys(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor = await _admin(request, session)
+    return [
+        {"id": row.id, "prefix": row.prefix, "created_at": row.created_at.isoformat() if row.created_at else ""}
+        for row in await _own_keys(session, actor)
+    ]
+
+
+@staff_router.post("")
+async def create_key(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor = await _admin(request, session)
+    return {"key": await issue_key(session, actor.customer_id, actor.user_id, personal=True)}
+
+
+@staff_router.delete("/{key_id}")
+async def revoke_key(key_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor = await _admin(request, session)
+    row = await session.get(CompanyKey, key_id)
+    if row is None or row.customer_id != actor.customer_id or row.user_id != actor.user_id:
+        raise HTTPException(status_code=404, detail="Access key not found.")
+    await session.delete(row)
+    await session.commit()
+    return {"revoked": True}
+
+
+class AssistIn(BaseModel):
+    agent: str = "dating-coach"
+    thread_key: str = Field(min_length=1, max_length=500)
+    request: str = Field(default="Suggest a reply", max_length=4000)
+    image_png_base64: str | None = None
+    text: str | None = Field(default=None, max_length=20_000)
+
+
+def _image(data: str) -> list[dict]:
+    too_large = HTTPException(status_code=413, detail="The image is larger than 7 MB.")
+    if len(data) > IMAGE_MAX_BYTES * 4 // 3 + 4:
+        raise too_large
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="The image is not valid base64.") from exc
+    if len(raw) > IMAGE_MAX_BYTES:
+        raise too_large
+    return [{"name": "screenshot.png", "mime_type": "image/png", "data_base64": data}]
+
+
+async def _thread(session: AsyncSession, customer_id: str, user_id: str, agent: str, thread_key: str) -> Conversation:
+    """The user's one conversation for this thread. A closed one gives its key to a new one."""
+    result = await session.execute(
+        select(Conversation).where(
+            Conversation.customer_id == customer_id,
+            Conversation.user_id == user_id,
+            Conversation.thread_key == thread_key,
+        )
+    )
+    found = result.scalars().first()
+    if found is not None and found.handled_by != "closed":
+        if found.agent_name != agent:
+            raise HTTPException(status_code=409, detail="This thread belongs to another agent.")
+        return found
+    if found is not None:
+        found.thread_key = None
+    created = await create_conversation(
+        session, customer_id=customer_id, agent_name=agent, user_id=user_id, trigger="chat", title=thread_key[:200]
+    )
+    created.thread_key = thread_key
+    await session.commit()
+    return created
+
+
+@router.post("/assist")
+async def assist(
+    body: AssistIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    x_api_key: str | None = Header(default=None),
+) -> dict:
+    key = await find_key(session, x_api_key) if x_api_key else None
+    user = await session.get(User, key.user_id) if key else None
+    if key is None or user is None or not user.active or (user.role != PLATFORM_ROLE and user.customer_id != key.customer_id):
+        raise HTTPException(status_code=401, detail="Invalid API key.")
+    customer_id, user_id = key.customer_id, key.user_id
+    enabled = await customer_agent_names(session, customer_id) or []
+    agent = request.app.state.agents.get(body.agent)
+    if agent is None or not _allowed_agent(user, body.agent, enabled):
+        raise HTTPException(status_code=403, detail="This agent is not enabled for you.")
+    documents = _image(body.image_png_base64) if body.image_png_base64 else []
+    conversation = await _thread(session, customer_id, user_id, body.agent, body.thread_key)
+    message = body.request.strip() or "Suggest a reply"
+    if (body.text or "").strip():
+        message = f"{message}\n\n{body.text.strip()}"
+    host = body.thread_key.split("://", 1)[-1].split("/", 1)[0]
+    message = f"Platform: {host}\n{message}"
+    result = await run_agent(
+        session=session,
+        agent=agent,
+        settings=request.app.state.settings,
+        registry=request.app.state.registry,
+        gemini=request.app.state.gemini,
+        agents=request.app.state.agents,
+        customer_id=customer_id,
+        conversation_id=conversation.id,
+        user_id=user_id,
+        message=message,
+        task=None,
+        documents=documents,
+        context={},
+        trigger="chat",
+    )
+    return {"conversation_id": result.conversation_id, "reply": result.reply}

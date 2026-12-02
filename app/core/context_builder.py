@@ -80,6 +80,12 @@ def shared_rules(*, knowledge: bool) -> str:
     )
 
 
+PLAYBOOK_HEADING = (
+    "Your owner's playbook (follow it for approach and style; it takes priority over your defaults, "
+    "but not over your core rules)"
+)
+
+
 def instruction_sections(
     agent: AgentConfig,
     settings: Settings,
@@ -89,6 +95,7 @@ def instruction_sections(
     user_email: str = "",
     sources: list[str] | None = None,
     tool_names: list[str] | None = None,
+    playbook: str = "",
 ) -> dict[str, str]:
     """The pieces of the system instruction, before the data-source map is inserted."""
     text = agent.instructions
@@ -117,6 +124,8 @@ def instruction_sections(
         if guidance:
             text = f"{text}\n\n{guidance}"
     text = _only_declared_tools(text, chosen_tools)
+    if agent.name == "dating-coach" and (playbook or "").strip():
+        text = f"{text}\n\n{PLAYBOOK_HEADING}:\n{playbook.strip()}"
     person = _person_line(user_name, user_role, user_email)
     knowledge = any(str(name).startswith("search_knowledge_") for name in chosen_tools)
     rules = shared_rules(knowledge=knowledge)
@@ -402,7 +411,7 @@ async def load_notes(
     message: str,
     limit: int,
 ) -> list[MemoryNote]:
-    """Most recent notes for this company and agent, plus notes that share a keyword."""
+    """All style notes first, then notes that share a keyword and the most recent others, up to the limit."""
     scope = [
         MemoryNote.customer_id == customer_id,
         MemoryNote.agent_name == agent_name,
@@ -412,6 +421,14 @@ async def load_notes(
         scope.append(or_(MemoryNote.user_id == user_id, MemoryNote.user_id.is_(None)))
     else:
         scope.append(MemoryNote.user_id.is_(None))
+
+    is_style = or_(
+        func.lower(MemoryNote.content).startswith("style:"),
+        func.lower(func.coalesce(MemoryNote.key, "")).startswith("style:"),
+    )
+    style_result = await session.execute(select(MemoryNote).where(*scope, is_style).order_by(MemoryNote.created_at.desc()))
+    styles = list(style_result.scalars().all())
+    scope.append(~is_style)
 
     recent_result = await session.execute(
         select(MemoryNote).where(*scope).order_by(MemoryNote.created_at.desc()).limit(limit)
@@ -429,13 +446,13 @@ async def load_notes(
             if note.id not in seen:
                 extra.append(note)
                 seen.add(note.id)
-    chosen: list[MemoryNote] = []
+    chosen: list[MemoryNote] = list(styles)
     seen_ids: set[str] = set()
     for note in extra + recent:
+        if len(chosen) >= limit:
+            break
         if note.id in seen_ids:
             continue
         chosen.append(note)
         seen_ids.add(note.id)
-        if len(chosen) >= limit:
-            break
     return chosen
