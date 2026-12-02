@@ -34,8 +34,11 @@ def shared_rules(*, knowledge: bool) -> str:
     )
     if knowledge:
         search += (
-            "\n- For a question about what a document or message says, call search_knowledge on that source "
-            "before you answer from titles."
+            "\n- Use search_items or find_in_item first. Use search_knowledge only when keyword search finds "
+            "nothing relevant or the question is in a different language from the documents; in those cases, "
+            "call search_knowledge on that source before you answer from titles."
+            "\n- A search_knowledge match only tells you where to look: always open the item with read_item or "
+            "find_in_item, answer from the item's text, and cite the item."
         )
     return (
         "Shared rules:\n\n"

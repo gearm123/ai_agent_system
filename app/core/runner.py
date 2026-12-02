@@ -187,7 +187,7 @@ async def run_agent(
     company_token = current_company.set(company)
     tool_names = without_unindexed_knowledge(
         visible_tools(agent, sources, records=records_enabled(bound)),
-        await sources_with_embeddings(session, customer_id, sources),
+        await sources_with_embeddings(session, customer_id, sources) if bound.semantic_search_enabled else set(),
     )
     pending: list[str] = []
     delegations: list[dict[str, Any]] = []

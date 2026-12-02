@@ -1,4 +1,4 @@
-"""Catalog one company's data sources. Embeddings are not built.
+"""Catalog one company's data sources. Website and Drive text is also embedded unless semantic search is off.
 
 Usage: CUSTOMER_ID=local python -m scripts.sync_knowledge
 """

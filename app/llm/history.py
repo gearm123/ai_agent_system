@@ -252,7 +252,7 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
         response = content.get("result")
         if not isinstance(response, dict):
             response = {"result": response}
-        response = _compact_if_old(message, response)
+        response = _without_empty(_compact_if_old(message, response))
         call_id = content.get("id")
         name = str(content.get("name") or "")
         part = types.Part.from_function_response(name=name, response=response)
@@ -260,6 +260,16 @@ def _one_part(message: Any) -> tuple[str, types.Part]:
             part.function_response.id = call_id
         return "user", part
     raise ValueError(f"Cannot convert message role={role} type={kind}")
+
+
+def _without_empty(value: Any) -> Any:
+    """Drop fields that hold an empty string, null or an empty list, at every depth."""
+    if isinstance(value, dict):
+        cleaned = {key: _without_empty(item) for key, item in value.items()}
+        return {key: item for key, item in cleaned.items() if item is not None and item != "" and item != []}
+    if isinstance(value, list):
+        return [_without_empty(item) for item in value]
+    return value
 
 
 def from_gemini_response(response: Any) -> list[NeutralMessage]:

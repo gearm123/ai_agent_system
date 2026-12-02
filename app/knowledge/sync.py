@@ -3,7 +3,7 @@
 A scheduled run keeps it current. Connecting a source, or changing its folders,
 queues a run immediately. Each source keeps a short catalog of what exists.
 Gmail catalogs the newest 50 messages. Drive summarizes every in-scope document. Other sources describe a small recent set.
-This run does not build embeddings.
+Website and Drive text is also embedded for search_knowledge, unless semantic search is switched off.
 """
 
 from __future__ import annotations
@@ -18,14 +18,14 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import trafilatura
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies import current_company, load_company, overlay
 from app.companies.events import flush_connection_events
 from app.config import Settings
 from app.core.permissions import drive_scope_of
-from app.db.models import IndexedItem, KnowledgeChunk, SourceSync, UploadedItem, utcnow
+from app.db.models import IndexedItem, KnowledgeChunk, SourceItem, SourceSync, UploadedItem, utcnow
 from app.knowledge.catalog import (
     build_source_map,
     catalog_digest,
@@ -37,6 +37,7 @@ from app.knowledge.catalog import (
     save_catalog,
     save_listing,
 )
+from app.knowledge.index import DOCUMENT_TASK, replace_item_chunks, split_chunks
 from app.connectors.google_drive import GoogleDriveClient
 from app.connectors.imap_smtp import MailClient
 from app.db.repositories import customer_source_names
@@ -71,6 +72,8 @@ GMAIL_LIMIT = 50
 READ_LIMIT = 20
 PAGE_LIMIT = 5
 FOLDER_LIST_LIMIT = 200
+EMBED_SOURCES = ("website", "drive")
+EMBED_CHARS = 200_000  # characters embedded per item
 MYDRIVE_FOLDER_LIMIT = 40
 CONTENT_BYTES = 8 * 1024 * 1024
 FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -302,6 +305,11 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
                     entry=described,
                     content_hash=digest,
                 )
+            if settings.semantic_search_enabled and source in EMBED_SOURCES:
+                embedded = await _embed_item(session, gemini, customer_id, source, item, text)
+                if embedded is not None:
+                    changed += 1
+                    chunks += embedded
             processed += 1
             await mark_analysis(
                 session,
@@ -381,6 +389,117 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
         failed=failed,
     )
     _progress(f"{source}: done, catalog {processed}, failed {failed}")
+    return result
+
+
+async def _embed_item(session: AsyncSession, gemini, customer_id: str, source: str, item: dict, text: str) -> int | None:
+    """Embed one item whose text is new or changed, and return its chunk count. None means unchanged."""
+    item_id = str(item["item_id"])
+    name = str(item.get("name") or item_id)[:500]
+    folder = item.get("folder")
+    where = (
+        KnowledgeChunk.customer_id == customer_id,
+        KnowledgeChunk.source == source,
+        KnowledgeChunk.item_id == item_id,
+    )
+    passages = split_chunks(text[:EMBED_CHARS])
+    stored = await session.execute(select(KnowledgeChunk.text).where(*where).order_by(KnowledgeChunk.chunk_index))
+    if list(stored.scalars().all()) == passages:
+        # A rename or a move needs no new vectors, but folder limits read the chunk's folder.
+        await session.execute(update(KnowledgeChunk).where(*where).values(item_name=name, folder=folder))
+        return None
+    pieces = []
+    for passage in passages:
+        vector = await asyncio.wait_for(gemini.embed(passage, task_type=DOCUMENT_TASK), ITEM_TIMEOUT)
+        pieces.append((passage, vector))
+    return await replace_item_chunks(
+        session,
+        customer_id=customer_id,
+        source=source,
+        item_id=item_id,
+        item_name=name,
+        folder=folder,
+        owner_id=item.get("owner_id"),
+        item_date=item.get("item_date"),
+        item_type=item.get("item_type"),
+        author=item.get("author"),
+        pieces=pieces,
+    )
+
+
+async def backfill_embeddings(session: AsyncSession, settings: Settings, gemini: GeminiClient, customer_id: str) -> dict:
+    """Embed already-synced website and Drive items that have no chunks. The text is read from the source again."""
+    sources = await customer_source_names(session, customer_id)
+    if sources is None:
+        return {"error": "Company not found."}
+    if not settings.semantic_search_enabled:
+        return {"error": "Semantic search is switched off."}
+    company = await load_company(session, settings, customer_id)
+    bound = overlay(settings, company)
+    token = current_company.set(company)
+    report: dict[str, dict] = {}
+    try:
+        for source in EMBED_SOURCES:
+            if source in sources:
+                report[source] = await _backfill_source(session, bound, gemini, customer_id, source)
+    finally:
+        await flush_connection_events(session, bound)
+        current_company.reset(token)
+    return {"customer_id": customer_id, "sources": report}
+
+
+async def _backfill_source(session, settings, gemini, customer_id: str, source: str) -> dict:
+    synced = await session.execute(
+        select(SourceItem.item_id).where(
+            SourceItem.customer_id == customer_id,
+            SourceItem.source == source,
+            SourceItem.content_hash.is_not(None),
+        )
+    )
+    chunked = await session.execute(
+        select(KnowledgeChunk.item_id).where(KnowledgeChunk.customer_id == customer_id, KnowledgeChunk.source == source)
+    )
+    missing = set(synced.scalars().all()) - set(chunked.scalars().all())
+    result = {"missing": len(missing), "items": 0, "chunks": 0, "failed": 0}
+    if not missing:
+        return result
+    try:
+        if source == "drive":
+            entries, _truncated = await asyncio.to_thread(_drive_plan, settings)
+            _select_reads(
+                entries,
+                {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id},
+                set(),
+            )
+            entries = [entry for entry in entries if entry["analyze"] and str(entry["listing"].get("item_id")) in missing]
+        else:
+            entries = [item for item in await _collect(settings, source, session, customer_id) if item["item_id"] in missing]
+    except Exception as exc:
+        result["error"] = str(exc)
+        return result
+    for entry in entries:
+        try:
+            item = entry
+            if source == "drive":
+                item = await asyncio.wait_for(
+                    asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"]),
+                    ITEM_TIMEOUT,
+                )
+                if item.get("failed"):
+                    raise RuntimeError(item.get("error") or "read failed")
+            text = item.get("text") or ""
+            if source == "drive" and _extracted_text_too_big(
+                str(item.get("name") or ""), str(entry["meta"].get("mimeType") or ""), text
+            ):
+                continue
+            embedded = await _embed_item(session, gemini, customer_id, source, item, text)
+            if embedded:
+                result["items"] += 1
+                result["chunks"] += embedded
+                _progress(f"{source}: embedded {item.get('name')} ({embedded} chunks)")
+        except Exception as exc:
+            logger.warning("Backfill failed customer=%s source=%s: %s", customer_id, source, exc)
+            result["failed"] += 1
     return result
 
 

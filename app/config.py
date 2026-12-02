@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     gemini_file_model: str = "gemini-2.5-flash"
     gemini_embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: int = 768
+    semantic_search_enabled: bool = True
     database_url: str = "sqlite+aiosqlite:///./bot_system.db"
     api_key: str = ""
     encryption_key: str = ""

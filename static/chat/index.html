@@ -402,18 +402,44 @@
       let html = "";
       let list = "";
       let first = true;
-      function closeList() {
-        if (list) { html += "</" + list + ">"; list = ""; }
+      let depth = 0;
+      let children = [];
+      const ordered = /^\s*(\d+)[.)]\s+(.*)$/;
+      function indentOf(row) { return row.length - row.trimStart().length; }
+      function closeItem() {
+        if (children.length) {
+          // The indented lines under a numbered item, rendered inside it.
+          const cut = Math.min.apply(null, children.map(indentOf));
+          const inner = renderMarkdown(children.map(function (row) { return row.slice(cut); }).join("\n"));
+          html += (/^<[ou]l/.test(inner) ? "" : "<br>") + inner;
+          children = [];
+        }
+        html += "</li>";
       }
-      lines.forEach(function (raw) {
+      function closeList() {
+        if (list) { closeItem(); html += "</" + list + ">"; list = ""; }
+      }
+      lines.forEach(function (raw, position) {
+        if (list === "ol" && raw.trim() && indentOf(raw) > depth) { children.push(raw); return; }
         const bullet = /^\s*[-*•]\s+(.*)$/.exec(raw);
-        const number = /^\s*\d+[.)]\s+(.*)$/.exec(raw);
+        const number = ordered.exec(raw);
         if (bullet || number) {
           const kind = bullet ? "ul" : "ol";
-          if (list !== kind) { closeList(); html += "<" + kind + ">"; list = kind; }
-          html += "<li>" + inlineMarkdown((bullet || number)[1]) + "</li>";
+          if (list !== kind) {
+            closeList();
+            const start = number && Number(number[1]) !== 1 ? ' start="' + Number(number[1]) + '"' : "";
+            html += "<" + kind + start + ">";
+            list = kind;
+            depth = indentOf(raw);
+          } else closeItem();
+          html += "<li>" + inlineMarkdown(bullet ? bullet[1] : number[2]);
           first = false;
           return;
+        }
+        if (list === "ol" && !raw.trim()) {
+          // A blank line does not end a numbered list that carries on below it.
+          const next = lines.slice(position + 1).find(function (row) { return row.trim(); });
+          if (next && (indentOf(next) > depth || (ordered.test(next) && indentOf(next) === depth))) return;
         }
         closeList();
         if (!first) html += "<br>";

@@ -27,9 +27,10 @@ ITEM_TYPES = (
 
 DESCRIPTIONS = {
     "search_knowledge": (
-        "Search company documents by meaning. Use for questions about a topic, policy, procedure or content "
-        "when you don't know which document contains the answer. Returns the most relevant passages with their "
-        "source item, so you can cite them or read the full item."
+        "Search company documents by meaning. Use search_items or find_in_item first; use this only when "
+        "keyword search finds nothing relevant or the question is in a different language from the documents. "
+        "A match only tells you where to look: always open the item with read_item or find_in_item and answer "
+        "from the item's text, citing the item. Returns the most relevant passages with their source item."
     ),
     "search_items": (
         "Find items in a data source by keywords and filters. Use when the user mentions specific names, "

@@ -24,29 +24,54 @@ function lines(block: string[], key: string): ReactNode[] {
   return block.flatMap((l, i) => [i ? <br key={key + "b" + i} /> : null, ...inline(l, key + "l" + i)]);
 }
 
+const ORDERED = /^\s*(\d+)[.)]\s+(.*)$/;
+
+function indentOf(row: string): number {
+  return row.length - row.trimStart().length;
+}
+
+// The indented lines under a numbered item, rendered inside it.
+function nested(rows: string[]): ReactNode {
+  if (!rows.length) return null;
+  const cut = Math.min(...rows.map(indentOf));
+  return <Markdown text={rows.map((row) => row.slice(cut)).join("\n")} />;
+}
+
 export function Markdown({ text }: { text: string }) {
   const rows = text.replace(/\r\n?/g, "\n").split("\n");
   const nodes: ReactNode[] = [];
   let para: string[] = [];
-  let list: { ordered: boolean; items: string[] } | null = null;
+  let list: { ordered: boolean; indent: number; start: number; items: { text: string; children: string[] }[] } | null = null;
   const flushPara = () => { if (para.length) { nodes.push(<p key={"p" + nodes.length}>{lines(para, "p" + nodes.length)}</p>); para = []; } };
   const flushList = () => {
     if (!list) return;
     const k = "ul" + nodes.length;
-    const items = list.items.map((it, i) => <li key={i}>{inline(it, k + i)}</li>);
-    nodes.push(list.ordered ? <ol key={k}>{items}</ol> : <ul key={k}>{items}</ul>);
+    const items = list.items.map((it, i) => <li key={i}>{inline(it.text, k + i)}{nested(it.children)}</li>);
+    nodes.push(list.ordered ? <ol key={k} start={list.start}>{items}</ol> : <ul key={k}>{items}</ul>);
     list = null;
   };
-  for (const row of rows) {
+  for (let n = 0; n < rows.length; n++) {
+    const row = rows[n];
+    const indent = indentOf(row);
+    if (list?.ordered && row.trim() && indent > list.indent) {
+      list.items[list.items.length - 1].children.push(row);
+      continue;
+    }
     const ul = /^\s*[-*•]\s+(.*)$/.exec(row);
-    const ol = /^\s*\d+[.)]\s+(.*)$/.exec(row);
+    const ol = ORDERED.exec(row);
     if (ul || ol) {
       flushPara();
       const ordered = !!ol;
       if (list && list.ordered !== ordered) flushList();
-      if (!list) list = { ordered, items: [] };
-      list.items.push((ul || ol)![1]);
-    } else if (!row.trim()) { flushPara(); flushList(); }
+      if (!list) list = { ordered, indent, start: ol ? Number(ol[1]) : 1, items: [] };
+      list.items.push({ text: ol ? ol[2] : ul![1], children: [] });
+    } else if (!row.trim()) {
+      flushPara();
+      // A blank line does not end a numbered list that carries on below it.
+      const next = rows.slice(n + 1).find((r) => r.trim());
+      if (list?.ordered && next && (indentOf(next) > list.indent || (ORDERED.test(next) && indentOf(next) === list.indent))) continue;
+      flushList();
+    }
     else { flushList(); para.push(row); }
   }
   flushPara(); flushList();
