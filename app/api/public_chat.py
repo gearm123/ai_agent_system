@@ -36,6 +36,7 @@ from app.widgets.limits import RateLimiter
 
 router = APIRouter()
 CHAT_FILE = Path(__file__).resolve().parents[2] / "static" / "chat" / "index.html"
+ADMIN_EMBED_FILE = Path(__file__).resolve().parents[2] / "static" / "chat" / "admin-embed.js"
 WIDGET_FILE = Path(__file__).resolve().parents[2] / "static" / "chat" / "widget.js"
 
 VISIBLE = {
@@ -551,6 +552,11 @@ async def chat_page(
 @router.get("/widget.js", include_in_schema=False)
 async def widget_script() -> FileResponse:
     return FileResponse(WIDGET_FILE, media_type="application/javascript")
+
+
+@router.get("/admin-embed.js", include_in_schema=False)
+async def admin_embed_script() -> FileResponse:
+    return FileResponse(ADMIN_EMBED_FILE, media_type="application/javascript")
 
 
 def public_cors(request: Request, response: Response) -> Response:
