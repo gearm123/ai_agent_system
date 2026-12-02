@@ -119,6 +119,7 @@ class CustomerConfig(Base):
     custom_domains: Mapped[list | None] = mapped_column(JSON, nullable=True)
     embed_origins: Mapped[list | None] = mapped_column(JSON, nullable=True)
     embed_secret_enc: Mapped[str] = mapped_column(Text, default="")
+    embed_agent: Mapped[str] = mapped_column(String(100), default="")
 
 
 class Widget(Base):
@@ -559,6 +560,7 @@ class StaffSession(Base):
     customer_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     platform_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     page_context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    embedded: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

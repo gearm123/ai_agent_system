@@ -65,6 +65,7 @@ async def open_staff_session(
     customer_id: str | None,
     platform_admin: bool,
     page_context: dict | None = None,
+    embedded: bool = False,
 ) -> str:
     raw = new_session_token()
     session.add(
@@ -75,6 +76,7 @@ async def open_staff_session(
             customer_id=customer_id,
             platform_admin=platform_admin,
             page_context=page_context or None,
+            embedded=embedded,
             expires_at=utcnow() + timedelta(days=SESSION_DAYS),
         )
     )

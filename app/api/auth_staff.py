@@ -516,6 +516,7 @@ async def embed_sign_in(body: EmbedIn, request: Request, session: AsyncSession =
         customer_id=user.customer_id,
         platform_admin=False,
         page_context=context or None,
+        embedded=True,
     )
     request.state.actor = _actor_for(user, user.customer_id)
     return _signed_in(request, await profile(session, request), raw)

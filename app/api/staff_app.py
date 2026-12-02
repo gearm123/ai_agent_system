@@ -149,6 +149,7 @@ class SettingsIn(BaseModel):
     branding: dict | None = None
     custom_domains: list[str] | None = None
     embed_origins: list[str] | None = None
+    embed_agent: str | None = None
 
 
 class FoldersIn(BaseModel):
@@ -225,6 +226,18 @@ def _allowed_agent(user: User, name: str, enabled: list[str]) -> bool:
     return not extra or name in extra
 
 
+async def _embed_agent(request: Request, session: AsyncSession, actor, user: User, enabled: list[str]) -> str | None:
+    """For an embedded session, the one agent it may use. None for normal sessions."""
+    staff = request.state.staff_session
+    if staff is None or not staff.embedded:
+        return None
+    config = await session.get(CustomerConfig, actor.customer_id)
+    fixed = (config.embed_agent if config else "") or ""
+    if fixed and _allowed_agent(user, fixed, enabled):
+        return fixed
+    return next((name for name in enabled if _allowed_agent(user, name, enabled)), "")
+
+
 @router.get("/me")
 async def me(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     from app.api.auth_staff import profile
@@ -283,9 +296,10 @@ async def staff_review(
 async def staff_agents(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
     actor, user = await _ready(request, session, "chat")
     enabled = await customer_agent_names(session, actor.customer_id) or []
+    fixed = await _embed_agent(request, session, actor, user, enabled)
     listed = []
     for name in enabled:
-        if not _allowed_agent(user, name, enabled):
+        if not _allowed_agent(user, name, enabled) or (fixed is not None and name != fixed):
             continue
         agent = request.app.state.agents.get(name)
         if agent is None:
@@ -344,6 +358,9 @@ async def staff_new_conversation(
 ) -> dict:
     actor, user = await _ready(request, session, "chat")
     enabled = await customer_agent_names(session, actor.customer_id) or []
+    fixed = await _embed_agent(request, session, actor, user, enabled)
+    if fixed is not None and body.agent_name != fixed:
+        raise HTTPException(status_code=403, detail="This chat can only use one agent.")
     if not _allowed_agent(user, body.agent_name, enabled):
         raise HTTPException(status_code=404, detail="This customer does not have this agent.")
     conversation = await create_conversation(
@@ -448,6 +465,9 @@ async def staff_send(
 ) -> dict:
     actor, user = await _ready(request, session, "chat")
     enabled = await customer_agent_names(session, actor.customer_id) or []
+    fixed = await _embed_agent(request, session, actor, user, enabled)
+    if fixed is not None and body.agent_name != fixed:
+        raise HTTPException(status_code=403, detail="This chat can only use one agent.")
     if not _allowed_agent(user, body.agent_name, enabled):
         raise HTTPException(status_code=404, detail="This customer does not have this agent.")
     if len(body.documents) > 5:
@@ -1485,6 +1505,7 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
         "branding": (config.branding if config else None) or {},
         "custom_domains": list(config.custom_domains or []) if config else [],
         "embed_origins": list(config.embed_origins or []) if config else [],
+        "embed_agent": (config.embed_agent if config else "") or "",
         "embed_secret_set": secret_set,
         "embed_path": "/app/embed/chat",
     }
@@ -1517,6 +1538,11 @@ async def staff_settings_save(
         values["custom_domains"] = _hosts(body.custom_domains)
     if body.embed_origins is not None:
         values["embed_origins"] = _origins(body.embed_origins)
+    if body.embed_agent is not None:
+        chosen = body.embed_agent.strip()
+        if chosen and chosen not in (await customer_agent_names(session, actor.customer_id) or []):
+            raise HTTPException(status_code=400, detail="Choose one of the enabled agents.")
+        values["embed_agent"] = chosen
     await save_company_config(session, request.app.state.settings, actor.customer_id, values, {})
     await ensure_embed_secret(session, request.app.state.settings, actor.customer_id)
     return await staff_settings(request, session)

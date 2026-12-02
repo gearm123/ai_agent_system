@@ -234,10 +234,11 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
 
 function Settings() {
   const { t } = useI18n();
-  const [form, setForm] = useState({ name: "", description: "", website_url: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "" });
+  const [form, setForm] = useState({ name: "", description: "", website_url: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "", embed_agent: "" });
+  const [agentNames, setAgentNames] = useState<string[]>([]);
   const [secret, setSecret] = useState("");
   useEffect(() => {
-    api<{ name: string; description: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[] }>("/staff/settings").then((row) => {
+    api<{ name: string; description: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[]; embed_agent?: string }>("/staff/settings").then((row) => {
       setForm({
         name: row.name,
         description: row.description,
@@ -247,8 +248,10 @@ function Settings() {
         branding: JSON.stringify(row.branding || {}, null, 2),
         custom_domains: (row.custom_domains || []).join(", "),
         embed_origins: (row.embed_origins || []).join(", "),
+        embed_agent: row.embed_agent || "",
       });
     }).catch(() => undefined);
+    api<{ name: string; enabled: boolean }[]>("/staff/agents/admin").then((rows) => setAgentNames(rows.filter((item) => item.enabled).map((item) => item.name))).catch(() => undefined);
   }, []);
   return (
     <form className="cards" onSubmit={(event) => {
@@ -262,6 +265,7 @@ function Settings() {
         branding: JSON.parse(form.branding || "{}"),
         custom_domains: form.custom_domains.split(",").map((item) => item.trim()).filter(Boolean),
         embed_origins: form.embed_origins.split(",").map((item) => item.trim()).filter(Boolean),
+        embed_agent: form.embed_agent,
       }) });
     }}>
       <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
@@ -274,6 +278,11 @@ function Settings() {
       <textarea rows={4} value={form.branding} onChange={(event) => setForm({ ...form, branding: event.target.value })} />
       <input placeholder="ai.example.com" value={form.custom_domains} onChange={(event) => setForm({ ...form, custom_domains: event.target.value })} />
       <input placeholder="https://erp.example.com" value={form.embed_origins} onChange={(event) => setForm({ ...form, embed_origins: event.target.value })} />
+      <label>Embedded chat agent</label>
+      <select aria-label="Embedded chat agent" value={form.embed_agent} onChange={(event) => setForm({ ...form, embed_agent: event.target.value })}>
+        <option value="">First enabled agent</option>
+        {agentNames.map((name) => <option key={name} value={name}>{name}</option>)}
+      </select>
       <button type="submit">{t("save")}</button>
       <button type="button" onClick={() => api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" }).then((result) => setSecret(result.embed_secret))}>Rotate embed secret</button>
       {secret ? <p>{secret}</p> : null}
