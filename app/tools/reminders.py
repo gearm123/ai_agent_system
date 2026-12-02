@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import calendar
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
+from app.db.models import CustomerConfig
 from app.db.repositories import create_reminder, list_reminders
 
 
 def register(registry: Registry) -> None:
     registry.register(ToolSpec(
         name="create_reminder",
-        description="Save a reminder with a due time. due_at is an ISO date or datetime, for example 2026-12-01 or 2026-12-01T09:00:00.",
+        description="Save a reminder with a due time. due_at is an ISO date or datetime in the company's local time, without a UTC offset, for example 2026-12-01 or 2026-12-01T09:00:00.",
         parameters={
             "type": "object",
             "properties": {
@@ -38,8 +43,9 @@ def register(registry: Registry) -> None:
 
 
 async def create_reminder_tool(ctx: ToolContext, text: str, due_at: str, recurrence: str | None = None) -> dict:
+    zone = await company_zone(ctx.session, ctx.settings, ctx.customer_id)
     try:
-        parsed = _parse_due(due_at)
+        parsed = _parse_due(due_at, zone)
     except ValueError:
         return {"error": "due_at must be an ISO date or datetime."}
     rule = (recurrence or "").strip().lower() or None
@@ -57,7 +63,7 @@ async def create_reminder_tool(ctx: ToolContext, text: str, due_at: str, recurre
     return {
         "id": reminder.id,
         "status": "pending",
-        "due_at": reminder.due_at.isoformat(),
+        "due_at": _local_iso(reminder.due_at, zone),
         "text": reminder.text,
         "recurrence": rule,
     }
@@ -71,28 +77,34 @@ async def list_reminders_tool(ctx: ToolContext) -> dict:
         user_id=ctx.user_id,
         status="pending",
     )
+    zone = await company_zone(ctx.session, ctx.settings, ctx.customer_id)
     return {
         "reminders": [
-            {"id": row.id, "text": row.text, "due_at": row.due_at.isoformat(), "status": row.status}
+            {"id": row.id, "text": row.text, "due_at": _local_iso(row.due_at, zone), "status": row.status}
             for row in rows
         ]
     }
 
 
-def advance_due(due: datetime, recurrence: str, now: datetime) -> datetime:
-    """Move a repeating reminder forward until its next due time is in the future."""
-    from datetime import timezone
+async def company_zone(session: AsyncSession, settings: Settings, customer_id: str) -> ZoneInfo:
+    """The company's timezone, falling back to the TIMEZONE setting."""
+    config = await session.get(CustomerConfig, customer_id)
+    name = (config.timezone if config and config.timezone else "") or settings.timezone
+    return ZoneInfo(name.strip() or "UTC")
 
+
+def advance_due(due: datetime, recurrence: str, now: datetime, zone: tzinfo = timezone.utc) -> datetime:
+    """Move a repeating reminder forward until its next due time is in the future."""
     if due.tzinfo is None:
         due = due.replace(tzinfo=timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    current = due
+    current = due.astimezone(zone)  # step in local time so the hour survives DST changes
     for _ in range(240):
         current = _step(current, recurrence)
         if current > now:
-            return current
-    return current
+            return current.astimezone(timezone.utc)
+    return current.astimezone(timezone.utc)
 
 
 def _step(due: datetime, recurrence: str) -> datetime:
@@ -111,13 +123,19 @@ def _step(due: datetime, recurrence: str) -> datetime:
     raise ValueError(f"Unknown recurrence '{recurrence}'.")
 
 
-def _parse_due(value: str) -> datetime:
+def _parse_due(value: str, zone: tzinfo) -> datetime:
+    """Read a time without an offset as company local time and return it in UTC."""
     text = value.strip().replace("Z", "+00:00")
     if len(text) == 10:
-        text = text + "T09:00:00+00:00"
+        text = text + "T09:00:00"
     parsed = datetime.fromisoformat(text)
     if parsed.tzinfo is None:
-        from datetime import timezone
+        parsed = parsed.replace(tzinfo=zone)
+    return parsed.astimezone(timezone.utc)
 
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
+
+def _local_iso(value: datetime, zone: tzinfo) -> str:
+    """Show a stored UTC time in company local time."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(zone).isoformat()
