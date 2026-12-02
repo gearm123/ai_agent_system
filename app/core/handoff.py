@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -9,9 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.models import Conversation, Notification, User, utcnow
+from app.connectors.gmail import GmailClient
+from app.db.models import Conversation, CustomerConnection, Notification, User, utcnow
 from app.db.repositories import add_message
 from app.notifications.service import notify
+
+logger = logging.getLogger(__name__)
 
 HANDOFF_REPLY = "I've passed this to our team. Someone will reply here shortly."
 NOTIFY_REPLY = "Thanks, a representative will contact you soon."
@@ -19,8 +24,11 @@ SUPPORT_ROLE = "support"
 MANAGER_ROLE = "manager"
 STAFF_ROLES = {SUPPORT_ROLE, MANAGER_ROLE, "admin"}
 
+STAFF_EMAIL_TEMPLATES = {"escalation", "handoff_message", "escalation_unclaimed", "escalation_managers"}
+
 UNCLAIMED_SUPPORT_AFTER = timedelta(minutes=15)
 UNCLAIMED_MANAGER_AFTER = timedelta(minutes=30)
+UNCLAIMED_GIVE_UP_AFTER = timedelta(hours=24)
 
 def message_asks_for_a_person(text: str) -> bool:
     folded = text.casefold()
@@ -45,6 +53,20 @@ async def users_with_role(session: AsyncSession, customer_id: str, role: str) ->
         select(User).where(User.customer_id == customer_id, User.role == role)
     )
     return list(result.scalars().all())
+
+
+async def handoff_recipients(
+    session: AsyncSession, customer_id: str, first: str = SUPPORT_ROLE, *, warn: bool = True
+) -> list[User]:
+    """Support staff; a company without any falls back to its managers, then its admins."""
+    chain = (SUPPORT_ROLE, MANAGER_ROLE, "admin")
+    for role in chain[chain.index(first):]:
+        people = [user for user in await users_with_role(session, customer_id, role) if user.active]
+        if people:
+            return people
+    if warn:
+        logger.warning("Handoff for company %s has no staff to notify.", customer_id)
+    return []
 
 
 async def staff_member(session: AsyncSession, customer_id: str, user_id: str) -> User | None:
@@ -99,7 +121,7 @@ async def pass_to_team(
         f"Passed to the team: {conversation.escalation_reason}",
         run_id=run_id,
     )
-    people = await users_with_role(session, conversation.customer_id, SUPPORT_ROLE)
+    people = await handoff_recipients(session, conversation.customer_id)
     await notify_people(
         session,
         people,
@@ -142,7 +164,7 @@ async def notify_waiting_staff(
             conversation_id=conversation.id,
         )
         return
-    people = await users_with_role(session, conversation.customer_id, SUPPORT_ROLE)
+    people = await handoff_recipients(session, conversation.customer_id)
     await notify_people(session, people, "handoff_message", data, settings, conversation)
 
 
@@ -155,24 +177,54 @@ async def notify_people(
     conversation: Conversation,
 ) -> None:
     channels = delivery_channels(settings)
+    gmail = False
+    if people and not settings.smtp_configured:
+        gmail = await _gmail_available(session, conversation.customer_id)
+        if not gmail:
+            logger.warning(
+                "Staff email skipped for company %s (%s): SMTP is not configured and no connected "
+                "Gmail account can send. In-app notifications are still delivered.",
+                conversation.customer_id,
+                template,
+            )
     for user in people:
         payload = dict(data)
         address = (user.phone or "").strip()
-        if settings.smtp_configured and "@" in address:
+        if "@" not in address:
+            address = (user.email or "").strip()
+        emailable = (settings.smtp_configured or gmail) and "@" in address
+        if emailable:
             payload["email"] = address
         await notify(
             session,
             user.id,
             template,
             payload,
-            channels,
+            channels + ["email"] if gmail and emailable else channels,
             customer_id=conversation.customer_id,
             conversation_id=conversation.id,
         )
 
 
+async def _gmail_available(session: AsyncSession, customer_id: str) -> bool:
+    from app.tools.email_tools import gmail_can_send
+
+    connection = await session.get(CustomerConnection, (customer_id, "google"))
+    return connection is not None and gmail_can_send(connection.scopes)
+
+
+async def send_staff_email_by_gmail(settings: Settings, row: Notification) -> bool:
+    """Send a queued staff handoff email through Gmail when SMTP is not configured."""
+    address = str((row.data or {}).get("email") or "").strip()
+    if settings.smtp_configured or row.template not in STAFF_EMAIL_TEMPLATES or not address:
+        return False
+    subject = str(row.data.get("subject") or "Message")
+    await asyncio.to_thread(GmailClient(settings).send, to=address, subject=subject, body=row.body)
+    return True
+
+
 async def remind_unclaimed_handoffs(session: AsyncSession, settings: Settings) -> int:
-    """Notify support again after 15 minutes, and managers after 30. Each fires once."""
+    """Notify support after 15 minutes, managers after 30. Only the latest due stage, once, within 24 hours."""
     now = utcnow()
     result = await session.execute(
         select(Conversation).where(
@@ -191,24 +243,14 @@ async def remind_unclaimed_handoffs(session: AsyncSession, settings: Settings) -
             "waiting": waiting,
             "subject": "A customer is still waiting",
         }
-        if age >= UNCLAIMED_SUPPORT_AFTER:
-            sent += await _notify_once(
-                session,
-                conversation,
-                SUPPORT_ROLE,
-                "escalation_unclaimed",
-                payload,
-                settings,
-            )
+        if age > UNCLAIMED_GIVE_UP_AFTER or age < UNCLAIMED_SUPPORT_AFTER:
+            continue
+        # Earlier stages are never caught up once a later one is due.
         if age >= UNCLAIMED_MANAGER_AFTER:
-            sent += await _notify_once(
-                session,
-                conversation,
-                MANAGER_ROLE,
-                "escalation_managers",
-                payload,
-                settings,
-            )
+            role, template = MANAGER_ROLE, "escalation_managers"
+        else:
+            role, template = SUPPORT_ROLE, "escalation_unclaimed"
+        sent += await _notify_once(session, conversation, role, template, payload, settings)
     return sent
 
 
@@ -228,7 +270,8 @@ async def _notify_once(
     )
     if existing.first() is not None:
         return 0
-    people = await users_with_role(session, conversation.customer_id, role)
+    # No warning here: the worker retries this every minute while nobody can be notified.
+    people = await handoff_recipients(session, conversation.customer_id, role, warn=False)
     if not people:
         return 0
     await notify_people(session, people, template, data, settings, conversation)

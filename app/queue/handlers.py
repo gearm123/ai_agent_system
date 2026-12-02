@@ -14,6 +14,7 @@ from app.channels.deliver import send_to_conversation
 from app.companies import current_company, load_company, overlay
 from app.config import Settings
 from app.core.approvals import execute_approval, publish_approval_event
+from app.core.handoff import send_staff_email_by_gmail
 from app.core.registry import Registry
 from app.core.types import AgentConfig
 from app.db.models import Conversation, Notification, Reminder, utcnow
@@ -246,6 +247,8 @@ async def _send_channel(settings: Settings, row: Notification) -> None:
     if row.channel == "in_app":
         return
     if row.channel == "email":
+        if await send_staff_email_by_gmail(settings, row):
+            return
         await send_email(settings, str(data.get("to") or data.get("email") or ""), row.body, data)
         return
     if row.channel == "whatsapp":
