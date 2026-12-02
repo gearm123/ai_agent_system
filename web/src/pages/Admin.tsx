@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { NavLink, useOutletContext } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
@@ -232,16 +232,31 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
   );
 }
 
+function Field({ label, help, children }: { label: string; help?: string; children: ReactNode }) {
+  return (
+    <label style={{ display: "block", marginBottom: 12 }}>
+      <strong style={{ display: "block", marginBottom: 4 }}>{label}</strong>
+      {children}
+      {help ? <small style={{ display: "block", color: "#777", marginTop: 3 }}>{help}</small> : null}
+    </label>
+  );
+}
+
 function Settings() {
-  const { t } = useI18n();
   const [form, setForm] = useState({ name: "", description: "", website_url: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "", embed_agent: "" });
   const [api_, setApi] = useState({ mode: "mock", base_url: "", token: "", token_set: false, kind: "bearer", param: "", guide: "", paths: "" });
   const [agentNames, setAgentNames] = useState<string[]>([]);
   const [secret, setSecret] = useState("");
+  const [secretSet, setSecretSet] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState<{ kind: "idle" | "saving" | "saved" | "error"; text: string }>({ kind: "idle", text: "" });
+  const savedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(savedTimer.current), []);
   useEffect(() => {
-    api<{ name: string; description: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[]; embed_agent?: string; company_api_mode?: string; company_api_base_url?: string; company_api_auth?: string; company_api_guide?: string; company_api_paths?: string[]; company_api_token_set?: boolean }>("/staff/settings").then((row) => {
+    api<{ name: string; description: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[]; embed_agent?: string; embed_secret_set?: boolean; company_api_mode?: string; company_api_base_url?: string; company_api_auth?: string; company_api_guide?: string; company_api_paths?: string[]; company_api_token_set?: boolean }>("/staff/settings").then((row) => {
       const auth = row.company_api_auth || "bearer";
       const cut = auth.indexOf(":");
+      setSecretSet(!!row.embed_secret_set);
       setApi({ mode: row.company_api_mode || "mock", base_url: row.company_api_base_url || "", token: "", token_set: !!row.company_api_token_set, kind: cut > 0 ? auth.slice(0, cut) : auth, param: cut > 0 ? auth.slice(cut + 1) : "", guide: row.company_api_guide || "", paths: (row.company_api_paths || []).join("\n") });
       setForm({
         name: row.name,
@@ -257,70 +272,115 @@ function Settings() {
     }).catch(() => undefined);
     api<{ name: string; enabled: boolean }[]>("/staff/agents/admin").then((rows) => setAgentNames(rows.filter((item) => item.enabled).map((item) => item.name))).catch(() => undefined);
   }, []);
+
+  function parseJson(text: string, label: string): object | null {
+    try { return JSON.parse(text || "{}"); } catch { setStatus({ kind: "error", text: `Invalid JSON in ${label}` }); return null; }
+  }
+
+  function save() {
+    const hours = parseJson(form.business_hours, "Business hours");
+    if (hours === null) return;
+    const brand = parseJson(form.branding, "Branding");
+    if (brand === null) return;
+    setStatus({ kind: "saving", text: "Saving…" });
+    window.clearTimeout(savedTimer.current);
+    api("/staff/settings", { method: "PUT", body: JSON.stringify({
+      name: form.name,
+      description: form.description,
+      website_url: form.website_url,
+      timezone: form.timezone,
+      business_hours: hours,
+      branding: brand,
+      custom_domains: form.custom_domains.split(",").map((item) => item.trim()).filter(Boolean),
+      embed_origins: form.embed_origins.split(",").map((item) => item.trim()).filter(Boolean),
+      embed_agent: form.embed_agent,
+      company_api_mode: api_.mode,
+      company_api_base_url: api_.base_url,
+      company_api_auth: api_.kind === "header" || api_.kind === "query" ? `${api_.kind}:${api_.param.trim()}` : api_.kind,
+      company_api_guide: api_.guide,
+      company_api_paths: api_.paths.split("\n").map((item) => item.trim()).filter(Boolean),
+      ...(api_.token ? { company_api_token: api_.token } : {}),
+    }) }).then(() => {
+      setApi((current) => ({ ...current, token: "", token_set: current.token_set || !!current.token }));
+      setStatus({ kind: "saved", text: "Saved" });
+      savedTimer.current = window.setTimeout(() => setStatus({ kind: "idle", text: "" }), 3000);
+    }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message || "Could not save" }));
+  }
+
+  const section = { marginBottom: 28 } as const;
   return (
-    <form className="cards" onSubmit={(event) => {
-      event.preventDefault();
-      api("/staff/settings", { method: "PUT", body: JSON.stringify({
-        name: form.name,
-        description: form.description,
-        website_url: form.website_url,
-        timezone: form.timezone,
-        business_hours: JSON.parse(form.business_hours || "{}"),
-        branding: JSON.parse(form.branding || "{}"),
-        custom_domains: form.custom_domains.split(",").map((item) => item.trim()).filter(Boolean),
-        embed_origins: form.embed_origins.split(",").map((item) => item.trim()).filter(Boolean),
-        embed_agent: form.embed_agent,
-        company_api_mode: api_.mode,
-        company_api_base_url: api_.base_url,
-        company_api_auth: api_.kind === "header" || api_.kind === "query" ? `${api_.kind}:${api_.param.trim()}` : api_.kind,
-        company_api_guide: api_.guide,
-        company_api_paths: api_.paths.split("\n").map((item) => item.trim()).filter(Boolean),
-        ...(api_.token ? { company_api_token: api_.token } : {}),
-      }) }).then(() => setApi((current) => ({ ...current, token: "", token_set: current.token_set || !!current.token })));
-    }}>
-      <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
-      <label>Description</label>
-      <textarea rows={3} aria-label="Description" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} />
-      <label>Website URL</label>
-      <input type="url" aria-label="Website URL" placeholder="https://www.example.com" value={form.website_url} onChange={(event) => setForm({ ...form, website_url: event.target.value })} />
-      <input value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })} />
-      <textarea rows={4} value={form.business_hours} onChange={(event) => setForm({ ...form, business_hours: event.target.value })} />
-      <textarea rows={4} value={form.branding} onChange={(event) => setForm({ ...form, branding: event.target.value })} />
-      <input placeholder="ai.example.com" value={form.custom_domains} onChange={(event) => setForm({ ...form, custom_domains: event.target.value })} />
-      <input placeholder="https://erp.example.com" value={form.embed_origins} onChange={(event) => setForm({ ...form, embed_origins: event.target.value })} />
-      <label>Embedded chat agent</label>
-      <select aria-label="Embedded chat agent" value={form.embed_agent} onChange={(event) => setForm({ ...form, embed_agent: event.target.value })}>
-        <option value="">First enabled agent</option>
-        {agentNames.map((name) => <option key={name} value={name}>{name}</option>)}
-      </select>
-      <h3>Company API</h3>
-      <label>Mode</label>
-      <select aria-label="Company API mode" value={api_.mode} onChange={(event) => setApi({ ...api_, mode: event.target.value })}>
-        <option value="mock">mock</option>
-        <option value="live">live</option>
-      </select>
-      <label>Base URL</label>
-      <input type="url" aria-label="Company API base URL" placeholder="https://erp.example.com/api" value={api_.base_url} onChange={(event) => setApi({ ...api_, base_url: event.target.value })} />
-      <label>Token {api_.token_set ? "(set)" : "(not set)"}</label>
-      <input type="password" aria-label="Company API token" autoComplete="new-password" placeholder={api_.token_set ? "Leave empty to keep the current token" : ""} value={api_.token} onChange={(event) => setApi({ ...api_, token: event.target.value })} />
-      <label>Auth style</label>
-      <select aria-label="Company API auth style" value={api_.kind} onChange={(event) => setApi({ ...api_, kind: event.target.value })}>
-        <option value="bearer">bearer</option>
-        <option value="header">header:&lt;Name&gt;</option>
-        <option value="query">query:&lt;param&gt;</option>
-        <option value="basic">basic</option>
-        <option value="none">none</option>
-      </select>
-      {api_.kind === "header" || api_.kind === "query" ? <input aria-label="Auth name" placeholder={api_.kind === "header" ? "X-Api-Key" : "api_key"} value={api_.param} onChange={(event) => setApi({ ...api_, param: event.target.value })} /> : null}
-      <label>API guide</label>
-      <textarea rows={8} aria-label="Company API guide" value={api_.guide} onChange={(event) => setApi({ ...api_, guide: event.target.value })} />
-      <label>Allowed paths (one per line)</label>
-      <textarea rows={4} aria-label="Company API allowed paths" placeholder="/v2/stock" value={api_.paths} onChange={(event) => setApi({ ...api_, paths: event.target.value })} />
-      <button type="submit">{t("save")}</button>
-      <button type="button" onClick={() => api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" }).then((result) => setSecret(result.embed_secret))}>Rotate embed secret</button>
-      {secret ? <p>{secret}</p> : null}
+    <>
+      <form className="cards" onSubmit={(event) => { event.preventDefault(); save(); }}
+        onInvalid={(event) => {
+          const field = event.target as HTMLInputElement;
+          setStatus({ kind: "error", text: field.validationMessage || "Please check the highlighted field" });
+        }}>
+        <section style={section}>
+          <h3>Company</h3>
+          <Field label="Name"><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></Field>
+          <Field label="Description" help="Used by the agents to introduce the company"><textarea rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></Field>
+          <Field label="Website URL" help="Synced as the website data source"><input type="url" placeholder="https://www.example.com" value={form.website_url} onChange={(event) => setForm({ ...form, website_url: event.target.value })} /></Field>
+          <Field label="Timezone" help="Used for reminders and times shown to agents"><input placeholder="Asia/Jerusalem" value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })} /></Field>
+        </section>
+
+        <section style={section}>
+          <h3>Embedding in your app</h3>
+          <Field label="Embed origins" help="Addresses of apps allowed to show the embedded chat, comma-separated, e.g. https://admin.example.com"><input placeholder="https://admin.example.com" value={form.embed_origins} onChange={(event) => setForm({ ...form, embed_origins: event.target.value })} /></Field>
+          <Field label="Embedded chat agent" help="The only agent used in the embedded chat">
+            <select value={form.embed_agent} onChange={(event) => setForm({ ...form, embed_agent: event.target.value })}>
+              <option value="">First enabled agent</option>
+              {agentNames.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </Field>
+          <p><strong>Embed secret: {secretSet || secret ? "set" : "not set"}</strong></p>
+          <button type="button" onClick={() => api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" }).then((result) => { setSecret(result.embed_secret); setSecretSet(true); setCopied(false); }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message }))}>Rotate embed secret</button>
+          <small style={{ display: "block", color: "#777", marginTop: 3 }}>Copy the new secret to your app's server. Rotating breaks the old one.</small>
+          {secret ? (
+            <div style={{ marginTop: 8 }}>
+              <pre style={{ fontFamily: "monospace", background: "#f4f4f2", padding: 8, overflowX: "auto", margin: 0 }}>{secret}</pre>
+              <button type="button" onClick={() => { navigator.clipboard?.writeText(secret).then(() => setCopied(true)).catch(() => undefined); }}>{copied ? "Copied" : "Copy"}</button>
+              <small style={{ color: "#777", marginLeft: 8 }}>Shown once</small>
+            </div>
+          ) : null}
+        </section>
+
+        <section style={section}>
+          <h3>Company API</h3>
+          <Field label="Mode" help="mock = demo data, live = calls your system">
+            <select value={api_.mode} onChange={(event) => setApi({ ...api_, mode: event.target.value })}>
+              <option value="mock">mock</option>
+              <option value="live">live</option>
+            </select>
+          </Field>
+          <Field label="Base URL"><input type="url" placeholder="https://erp.example.com/api" value={api_.base_url} onChange={(event) => setApi({ ...api_, base_url: event.target.value })} /></Field>
+          <Field label={`Token ${api_.token_set ? "(set)" : "(not set)"}`} help="Leave empty to keep the saved token"><input type="password" autoComplete="new-password" value={api_.token} onChange={(event) => setApi({ ...api_, token: event.target.value })} /></Field>
+          <Field label="Auth style">
+            <select value={api_.kind} onChange={(event) => setApi({ ...api_, kind: event.target.value })}>
+              <option value="bearer">bearer</option>
+              <option value="header">header:&lt;Name&gt;</option>
+              <option value="query">query:&lt;param&gt;</option>
+              <option value="basic">basic</option>
+              <option value="none">none</option>
+            </select>
+          </Field>
+          {api_.kind === "header" || api_.kind === "query" ? <Field label={api_.kind === "header" ? "Header name" : "Query parameter"}><input placeholder={api_.kind === "header" ? "X-Api-Key" : "api_key"} value={api_.param} onChange={(event) => setApi({ ...api_, param: event.target.value })} /></Field> : null}
+          <Field label="API guide" help="Describe the endpoints in plain words; agents read this"><textarea rows={8} value={api_.guide} onChange={(event) => setApi({ ...api_, guide: event.target.value })} /></Field>
+          <Field label="Allowed paths" help="Path prefixes the agents may call, one per line"><textarea rows={4} placeholder="/v2/stock" value={api_.paths} onChange={(event) => setApi({ ...api_, paths: event.target.value })} /></Field>
+        </section>
+
+        <details style={section}>
+          <summary><strong>Advanced</strong></summary>
+          <Field label="Business hours (JSON)"><textarea rows={4} value={form.business_hours} onChange={(event) => setForm({ ...form, business_hours: event.target.value })} /></Field>
+          <Field label="Branding (JSON)"><textarea rows={4} value={form.branding} onChange={(event) => setForm({ ...form, branding: event.target.value })} /></Field>
+          <Field label="Custom domains" help="Comma-separated, e.g. ai.example.com"><input placeholder="ai.example.com" value={form.custom_domains} onChange={(event) => setForm({ ...form, custom_domains: event.target.value })} /></Field>
+        </details>
+
+        <button type="submit" disabled={status.kind === "saving"}>{status.kind === "saving" ? "Saving…" : "Save"}</button>
+        {status.kind === "saved" ? <span role="status" style={{ color: "#1a7f37", marginLeft: 10 }}>{status.text}</span> : null}
+        {status.kind === "error" ? <span role="alert" style={{ color: "#c62828", marginLeft: 10 }}>{status.text}</span> : null}
+      </form>
       <EmbedDocs />
-    </form>
+    </>
   );
 }
 
