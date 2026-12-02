@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api } from "../api";
+import { api, setStaffSession } from "../api";
 import { Chat } from "./Chat";
 
 export function Embed() {
@@ -16,8 +16,11 @@ export function Embed() {
       setError("A signed employee token is required.");
       return;
     }
-    api("/auth/embed", { method: "POST", body: JSON.stringify({ token, context }) })
-      .then(() => setReady(true))
+    api<{ session_token: string }>("/auth/embed", { method: "POST", body: JSON.stringify({ token, context }) })
+      .then((result) => {
+        setStaffSession(result.session_token);
+        setReady(true);
+      })
       .catch((reason: Error) => setError(reason.message));
   }, [params]);
 

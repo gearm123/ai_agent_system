@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies.keys import find_key
 from app.db.models import User
-from app.staff.sessions import SESSION_COOKIE, session_from_token
+from app.staff.sessions import SESSION_COOKIE, SESSION_HEADER, session_from_token
 
 
 @dataclass
@@ -52,7 +52,10 @@ async def identify(
         request.state.actor = actor
         request.state.staff_session = None
         return actor
-    staff = await session_from_token(session, request.cookies.get(SESSION_COOKIE))
+    raw = request.headers.get(SESSION_HEADER)
+    if raw is None:
+        raw = request.cookies.get(SESSION_COOKIE)
+    staff = await session_from_token(session, raw)
     if staff is None:
         raise HTTPException(status_code=401, detail="Invalid API key.")
     user = await session.get(User, staff.user_id)

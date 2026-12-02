@@ -13,6 +13,12 @@ export class ApiError extends Error {
   }
 }
 
+let staffSession = "";
+
+export function setStaffSession(token: string) {
+  staffSession = token;
+}
+
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   const method = (options.method || "GET").toUpperCase();
@@ -20,6 +26,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     headers.set("Content-Type", "application/json");
   }
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) headers.set("X-CSRF-Token", csrfToken());
+  if (staffSession) headers.set("X-Staff-Session", staffSession);
   const response = await fetch(base + path, { ...options, headers, credentials: "include" });
   if (response.status === 204) return undefined as T;
   const body = await response.json().catch(() => ({}));

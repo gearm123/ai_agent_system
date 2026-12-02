@@ -177,6 +177,8 @@ def _csrf_rejected(request: Request) -> bool:
         return False
     if not request.cookies.get("staff_session") or request.headers.get("x-api-key"):
         return False
+    if request.headers.get("x-staff-session") is not None:
+        return False
     path = request.url.path
     if any(path.startswith(prefix) for prefix in CSRF_EXEMPT):
         return False

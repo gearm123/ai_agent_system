@@ -519,4 +519,4 @@ async def embed_sign_in(body: EmbedIn, request: Request, session: AsyncSession =
         embedded=True,
     )
     request.state.actor = _actor_for(user, user.customer_id)
-    return _signed_in(request, await profile(session, request), raw)
+    return _signed_in(request, {**await profile(session, request), "session_token": raw}, raw)

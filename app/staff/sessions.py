@@ -14,6 +14,7 @@ from app.db.models import StaffSession, new_id, utcnow
 
 SESSION_COOKIE = "staff_session"
 CSRF_COOKIE = "staff_csrf"
+SESSION_HEADER = "X-Staff-Session"
 SESSION_DAYS = 14
 
 
