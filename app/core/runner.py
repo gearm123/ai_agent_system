@@ -241,6 +241,7 @@ async def run_agent(
             used_tools = False
             weak_search = False
             empty_find = False
+            read_website = False
             strong_search = False
             hebrew_query = False
             coverage: dict[str, dict] = {}
@@ -537,7 +538,26 @@ async def run_agent(
                     and _claims_absence(reply)
                     and step + 1 < agent.max_steps
                 )
-                extra = continue_promise or continue_absence or continue_hebrew or continue_lookup or continue_find
+                continue_website = (
+                    agent.name != "orchestrator"
+                    and "website" in sources
+                    and "read_item_website" in agent.tools
+                    and not calls
+                    and bool(reply)
+                    and not continue_promise
+                    and not continue_absence
+                    and not continue_hebrew
+                    and not continue_lookup
+                    and not continue_find
+                    and not extended
+                    and not read_website
+                    and step + 1 < agent.max_steps
+                    and (_claims_absence(reply) or _WEBSITE_ABSENCE.search(reply) is not None)
+                )
+                extra = (
+                    continue_promise or continue_absence or continue_hebrew or continue_lookup or continue_find
+                    or continue_website
+                )
                 notice = "" if extra or calls or not reply else _coverage_notice(coverage)
                 if notice:
                     await event("partial_read", {"text": notice})
@@ -593,6 +613,10 @@ async def run_agent(
                             "find nothing."
                         )
                         nudge = nudge_text
+                    elif continue_website:
+                        pending_trigger = "website_read"
+                        nudge_text = "Before saying it's not there, list the website's pages and read the most relevant one (usually the main page), then answer."
+                        nudge = nudge_text
                     else:
                         pending_trigger = "search_first"
                         nudge_text = "Search your connected sources before answering."
@@ -640,6 +664,8 @@ async def run_agent(
                                 weak_search = True
                             elif strength == "strong":
                                 strong_search = True
+                        if call_name in ("read_item_website", "read_items_website"):
+                            read_website = True
                         if call_name.startswith("find_in_item") and "error" not in result and result.get("matches") == []:
                             empty_find = True
                         if approval_id:
@@ -1101,6 +1127,13 @@ def _is_offer(reply: str) -> bool:
 _ABSENCE = re.compile(
     r"(?:i couldn't find|i could not find|i can't\b|i cannot\b|"
     r"i don't have access|i do not have access|לא מצאתי)",
+    re.IGNORECASE,
+)
+
+
+_WEBSITE_ABSENCE = re.compile(
+    r"(?:(?:don't|do not) have (?:that|this|any|the) information|"
+    r"(?:isn't|is not|not) (?:available )?on (?:the|our|this) (?:website|site))",
     re.IGNORECASE,
 )
 

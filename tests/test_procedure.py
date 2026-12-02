@@ -1008,3 +1008,68 @@ class _Flaky:
 
 async def _asleep(_seconds: float) -> None:
     return None
+
+
+@pytest.mark.asyncio
+async def test_a_website_absence_without_reading_a_page_is_retried_once(session, monkeypatch):
+    async def website_only(*args, **kwargs):
+        return ["website"]
+
+    monkeypatch.setattr("app.core.runner.effective_sources", website_only)
+
+    async def search(ctx, **kwargs):
+        return {"count": 0, "items": []}
+
+    async def read(ctx, **kwargs):
+        return {"name": "home", "text": "The first launch is Koh Samui."}
+
+    def build():
+        registry = Registry()
+        for name, impl in (("search_items_website", search), ("read_item_website", read)):
+            registry.register(ToolSpec(
+                name=name,
+                description=name,
+                parameters={"type": "object", "properties": {"query": {"type": "string"}, "item_id": {"type": "string"}}},
+                implementation=impl,
+            ))
+        return registry
+
+    async def ask(gemini):
+        return await run_agent(
+            session=session,
+            agent=agent_with("search_items_website", "read_item_website"),
+            settings=make_settings(),
+            registry=build(),
+            gemini=gemini,
+            agents={},
+            conversation_id=None,
+            customer_id="plant",
+            user_id="staff-1",
+            message="Where are you launching?",
+            task=None,
+            context=None,
+            trigger="chat",
+        )
+
+    nudge = "Before saying it's not there, list the website's pages and read the most relevant one"
+    gemini = FakeGemini([
+        call_response("search_items_website", {"query": "launching השקה"}),
+        text_response("I don't have that information."),
+        text_response("The first launch is Koh Samui."),
+        text_response("This should not be called."),
+    ])
+    result = await ask(gemini)
+    assert len(gemini.calls) == 3
+    assert nudge in gemini.calls[2]["system_instruction"]
+    assert result.reply == "The first launch is Koh Samui."
+
+    gemini = FakeGemini([
+        call_response("search_items_website", {"query": "launching השקה"}),
+        call_response("read_item_website", {"item_id": "home"}),
+        text_response("I don't have that information."),
+        text_response("This should not be called."),
+    ])
+    result = await ask(gemini)
+    assert len(gemini.calls) == 3
+    assert all(nudge not in call["system_instruction"] for call in gemini.calls)
+    assert result.reply == "I don't have that information."
