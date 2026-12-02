@@ -8,6 +8,7 @@ interface Agent { name: string; title: string; description: string }
 interface Thread { id: string; agent_name: string; title: string; handled_by: string; updated_at: string }
 interface ApprovalLine { id: string; status: string; summary: string; method?: string; path?: string; note?: string }
 interface Msg { id: string; role: string; type: string; content: Record<string, unknown> }
+interface Run { text: string; files: string[]; asked: number }
 interface OpenThread {
   handled_by: string;
   agent_name?: string;
@@ -27,7 +28,6 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   const attachText = ATTACH_TEXT[lang];
   const [files, setFiles] = useState<File[]>([]);
   const [fileErrors, setFileErrors] = useState<string[]>([]);
-  const [pendingFiles, setPendingFiles] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [params] = useSearchParams();
   const requested = params.get("conversation") || "";
@@ -38,17 +38,23 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   const [open, setOpen] = useState<OpenThread | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
-  const [sending, setSending] = useState(false);
+  const [runs, setRuns] = useState<Record<string, Run>>({}); // in progress, by conversation
+  const [failures, setFailures] = useState<Record<string, string>>({});
   const [activity, setActivity] = useState("");
-  const sendingRef = useRef(false);
+  const runningRef = useRef(new Set<string>());
   const [switching, setSwitching] = useState(false);
   const [creating, setCreating] = useState(false);
   const [draftName, setDraftName] = useState("");
-  const [pending, setPending] = useState("");
   const [pane, setPane] = useState<"list" | "thread">(() => (!embedded && window.matchMedia("(max-width: 800px)").matches ? "list" : "thread"));
   const bottom = useRef<HTMLDivElement>(null);
 
   const agentRef = useRef("");
+  const currentRef = useRef("");
+  currentRef.current = current;
+  const viewKey = current || `new:${agent}`;
+  const run = runs[viewKey];
+  const sending = Boolean(run);
+  const pending = run && userCount(open) <= run.asked ? run.text : "";
 
   function savedChat(name: string) {
     if (embedded || !name) return "";
@@ -136,25 +142,16 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
 
   useEffect(() => {
     if (!current) return;
-    const load = () => {
-      if (sendingRef.current) return;
-      api<OpenThread>(`/staff/conversations/${current}/messages`).then(setOpen).catch(() => undefined);
-    };
-    load();
-    const timer = window.setInterval(load, 4000);
-    return () => window.clearInterval(timer);
-  }, [current]);
-
-  useEffect(() => {
-    if (!sending || !current) return;
     let stop = false;
-    const look = () => {
+    const load = () => {
       api<OpenThread>(`/staff/conversations/${current}/messages`).then((data) => {
-        if (!stop) setActivity(actionLabel(data.messages, t, agents));
+        if (stop) return;
+        setOpen(data);
+        if (sending) setActivity(actionLabel(data.messages, t, agents));
       }).catch(() => undefined);
     };
-    look();
-    const timer = window.setInterval(look, 700);
+    load();
+    const timer = window.setInterval(load, sending ? 700 : 4000);
     return () => {
       stop = true;
       window.clearInterval(timer);
@@ -194,29 +191,38 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     event.preventDefault();
     const value = text.trim();
     const speaking = agentRef.current || agent;
-    if (!value || !speaking || switching) return;
+    let id = current;
+    let key = id || `new:${speaking}`;
+    if (!value || !speaking || switching || runningRef.current.has(key)) return;
     setText("");
     setError("");
-    setPending(value);
     const attached = files;
     setFiles([]);
     setFileErrors([]);
-    setPendingFiles(attached.map((file) => file.name));
     setActivity("");
-    sendingRef.current = true;
-    setSending(true);
-    let id = current;
+    const started: Run = { text: value, files: attached.map((file) => file.name), asked: userCount(open) };
+    runningRef.current.add(key);
+    setRuns((all) => ({ ...all, [key]: started }));
+    setFailures((all) => without(all, key));
     try {
       if (!id) {
         const created = await api<{ id: string }>("/staff/conversations", { method: "POST", body: JSON.stringify({ agent_name: speaking }) });
         id = created.id;
-        setCurrent(id);
-        remember(id, speaking);
+        const from = key;
+        key = id;
+        runningRef.current.delete(from);
+        runningRef.current.add(id);
+        setRuns((all) => ({ ...without(all, from), [created.id]: started }));
+        if (!currentRef.current && agentRef.current === speaking) {
+          currentRef.current = id;
+          setCurrent(id);
+          remember(id, speaking);
+        }
       }
       const awaitingFirst = !(open?.messages || []).some((message) => message.role === "user");
       if (awaitingFirst) await applyName(id, draftName);
       const title = chatTitle(value);
-      setThreads((rows) => {
+      if (agentRef.current === speaking) setThreads((rows) => {
         const existing = rows.find((item) => item.id === id);
         if (existing?.title) return rows;
         const named = { id, agent_name: speaking, title, handled_by: "agent", updated_at: new Date().toISOString() };
@@ -229,22 +235,22 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
         body: JSON.stringify({ agent_name: speaking, message: value, documents }),
       });
       loadThreads(speaking);
-      setOpen(await api<OpenThread>(`/staff/conversations/${id}/messages`));
+      const done = await api<OpenThread>(`/staff/conversations/${id}/messages`);
+      if (currentRef.current === id) setOpen(done);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Request failed");
-      if (id) setOpen(await api<OpenThread>(`/staff/conversations/${id}/messages`).catch(() => null));
+      const message = reason instanceof Error ? reason.message : "Request failed";
+      setFailures((all) => ({ ...all, [key]: message }));
+      const after = id ? await api<OpenThread>(`/staff/conversations/${id}/messages`).catch(() => null) : null;
+      if (after && currentRef.current === id) setOpen(after);
     } finally {
-      sendingRef.current = false;
-      setSending(false);
-      setActivity("");
-      setPending("");
-      setPendingFiles([]);
+      runningRef.current.delete(key);
+      setRuns((all) => without(all, key));
     }
   }
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
-  }, [open, pending, sending]);
+  }, [current, open?.messages.length, pending, sending]);
 
   const speakerTitle = agents.find((item) => item.name === agent)?.title || t("agent");
 
@@ -256,6 +262,8 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
 
   function selectThread(thread: Thread) {
     agentRef.current = thread.agent_name;
+    currentRef.current = thread.id;
+    setError("");
     setAgent(thread.agent_name);
     setCurrent(thread.id);
     setOpen(null);
@@ -264,7 +272,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   }
 
   async function chooseAgent(name: string) {
-    if (!name || name === agentRef.current || sending) return;
+    if (!name || name === agentRef.current) return;
     agentRef.current = name;
     setAgent(name);
     if (!embedded) localStorage.setItem("staff-agent", name);
@@ -292,8 +300,8 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
 
   async function startChat() {
     const name = agentRef.current || agent;
-    if (!name || creating || sending) return;
-    const openAlready = threads.some((item) => item.id === current && !item.title);
+    if (!name || creating) return;
+    const openAlready = !sending && threads.some((item) => item.id === current && !item.title);
     const awaitingFirst = !(open?.messages || []).some((message) => message.role === "user");
     if (openAlready && awaitingFirst) {
       const chosen = chatTitle(draftName);
@@ -360,7 +368,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
     <div className={"chat-app pane-" + pane + (embedded ? " embedded" : "")}>
       {(
         <aside className="chat-history">
-          <button className="chat-new" type="button" onClick={startChat} disabled={creating || sending}>
+          <button className="chat-new" type="button" onClick={startChat} disabled={creating}>
             <ComposeIcon />
             {t("newChat")}
           </button>
@@ -396,7 +404,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
         <div className="chat-column">
           <div className="chat-toolbar">
 <button className="chat-back" type="button" onClick={() => setPane("list")}>{t("threads")}</button>
-            {embedded ? null : <select className="chat-agent" aria-label={t("agent")} value={agent} disabled={!agent || sending || switching} onChange={(event) => chooseAgent(event.target.value)}>
+            {embedded ? null : <select className="chat-agent" aria-label={t("agent")} value={agent} disabled={!agent || switching} onChange={(event) => chooseAgent(event.target.value)}>
               {agents.map((item) => <option key={item.name} value={item.name}>{item.title}</option>)}
             </select>}
             {current && open && !(open.messages || []).some((message) => message.role === "user") && !pending ? (
@@ -438,7 +446,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             {pending ? (
               <div className="bubble user" dir="auto">
                 <div>{pending}</div>
-                <SentFiles names={pendingFiles} />
+                <SentFiles names={run?.files || []} />
               </div>
             ) : null}
             {sending ? <Thinking label={activity || t("thinking")} /> : null}
@@ -448,7 +456,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             })).map((item) => <ApprovalNote key={item.id} item={item} />)}
             <div ref={bottom} />
           </div>
-          {error ? <p className="error">{error}</p> : null}
+          {error || failures[viewKey] ? <p className="error">{error || failures[viewKey]}</p> : null}
           {fileErrors.map((problem, index) => <p className="error" role="alert" dir="auto" key={index}>{problem}</p>)}
           {files.length ? (
             <div className="file-chips">
@@ -468,7 +476,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
               rows={1}
               placeholder={threads.some((item) => item.id === current && item.title) ? t("followUp") : t("placeholder")}
               value={text}
-              disabled={sending || switching}
+              disabled={switching}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -509,6 +517,16 @@ function SentFiles({ names }: { names: string[] }) {
       {names.map((name, index) => <span className="file-chip" key={index}><bdi>{name}</bdi></span>)}
     </div>
   );
+}
+
+function userCount(thread: OpenThread | null) {
+  return (thread?.messages || []).filter((message) => message.role === "user").length;
+}
+
+function without<T>(map: Record<string, T>, key: string) {
+  const next = { ...map };
+  delete next[key];
+  return next;
 }
 
 function fileSize(bytes: number) {

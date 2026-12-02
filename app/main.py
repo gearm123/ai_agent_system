@@ -132,7 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         index = APP_DIR / "index.html"
         if not index.is_file():
             return HTMLResponse("<p>The staff app has not been built.</p>", status_code=503)
-        headers = {}
+        headers = {"Cache-Control": "no-cache"}  # a rebuilt app is picked up on the next load
         if rest.startswith("embed"):
             headers["Content-Security-Policy"] = await _embed_policy(session, request)
         return FileResponse(index, headers=headers)

@@ -1078,6 +1078,8 @@ async def _execute_call(
         if not isinstance(result, dict):
             result = {"result": result}
         ceiling = settings.tool_result_max_chars
+        if name in ("search_items_gmail", "list_items_gmail") and (clean.get("date_from") or clean.get("date_to")):
+            ceiling = settings.tool_result_max_chars * 3
         if name.startswith("read_items"):
             ceiling = settings.tool_result_max_chars * 5 + 8000
         elif name.startswith("read_item"):

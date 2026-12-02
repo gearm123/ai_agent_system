@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
 
 from app.connectors.gmail import GmailClient
 from app.connectors.google_workspace import GoogleNotConfigured
@@ -26,7 +29,8 @@ async def search_items(
 ) -> dict:
     if item_type and item_type not in {"email", "message"}:
         return {"items": []}
-    return await _messages(ctx, query, date_from, date_to, parent, author, clamp(limit, 10, 50), cursor)
+    default = 50 if (date_from or date_to) and not (query or "").strip() else 10
+    return await _messages(ctx, query, date_from, date_to, parent, author, clamp(limit, default, 50), cursor)
 
 
 async def list_items(
@@ -43,7 +47,8 @@ async def list_items(
         return await _attachments(ctx, parent)
     if item_type and item_type not in {"email", "message"}:
         return {"items": []}
-    return await _messages(ctx, "", date_from, date_to, parent, author, clamp(limit, 25, 100), cursor)
+    default = 50 if date_from or date_to else 25
+    return await _messages(ctx, "", date_from, date_to, parent, author, clamp(limit, default, 100), cursor)
 
 
 async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
@@ -103,6 +108,17 @@ def broader_mail_queries(query: str | None, author: str | None) -> list[tuple[st
     return unique
 
 
+def _local_date(header: str | None, zone: str | None) -> str | None:
+    """A mail Date header as "YYYY-MM-DD HH:MM" in the company timezone. An unreadable header is kept as is."""
+    try:
+        sent = parsedate_to_datetime(header or "")
+        if sent.tzinfo is None:
+            sent = sent.replace(tzinfo=timezone.utc)
+        return sent.astimezone(ZoneInfo((zone or "").strip() or "UTC")).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError, KeyError):
+        return header
+
+
 def _with_attachments(item: dict, row: dict) -> dict:
     names = [str(name) for name in (row.get("attachment_names") or []) if str(name).strip()]
     item["has_attachments"] = bool(row.get("has_attachments") or names)
@@ -134,7 +150,7 @@ async def _messages(ctx, query, date_from, date_to, parent, author, limit, curso
                     {
                         "item_id": row.get("id"),
                         "name": row.get("subject"),
-                        "date": row.get("date"),
+                        "date": _local_date(row.get("date"), ctx.settings.timezone),
                         "item_type": "email",
                         "author": row.get("from"),
                         "parent": label or "INBOX",
@@ -148,6 +164,20 @@ async def _messages(ctx, query, date_from, date_to, parent, author, limit, curso
     }
     if token:
         result["next_cursor"] = token
+    if date_from or date_to:
+        if token:
+            result["more_results"] = True
+        if not (query or "").strip():
+            for item in result["items"]:  # up to 50 messages have to fit in one result
+                if item.get("snippet"):
+                    item["snippet"] = item["snippet"][:150]
+        if not token and not cursor:
+            result["total"] = len(result["items"])
+        else:
+            try:
+                result["total"] = await asyncio.to_thread(client.count, query, author, date_from, date_to, label)
+            except Exception:  # the listing is still useful without a total
+                pass
     if result["items"] or result.get("error") or cursor:
         return result
     for next_query, next_author, reason in broader_mail_queries(query, author):

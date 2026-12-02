@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import base64
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.config import Settings
 from app.companies import company_service_account, connection_needs_reconnect, google_refresh
@@ -39,7 +40,7 @@ class GmailClient:
         limit: int,
         page_token: str | None,
     ) -> tuple[list[dict[str, Any]], str | None]:
-        built = gmail_query(query, author, date_from, date_to, label)
+        built = gmail_query(query, author, date_from, date_to, label, self.settings.timezone)
         kwargs: dict[str, Any] = {
             "userId": "me",
             "maxResults": max(1, min(limit, 50)),
@@ -53,6 +54,28 @@ class GmailClient:
         for item in response.get("messages") or []:
             rows.append(self._summary(item["id"]))
         return rows, response.get("nextPageToken")
+
+    def count(
+        self,
+        query: str,
+        author: str | None,
+        date_from: str | None,
+        date_to: str | None,
+        label: str | None,
+    ) -> int:
+        """How many messages match. Only ids are listed, up to 10,000."""
+        kwargs: dict[str, Any] = {"userId": "me", "maxResults": 500}
+        built = gmail_query(query, author, date_from, date_to, label, self.settings.timezone)
+        if built:
+            kwargs["q"] = built
+        total = 0
+        for _ in range(20):
+            response = self._api().users().messages().list(**kwargs).execute()
+            total += len(response.get("messages") or [])
+            if not response.get("nextPageToken"):
+                break
+            kwargs["pageToken"] = response["nextPageToken"]
+        return total
 
     def read(self, message_id: str) -> dict[str, Any]:
         message = self._api().users().messages().get(userId="me", id=message_id, format="full").execute()
@@ -182,8 +205,12 @@ def gmail_query(
     date_from: str | None,
     date_to: str | None,
     label: str | None,
+    timezone: str | None = None,
 ) -> str:
-    """Gmail q syntax. The sender and dates are separate from the keyword words."""
+    """Gmail q syntax. The sender and dates are separate from the keyword words.
+
+    With a timezone, dates become Unix seconds for midnight there. Gmail reads a bare date as Pacific midnight.
+    """
     parts = [query.strip()] if query and query.strip() else []
     sender = (author or "").strip()
     if sender.lower().startswith("from:"):
@@ -192,12 +219,19 @@ def gmail_query(
         cleaned = sender.replace('"', "")
         parts.append(f'from:"{cleaned}"' if any(character.isspace() for character in cleaned) else f"from:{cleaned}")
     if date_from:
-        parts.append("after:" + date_from.replace("-", "/"))
+        parts.append("after:" + (_midnight(date_from, timezone) if timezone else date_from.replace("-", "/")))
     if date_to:
-        parts.append("before:" + _next_day(date_to).replace("-", "/"))
+        following = _next_day(date_to[:10].replace("/", "-"))
+        parts.append("before:" + (_midnight(following, timezone) if timezone else following.replace("-", "/")))
     if label:
         parts.append(f"label:{label}")
     return " ".join(parts)
+
+
+def _midnight(iso: str, timezone: str) -> str:
+    """Unix seconds at the start of that day in the timezone."""
+    day = date.fromisoformat(iso[:10].replace("/", "-"))
+    return str(int(datetime(day.year, day.month, day.day, tzinfo=ZoneInfo(timezone.strip())).timestamp()))
 
 
 def _next_day(iso: str) -> str:
