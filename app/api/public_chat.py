@@ -176,6 +176,9 @@ def _visible_message(row: Message) -> dict | None:
     text = str(content.get("text") or "")
     if kind == "event" and text.startswith("Passed to the team"):
         text = HANDOFF_VISITOR_TEXT
+    elif kind == "event" and text.startswith("Claimed by "):
+        first = text[len("Claimed by "):].rstrip(".").strip().split(" ")[0]
+        text = f"{first} from our team joined the chat." if first else "Someone from our team joined the chat."
     return {
         "id": row.id,
         "seq": row.seq,
