@@ -1011,7 +1011,12 @@ async def _asleep(_seconds: float) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_website_absence_without_reading_a_page_is_retried_once(session, monkeypatch):
+@pytest.mark.parametrize("absence", [
+    "I don't have that information.",
+    "I don't have information about specific launching locations on the website.",
+    "I don't have that exact information on the website.",
+])
+async def test_a_website_absence_without_reading_a_page_is_retried_once(session, monkeypatch, absence):
     async def website_only(*args, **kwargs):
         return ["website"]
 
@@ -1034,10 +1039,17 @@ async def test_a_website_absence_without_reading_a_page_is_retried_once(session,
             ))
         return registry
 
+    from app.agents.loader import load_agents
+    from app.tools import register_all
+
+    real = Registry()
+    register_all(real)
+    website_agent = load_agents(real)["website-assistant"]
+
     async def ask(gemini):
         return await run_agent(
             session=session,
-            agent=agent_with("search_items_website", "read_item_website"),
+            agent=website_agent,
             settings=make_settings(),
             registry=build(),
             gemini=gemini,
@@ -1054,7 +1066,7 @@ async def test_a_website_absence_without_reading_a_page_is_retried_once(session,
     nudge = "Before saying it's not there, list the website's pages and read the most relevant one"
     gemini = FakeGemini([
         call_response("search_items_website", {"query": "launching השקה"}),
-        text_response("I don't have that information."),
+        text_response(absence),
         text_response("The first launch is Koh Samui."),
         text_response("This should not be called."),
     ])
@@ -1066,10 +1078,10 @@ async def test_a_website_absence_without_reading_a_page_is_retried_once(session,
     gemini = FakeGemini([
         call_response("search_items_website", {"query": "launching השקה"}),
         call_response("read_item_website", {"item_id": "home"}),
-        text_response("I don't have that information."),
+        text_response(absence),
         text_response("This should not be called."),
     ])
     result = await ask(gemini)
     assert len(gemini.calls) == 3
     assert all(nudge not in call["system_instruction"] for call in gemini.calls)
-    assert result.reply == "I don't have that information."
+    assert result.reply == absence

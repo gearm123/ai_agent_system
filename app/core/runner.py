@@ -242,6 +242,7 @@ async def run_agent(
             weak_search = False
             empty_find = False
             read_website = False
+            used_website = False
             strong_search = False
             hebrew_query = False
             coverage: dict[str, dict] = {}
@@ -541,7 +542,7 @@ async def run_agent(
                 continue_website = (
                     agent.name != "orchestrator"
                     and "website" in sources
-                    and "read_item_website" in agent.tools
+                    and used_website
                     and not calls
                     and bool(reply)
                     and not continue_promise
@@ -664,6 +665,8 @@ async def run_agent(
                                 weak_search = True
                             elif strength == "strong":
                                 strong_search = True
+                        if call_name.endswith("_website"):
+                            used_website = True
                         if call_name in ("read_item_website", "read_items_website"):
                             read_website = True
                         if call_name.startswith("find_in_item") and "error" not in result and result.get("matches") == []:
@@ -1132,7 +1135,7 @@ _ABSENCE = re.compile(
 
 
 _WEBSITE_ABSENCE = re.compile(
-    r"(?:(?:don't|do not) have (?:that|this|any|the) information|"
+    r"(?:(?:don't|do not|doesn't|does not) have(?: \w+){0,3} information|no information|"
     r"(?:isn't|is not|not) (?:available )?on (?:the|our|this) (?:website|site))",
     re.IGNORECASE,
 )
