@@ -59,6 +59,13 @@ def _progress(message: str) -> None:
     """A line the sync command shows immediately. The final report still comes at the end."""
     print(message, flush=True)
 
+ITEM_TIMEOUT = 90  # seconds allowed to read one item and summarize it
+SKIP_EXTENSIONS = (
+    ".css", ".js", ".mjs", ".json", ".xml", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp",
+    ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".zip", ".gz", ".rar", ".7z",
+    ".mp4", ".mov", ".avi", ".webm", ".mkv", ".mp3", ".wav",
+)
+
 MAIL_LIMIT = 30
 GMAIL_LIMIT = 50
 READ_LIMIT = 20
@@ -110,7 +117,21 @@ async def sync_customer(
 
 
 async def _sync_source(session, settings, gemini, customer_id: str, source: str) -> dict:
+    """Run one source; whatever happens, leave a final status behind."""
     started = utcnow()
+    try:
+        return await _run_source(session, settings, gemini, customer_id, source, started)
+    except Exception as exc:
+        logger.exception("Sync crashed customer=%s source=%s", customer_id, source)
+        try:
+            await session.rollback()
+            await _status(session, customer_id, source, "failed", 0, 0, 0, f"Sync stopped: {exc}"[:500], started, processed=0, failed=0)
+        except Exception:
+            logger.exception("Could not record the failed status for %s %s", customer_id, source)
+        return {"error": str(exc)}
+
+
+async def _run_source(session, settings, gemini, customer_id: str, source: str, started) -> dict:
     _progress(f"{source}: listing")
     await _status(session, customer_id, source, "running", 0, 0, 0, None, started, processed=0, failed=0, finish=False)
     try:
@@ -162,8 +183,12 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                 continue
             _progress(f"drive: opening {listing.get('name') or item_id}")
             try:
-                item = await asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"])
+                item = await asyncio.wait_for(
+                    asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"]),
+                    ITEM_TIMEOUT,
+                )
             except Exception as exc:
+                exc = TimeoutError(f"timed out after {ITEM_TIMEOUT}s") if isinstance(exc, asyncio.TimeoutError) else exc
                 logger.warning("Could not read a %s item: %s", source, exc)
                 await mark_analysis(
                     session,
@@ -249,7 +274,10 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
                     content_hash=digest,
                 )
             elif need_catalog:
-                described = await describe_item(gemini, summary_model, item, text, image, mime)
+                described = await asyncio.wait_for(
+                    describe_item(gemini, summary_model, item, text, image, mime),
+                    ITEM_TIMEOUT,
+                )
                 if not described.get("generated"):
                     if getattr(gemini, "structured_extract", None) is None:
                         described = _plain_entry(item)
@@ -286,6 +314,8 @@ async def _sync_source(session, settings, gemini, customer_id: str, source: str)
             )
             _progress(f"{source}: saved {item.get('name') or item_id} ({processed} saved, {failed} failed)")
         except Exception as exc:
+            if isinstance(exc, asyncio.TimeoutError):
+                exc = TimeoutError(f"timed out after {ITEM_TIMEOUT}s")
             logger.warning("Catalog item failed customer=%s source=%s item=%s: %s", customer_id, source, item_id, exc)
             await mark_analysis(
                 session,
@@ -613,6 +643,11 @@ def _collect_email(settings: Settings) -> list[dict]:
     return items
 
 
+def _is_page_link(url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.scheme in ("http", "https") and not parsed.path.lower().endswith(SKIP_EXTENSIONS)
+
+
 async def _collect_website(settings: Settings) -> list[dict]:
     base = settings.company_website_url.strip()
     if not base or not urlparse(base).scheme:
@@ -632,6 +667,8 @@ async def _collect_website(settings: Settings) -> list[dict]:
             response = await client.get(url, headers={"User-Agent": "bot-system/0.1"})
             if response.status_code >= 400:
                 continue
+            if "html" not in response.headers.get("content-type", "text/html").lower():
+                continue
             raw = response.content[:1_000_000]
             text = trafilatura.extract(raw, url=url) or ""
             if text.strip():
@@ -646,7 +683,7 @@ async def _collect_website(settings: Settings) -> list[dict]:
                 )
             for link in re.findall(r'href=["\']([^"\']+)', raw.decode("utf-8", "ignore")):
                 joined = urljoin(url, link)
-                if joined not in seen:
+                if joined not in seen and _is_page_link(joined):
                     pending.append(joined)
     return items
 

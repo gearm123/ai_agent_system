@@ -348,3 +348,24 @@ async def test_connected_drive_without_a_folder_map_is_cataloged(session, monkey
         current_company.reset(token)
     assert "field-notes.txt" in text
     assert "Research" in text
+
+
+@pytest.mark.asyncio
+async def test_hanging_item_fails_and_the_run_finishes(session, monkeypatch):
+    import asyncio
+
+    from app.knowledge import sync as sync_module
+
+    await seed_companies(session)
+    MemoryDrive.reset(drive_files())
+    install(monkeypatch)
+
+    async def hang(*args, **kwargs):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(sync_module, "describe_item", hang)
+    monkeypatch.setattr(sync_module, "ITEM_TIMEOUT", 0.05)
+    result = await sync_customer(session, make_settings(), CatalogGemini([]), "acme_test", "drive")
+    assert result["sources"]["drive"]["failed"] >= 1
+    status = await session.get(SourceSync, ("acme_test", "drive"))
+    assert status.status in ("done", "failed")
