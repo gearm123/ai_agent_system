@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.drafts import AGENT, delete_card, kind_of
+from app.api.drafts import AGENT, delete_card, kind_of, thread_title
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
 from app.core.runner import run_agent
@@ -134,6 +134,10 @@ async def assist(
         raise HTTPException(status_code=403, detail="This agent is not enabled for you.")
     documents = _image(body.image_png_base64) if body.image_png_base64 else []
     conversation = await _thread(session, customer_id, user_id, body.agent, body.thread_key)
+    title = thread_title(body.thread_key, body.her_name) if body.agent == AGENT else None
+    if title and conversation.title == body.thread_key[:200]:
+        conversation.title = title
+        await session.commit()
     message = body.request.strip() or "Suggest a reply"
     if (body.text or "").strip():
         message = f"{message}\n\n{body.text.strip()}"

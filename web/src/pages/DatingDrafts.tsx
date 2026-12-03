@@ -12,6 +12,13 @@ interface Draft {
   kind: "reply" | "opener" | "your_move" | "her_move" | "let_go";
 }
 
+const PLATFORMS = ["Tinder", "OkCupid", "Bumble"];
+
+function platformName(host: string) {
+  const labels = host.toLowerCase().split(".");
+  return PLATFORMS.find((name) => labels.includes(name.toLowerCase())) || host;
+}
+
 export function DatingDrafts() {
   const { t } = useI18n();
   const [rows, setRows] = useState<Draft[] | null>(null);
@@ -49,8 +56,10 @@ export function DatingDrafts() {
           const name = [...drafts].reverse().find((row) => row.her_name)?.her_name || thread;
           return (
             <article key={thread} className="card">
-              <strong dir="auto">{name}</strong>
-              <p>{latest.platform}</p>
+              <div>
+                <strong dir="auto">{name}</strong>{" "}
+                {latest.platform ? <span className="pill">{platformName(latest.platform)}</span> : null}
+              </div>
               {drafts.map((row) => {
                 const text = edits[row.id] ?? row.draft_text;
                 const sendable = row.kind === "reply" || row.kind === "opener";

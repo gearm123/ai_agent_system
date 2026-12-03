@@ -25,9 +25,21 @@ CloseReason = Literal["escalated", "let_go", "ended_by_user"]
 # Dismissing one of these drafts ends the match.
 CLOSES = {"your_move": "escalated", "let_go": "let_go"}
 
+PLATFORMS = ("Tinder", "OkCupid", "Bumble")
+
 router = APIRouter(prefix="/drafts", dependencies=[Depends(identify)])
 staff_router = APIRouter(prefix="/staff/drafts", dependencies=[Depends(identify)])
 match_router = APIRouter(prefix="/matches", dependencies=[Depends(identify)])
+
+
+def thread_title(thread_key: str, her_name: str) -> str | None:
+    """"<her name> · <Platform>". None without a name or on an unknown platform."""
+    labels = thread_key.split("://", 1)[-1].split("/", 1)[0].lower().split(".")
+    platform = next((name for name in PLATFORMS if name.lower() in labels), None)
+    if not platform or not her_name.strip():
+        return None
+    suffix = f" · {platform}"
+    return f"{her_name.strip()[:200 - len(suffix)]}{suffix}"
 
 
 def kind_of(reply: str, first: bool) -> str | None:

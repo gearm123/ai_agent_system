@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.companies.keys import issue_key
-from app.db.models import User
+from app.db.models import Conversation, User
 from app.db.repositories import save_customer
 from tests.fakes import FakeGemini, text_response
 
@@ -36,6 +36,9 @@ async def test_a_draft_is_created_approved_and_sent_only_by_its_user(api):
     first = await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True, "her_name": "Noa", "text": "היי"})
     second = await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True})
     reply_id, info_id = first.json()["draft_id"], second.json()["draft_id"]
+
+    async with application.state.session_factory() as session:
+        assert (await session.get(Conversation, first.json()["conversation_id"])).title == "Noa · Tinder"
 
     pending = (await client.get("/staff/drafts", headers=company)).json()
     assert [(row["id"], row["kind"]) for row in pending] == [(reply_id, "opener"), (info_id, "let_go")]
