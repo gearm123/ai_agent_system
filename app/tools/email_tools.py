@@ -16,7 +16,7 @@ from app.core.types import ToolContext
 def register(registry: Registry) -> None:
     registry.register(ToolSpec(
         name="email_send",
-        description="Send an email. This waits for human approval and does not send during the model turn.",
+        description="Send an email. Depending on the company's write rules it is sent now, waits for human approval, or is refused. The result says which.",
         parameters={
             "type": "object",
             "properties": {

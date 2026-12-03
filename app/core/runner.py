@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.approvals import queue_approval, summarize_action
+from app.core.write_policy import BLOCKED_MESSAGE, decide_write
 from app.core.context_builder import (
     company_api_guide_section,
     insert_data_sources,
@@ -716,6 +717,14 @@ async def run_agent(
                         parent_conversation_id=parent_conversation_id,
                         parent_run_id=parent_run_id,
                     )
+                    ctx.caller = await _write_caller(
+                        session,
+                        customer_id=customer_id,
+                        user_id=user_id,
+                        trigger=trigger,
+                        conversation=conversation,
+                        parent_run_id=parent_run_id,
+                    )
                     handed_off = False
                     outcomes = await _run_tool_calls(
                         calls,
@@ -1026,6 +1035,29 @@ def _tool_context(
     )
 
 
+async def _write_caller(
+    session: AsyncSession,
+    *,
+    customer_id: str,
+    user_id: str | None,
+    trigger: str,
+    conversation: Any,
+    parent_run_id: str | None,
+) -> str:
+    """Who is behind this run, for the company's write rules."""
+    if user_id is None:
+        return "visitor" if trigger == "chat" or conversation.contact_id else "automation"
+    if trigger == "delegation" and parent_run_id:
+        parent = await session.get(AgentRun, parent_run_id)
+        trigger = parent.trigger if parent else ""
+    if trigger != "chat":
+        return "automation"
+    user = await session.get(User, user_id)
+    if user is None or not user.active or user.customer_id not in (customer_id, None):
+        return "automation"
+    return "staff"
+
+
 async def _run_tool_calls(
     calls: list[Any],
     *,
@@ -1112,7 +1144,16 @@ async def _execute_call(
         clean = filter_and_validate(spec.parameters, raw_args)
     except SchemaError as exc:
         return packed({"error": str(exc)}, None, raw_args)
-    if spec.effects(clean):
+    writes = spec.effects(clean)
+    asked = dict(clean)
+    unsure, reason = False, ""
+    if spec.side_effect or name == "company_api_request":
+        unsure = clean.pop("needs_confirmation", None) is True
+        reason = " ".join(str(clean.pop("reason", "") or "").split())[:200]
+    decision = decide_write(current_company.get(), name, asked, ctx.caller) if writes else "auto"
+    if decision == "block":
+        return packed({"error": BLOCKED_MESSAGE}, None, clean)
+    if decision == "approve" and writes:
         summary = summarize_action(name, clean)
         if name == "request_approval":
             summary = str(clean.get("summary") or summary)
@@ -1125,7 +1166,7 @@ async def _execute_call(
             run_id=ctx.run_id,
             action=name,
             args={key: value for key, value in clean.items() if not (name == "company_api_request" and key == "summary")},
-            summary=summary,
+            summary=f"{summary} (Agent is unsure: {reason})" if unsure and reason else summary,
             context=ctx.context,
             user_id=ctx.user_id,
         )

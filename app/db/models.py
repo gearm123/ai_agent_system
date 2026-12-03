@@ -103,6 +103,7 @@ class CustomerConfig(Base):
     company_api_guide: Mapped[str] = mapped_column(Text, default="")
     company_api_auth: Mapped[str] = mapped_column(String(200), default="bearer")
     company_api_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    write_policy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     drive_folders_json: Mapped[str] = mapped_column(Text, default="{}")
     drive_scope: Mapped[str] = mapped_column(String(20), default="selected")
     google_delegated_user: Mapped[str] = mapped_column(String(320), default="")

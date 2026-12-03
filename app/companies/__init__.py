@@ -58,6 +58,7 @@ class CompanyCredentials:
     pending_rotations: dict[str, str] = field(default_factory=dict)
     pending_reconnects: set[str] = field(default_factory=set)
     timezone: str = ""
+    write_policy: dict = field(default_factory=dict)
 
     def secret_flags(self) -> dict[str, bool]:
         return {
@@ -151,6 +152,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         microsoft_refresh_token=_token(settings, microsoft.refresh_token if microsoft else ""),
         microsoft_connection_status=(microsoft.status if microsoft else "") or "active",
         timezone=(config.timezone if config else "") or "",
+        write_policy=dict((config.write_policy if config else None) or {}),
     )
 
 

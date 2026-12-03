@@ -51,6 +51,7 @@ class ToolContext:
     data_sources: list[str] = field(default_factory=list)
     parent_conversation_id: str | None = None
     parent_run_id: str | None = None
+    caller: str = "automation"  # staff, visitor or automation; see app/core/write_policy.py
 
 
 @dataclass

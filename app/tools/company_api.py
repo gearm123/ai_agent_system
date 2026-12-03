@@ -99,7 +99,7 @@ def register(registry: Registry) -> None:
     ))
     registry.register(ToolSpec(
         name="company_api_request",
-        description="Call an allow-listed company API path. GET runs immediately. Any other method waits for human approval.",
+        description="Call an allow-listed company API path. GET runs immediately. Any other method follows the company's write rules: it runs, waits for human approval, or is refused. The result says which.",
         parameters={
             "type": "object",
             "properties": {

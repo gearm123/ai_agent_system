@@ -1,0 +1,124 @@
+"""Per-company rules for when a staff agent's write runs, waits for approval, or is refused."""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from fnmatch import fnmatchcase
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+Decision = Literal["auto", "approve", "block"]
+# staff: a signed-in person asked, live. visitor: a website or outside customer. automation: everything else.
+Caller = Literal["staff", "visitor", "automation"]
+
+CONFIRM_PARAMETERS = {
+    "needs_confirmation": {
+        "type": "boolean",
+        "description": "Set true when the request is ambiguous or you're unsure this is what the user wants.",
+    },
+    "reason": {"type": "string", "description": "With needs_confirmation, a short reason for the doubt."},
+}
+BLOCKED_MESSAGE = (
+    "This change is not allowed here by the company's write rules. Nothing was changed and no approval was "
+    "requested. Tell the user it cannot be done from this chat."
+)
+
+
+class RuleMatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str = Field(min_length=1)
+    method: str | None = None
+    path: str | None = None  # a pattern such as /orders/*; * also crosses "/"
+
+
+class WriteRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    match: RuleMatch
+    decision: Decision
+
+
+class WritePolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default: Literal["approve", "auto"] = "approve"
+    rules: list[WriteRule] = Field(default_factory=list)
+    approve_deletes: bool = True
+    approve_bulk_over: int = Field(default=10, ge=0)
+
+
+def parse_policy(raw: Any) -> WritePolicy:
+    """The stored policy. Anything missing or unreadable means every write waits for approval."""
+    try:
+        return WritePolicy.model_validate(raw or {})
+    except ValidationError:
+        return WritePolicy()
+
+
+def _method(args: dict[str, Any]) -> str:
+    return str(args.get("method") or "").strip().upper()
+
+
+def _clean_path(raw: str) -> str:
+    path = re.split(r"[?#]", raw.strip(), maxsplit=1)[0]
+    return posixpath.normpath("/" + path.lstrip("/"))
+
+
+def _unclear_path(raw: str) -> bool:
+    """A spelling the server could read differently from the rules."""
+    return any(mark in raw for mark in ("..", "%", "?", "#", "//", "\\", "/./"))
+
+
+def _matches(rule: WriteRule, tool: str, args: dict[str, Any]) -> bool:
+    match = rule.match
+    if match.tool != tool:
+        return False
+    if match.method and match.method.strip().upper() != _method(args):
+        return False
+    if match.path:
+        return fnmatchcase(_clean_path(str(args.get("path") or "")), _clean_path(match.path))
+    return True
+
+
+def _longest_list(value: Any) -> int:
+    if isinstance(value, dict):
+        found = 0
+        for key, item in value.items():
+            if str(key).lower().endswith("ids") and isinstance(item, str):
+                found = max(found, len([part for part in item.split(",") if part.strip()]))
+            found = max(found, _longest_list(item))
+        return found
+    if isinstance(value, list):
+        return max([len(value), *(_longest_list(item) for item in value)])
+    return 0
+
+
+def record_count(tool: str, args: dict[str, Any]) -> int:
+    """How many records one call touches: email recipients, otherwise the longest list sent."""
+    if tool == "email_send":
+        addresses = f"{args.get('to') or ''},{args.get('cc') or ''}"
+        return len([part for part in re.split(r"[,;]", addresses) if part.strip()])
+    return max(1, _longest_list(args))
+
+
+def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) -> Decision:
+    if caller == "visitor":
+        return "block"
+    policy = parse_policy(getattr(company, "write_policy", None))
+    decision: Decision | None = next((rule.decision for rule in policy.rules if _matches(rule, tool, args)), None)
+    if decision is None:
+        deletes = policy.approve_deletes and _method(args) == "DELETE"
+        if deletes or record_count(tool, args) > policy.approve_bulk_over:
+            decision = "approve"
+        else:
+            decision = policy.default
+    if decision == "auto":
+        # Only a live request from staff may write without a person approving it.
+        if caller != "staff" or args.get("needs_confirmation") is True:
+            return "approve"
+        if tool == "company_api_request" and _unclear_path(str(args.get("path") or "")):
+            return "approve"
+    return decision

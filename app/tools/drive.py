@@ -24,7 +24,7 @@ NOT_CONFIGURED = {"error": "Drive is not configured"}
 def register(registry: Registry) -> None:
     registry.register(ToolSpec(
         name="drive_upload_file",
-        description="Upload a text file into a Drive folder. This changes Drive and waits for human approval.",
+        description="Upload a text file into a Drive folder. This changes Drive. Depending on the company's write rules it runs now, waits for human approval, or is refused.",
         parameters={
             "type": "object",
             "properties": {
@@ -40,7 +40,7 @@ def register(registry: Registry) -> None:
     ))
     registry.register(ToolSpec(
         name="drive_move_file",
-        description="Move a Drive file into another configured folder. This waits for human approval.",
+        description="Move a Drive file into another configured folder. Depending on the company's write rules it runs now, waits for human approval, or is refused.",
         parameters={
             "type": "object",
             "properties": {
@@ -54,7 +54,7 @@ def register(registry: Registry) -> None:
     ))
     registry.register(ToolSpec(
         name="drive_create_draft_document",
-        description="Create a Google Doc draft from text. This waits for human approval.",
+        description="Create a Google Doc draft from text. Depending on the company's write rules it runs now, waits for human approval, or is refused.",
         parameters={
             "type": "object",
             "properties": {

@@ -6,6 +6,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.core.write_policy import CONFIRM_PARAMETERS
+
 ToolFn = Callable[..., Awaitable[dict[str, Any]]]
 
 
@@ -32,6 +34,9 @@ class Registry:
     def register(self, spec: ToolSpec) -> None:
         if spec.name in self._tools:
             raise ValueError(f"Tool '{spec.name}' is already registered.")
+        if spec.side_effect or spec.name == "company_api_request":
+            properties = {**(spec.parameters.get("properties") or {}), **CONFIRM_PARAMETERS}
+            spec.parameters = {**spec.parameters, "properties": properties}
         self._tools[spec.name] = spec
 
     def get(self, name: str) -> ToolSpec | None:
