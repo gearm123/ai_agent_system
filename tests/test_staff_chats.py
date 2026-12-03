@@ -20,8 +20,8 @@ from tests.support.factory import seed_companies
 async def test_one_chat_is_deleted_and_the_other_stays(session):
     await session.commit()
     connection = await session.connection()
-    await connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-    assert (await session.execute(text("PRAGMA foreign_keys"))).scalar() == 1
+    if connection.dialect.name == "sqlite":
+        assert (await session.execute(text("PRAGMA foreign_keys"))).scalar() == 1
     await seed_companies(session)
     kept = await create_conversation(
         session, customer_id="acme_test", agent_name="office-assistant", user_id="dana", trigger="chat", title="keep"

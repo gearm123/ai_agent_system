@@ -51,6 +51,10 @@ async def _prepare_schema(engine, url: str) -> None:
             await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await connection.run_sync(Base.metadata.drop_all)
         await connection.run_sync(Base.metadata.create_all)
+        if url.startswith("postgresql"):
+            # Only migration 005 adds this column, so create_all misses it. It is left
+            # unsized here (the migration uses vector(768)) because tests embed short vectors.
+            await connection.execute(text("ALTER TABLE knowledge_chunks ADD COLUMN embedding_vec vector"))
 
 
 async def seed_parents(session, *customer_ids: str) -> None:
