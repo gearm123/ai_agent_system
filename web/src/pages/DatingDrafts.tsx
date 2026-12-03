@@ -74,7 +74,7 @@ export function DatingDrafts() {
                       </>
                     ) : (
                       <div className="row">
-                        <span dir="auto">{t(`kind_${row.kind}` as "kind_your_move")}: {row.draft_text.replace(/^[^:]*:\s*/, "")}</span>
+                        <span dir="auto" style={{ whiteSpace: "pre-wrap" }}>{t(`kind_${row.kind}` as "kind_your_move")}: {row.draft_text.replace(/^[^:]*:\s*/, "")}</span>
                         <button className="ghost" type="button" onClick={() => decide(row.id, "skip")}>{t("dismiss")}</button>
                       </div>
                     )}
