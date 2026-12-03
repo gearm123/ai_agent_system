@@ -65,10 +65,15 @@ export function DatingDrafts() {
                     {sendable ? (
                       <>
                         <label>{t("draft")}
-                          <textarea dir="auto" rows={3} value={text} onChange={(event) => setEdits((current) => ({ ...current, [row.id]: event.target.value }))} />
+                          <textarea id={`draft-${row.id}`} dir="auto" rows={3} value={text} onChange={(event) => setEdits((current) => ({ ...current, [row.id]: event.target.value }))} />
                         </label>
+                        <a href={`#draft-${row.id}`} onClick={(event) => {
+                          event.preventDefault();
+                          setEdits((current) => ({ ...current, [row.id]: "" }));
+                          document.getElementById(`draft-${row.id}`)?.focus();
+                        }}>{t("writeOwn")}</a>
                         <div className="row">
-                          <button type="button" disabled={!text.trim()} onClick={() => decide(row.id, "approve", { draft_text: text })}>{t("approve")}</button>
+                          <button type="button" disabled={!text.trim()} onClick={() => decide(row.id, "approve", { draft_text: text })}>{t("approveSend")}</button>
                           <button className="ghost" type="button" onClick={() => decide(row.id, "skip")}>{t("skip")}</button>
                         </div>
                       </>
