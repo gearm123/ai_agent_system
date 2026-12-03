@@ -54,7 +54,6 @@ async def test_a_draft_is_created_approved_and_sent_only_by_its_user(api):
 
     assert (await client.post(f"/drafts/{reply_id}/sent", headers=personal)).status_code == 409
     assert (await client.post(f"/staff/drafts/{info_id}/approve", headers=company, json={"draft_text": "x"})).status_code == 400
-    assert (await client.post(f"/staff/drafts/{info_id}/skip", headers=company)).json()["status"] == "skipped"
     assert (await client.post(f"/staff/drafts/{reply_id}/approve", headers=company, json={"draft_text": "ערוך"})).status_code == 200
 
     approved = (await client.get("/drafts?status=approved", headers=personal)).json()
@@ -65,6 +64,11 @@ async def test_a_draft_is_created_approved_and_sent_only_by_its_user(api):
     made = await client.post("/drafts", headers=personal, json={"thread_key": thread, "draft_text": "עוד"})
     assert made.status_code == 200 and made.json()["status"] == "pending" and made.json()["conversation_id"] == first.json()["conversation_id"]
     assert (await client.post(f"/drafts/{made.json()['id']}/stale", headers=personal)).json()["status"] == "stale"
+
+    # Dismissing the let_go draft closes the match, so nothing else in it can be approved.
+    left = (await client.post("/drafts", headers=personal, json={"thread_key": thread, "draft_text": "x"})).json()["id"]
+    assert (await client.post(f"/staff/drafts/{info_id}/skip", headers=company)).json()["status"] == "skipped"
+    assert (await client.post(f"/staff/drafts/{left}/approve", headers=company, json={"draft_text": "x"})).status_code == 409
 
 
 @pytest.mark.asyncio

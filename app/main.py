@@ -94,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(assist.router)
     app.include_router(drafts.router)
     app.include_router(drafts.staff_router)
+    app.include_router(drafts.match_router)
 
     @app.middleware("http")
     async def add_public_cors(request: Request, call_next):

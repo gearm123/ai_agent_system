@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.drafts import AGENT, kind_of
+from app.api.drafts import AGENT, delete_card, kind_of
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
 from app.core.runner import run_agent
@@ -100,6 +100,8 @@ async def _thread(session: AsyncSession, customer_id: str, user_id: str, agent: 
         )
     )
     found = result.scalars().first()
+    if found is not None and found.match_status == "closed":
+        raise HTTPException(status_code=409, detail="This match is closed.")
     if found is not None and found.handled_by != "closed":
         if found.agent_name != agent:
             raise HTTPException(status_code=409, detail="This thread belongs to another agent.")
@@ -137,6 +139,8 @@ async def assist(
         message = f"{message}\n\n{body.text.strip()}"
     host = body.thread_key.split("://", 1)[-1].split("/", 1)[0]
     message = f"Platform: {host}\n{message}"
+    if body.agent == AGENT:
+        message = f"{message}\n\nThread: {body.thread_key}"
     queue = body.create_draft and body.agent == AGENT
     first = queue and not await list_messages(session, conversation.id)
     result = await run_agent(
@@ -155,6 +159,12 @@ async def assist(
         context={},
         trigger="chat",
     )
+    await session.refresh(conversation)
+    if conversation.match_status == "closed":
+        # Closed while the coach was writing: drop the reply and any card it saved.
+        await delete_card(session, customer_id, user_id, body.thread_key)
+        await session.commit()
+        raise HTTPException(status_code=409, detail="This match is closed.")
     answer = {"conversation_id": result.conversation_id, "reply": result.reply}
     kind = kind_of(result.reply, first) if queue and result.status == "completed" else None
     if kind:

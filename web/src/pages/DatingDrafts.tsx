@@ -28,7 +28,7 @@ export function DatingDrafts() {
     return () => window.clearInterval(timer);
   }, []);
 
-  function decide(id: string, path: "approve" | "skip", body?: unknown) {
+  function decide(id: string, path: "approve" | "skip" | "end", body?: unknown) {
     setError("");
     api(`/staff/drafts/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined })
       .then(load)
@@ -81,6 +81,9 @@ export function DatingDrafts() {
                   </div>
                 );
               })}
+              <div className="row">
+                <button className="ghost" type="button" onClick={() => decide(latest.id, "end")}>{t("endConversation")}</button>
+              </div>
             </article>
           );
         })}

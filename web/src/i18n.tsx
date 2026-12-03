@@ -45,11 +45,11 @@ const strings = {
     notifications: "Notifications", noAccess: "This section is not available for your role.",
     emptyInbox: "Nothing is waiting in this list.", pickConversation: "Choose a conversation.",
     emptyReports: "Nothing here yet.", find: "Search",
-    datingDrafts: "Dating drafts", skip: "Skip", dismiss: "Dismiss", herMessages: "Her last messages", draft: "Draft", emptyDrafts: "No drafts are waiting.",
+    datingDrafts: "Dating drafts", skip: "Skip", dismiss: "Dismiss", endConversation: "End conversation", herMessages: "Her last messages", draft: "Draft", emptyDrafts: "No drafts are waiting.",
     kind_your_move: "Your move", kind_her_move: "Her move", kind_let_go: "Let it go",
   },
   he: {
-    datingDrafts: "טיוטות היכרויות", skip: "דלג", dismiss: "הסתר", herMessages: "ההודעות האחרונות שלה", draft: "טיוטה", emptyDrafts: "אין טיוטות שממתינות.",
+    datingDrafts: "טיוטות היכרויות", skip: "דלג", dismiss: "הסתר", endConversation: "סיים שיחה", herMessages: "ההודעות האחרונות שלה", draft: "טיוטה", emptyDrafts: "אין טיוטות שממתינות.",
     kind_your_move: "התור שלך", kind_her_move: "התור שלה", kind_let_go: "לשחרר",
     chat: "צ׳אט", approvals: "אישורים", inbox: "פניות", reports: "דוחות", admin: "ניהול",
     signIn: "התחברות", email: "דוא״ל", sendLink: "שלחו לי קישור התחברות",

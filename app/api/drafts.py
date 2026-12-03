@@ -6,11 +6,11 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.staff_app import _allowed_agent, _ready
-from app.db.models import Conversation, Draft, User
+from app.db.models import Conversation, Draft, MemoryNote, User, utcnow
 from app.db.repositories import customer_agent_names
 from app.deps import Actor, allow_personal_key, get_session, identify, require_actor
 from app.staff.access import PLATFORM_ROLE
@@ -21,9 +21,13 @@ TAGS = {"🔔 Your move:": "your_move", "⏸ Her move:": "her_move", "✋ Let it
 SENDABLE = ("reply", "opener")
 Kind = Literal["reply", "opener", "your_move", "her_move", "let_go"]
 Status = Literal["pending", "approved", "skipped", "sent", "stale"]
+CloseReason = Literal["escalated", "let_go", "ended_by_user"]
+# Dismissing one of these drafts ends the match.
+CLOSES = {"your_move": "escalated", "let_go": "let_go"}
 
 router = APIRouter(prefix="/drafts", dependencies=[Depends(identify)])
 staff_router = APIRouter(prefix="/staff/drafts", dependencies=[Depends(identify)])
+match_router = APIRouter(prefix="/matches", dependencies=[Depends(identify)])
 
 
 def kind_of(reply: str, first: bool) -> str | None:
@@ -81,6 +85,56 @@ async def _move(session: AsyncSession, actor: Actor, draft_id: str, allowed: tup
     return _payload(row)
 
 
+async def delete_card(session: AsyncSession, customer_id: str, user_id: str, thread_key: str) -> None:
+    """Remove the match's card note. The key is cut to the length notes are saved with."""
+    await session.execute(
+        delete(MemoryNote).where(
+            MemoryNote.customer_id == customer_id,
+            MemoryNote.agent_name == AGENT,
+            or_(MemoryNote.user_id == user_id, MemoryNote.user_id.is_(None)),
+            func.lower(MemoryNote.key) == func.lower(f"Match {thread_key}".strip()[:200]),
+        )
+    )
+
+
+async def _match(session: AsyncSession, actor: Actor, thread_key: str) -> Conversation | None:
+    result = await session.execute(
+        select(Conversation).where(
+            Conversation.customer_id == actor.customer_id,
+            Conversation.user_id == actor.user_id,
+            Conversation.agent_name == AGENT,
+            Conversation.thread_key == thread_key,
+        )
+    )
+    return result.scalars().first()
+
+
+async def _close(session: AsyncSession, actor: Actor, conversation: Conversation, thread_key: str, reason: str) -> dict:
+    """End a match. One already closed keeps its first reason and time."""
+    if conversation.match_status != "closed":
+        conversation.match_status = "closed"
+        conversation.close_reason = reason
+        conversation.closed_at = utcnow()
+    await session.execute(
+        update(Draft)
+        .where(
+            Draft.company_id == actor.customer_id,
+            Draft.user_id == actor.user_id,
+            or_(Draft.thread_key == thread_key, Draft.conversation_id == conversation.id),
+            Draft.status == "pending",
+        )
+        .values(status="stale", updated_at=utcnow())
+    )
+    await delete_card(session, actor.customer_id, actor.user_id, thread_key)
+    await session.commit()
+    return {"thread_key": thread_key, "status": conversation.match_status, "close_reason": conversation.close_reason}
+
+
+async def _close_for_draft(session: AsyncSession, actor: Actor, draft: dict, reason: str) -> dict:
+    conversation = await _match(session, actor, draft["thread_key"]) or await session.get(Conversation, draft["conversation_id"])
+    return await _close(session, actor, conversation, conversation.thread_key or draft["thread_key"], reason)
+
+
 async def _owner(request: Request, session: AsyncSession) -> Actor:
     """The user behind a key, who must still be active and allowed to use the coach."""
     actor = require_actor(request.state.actor)
@@ -125,6 +179,9 @@ async def create_draft(body: DraftIn, request: Request, session: AsyncSession = 
     conversation = (await session.execute(query)).scalars().first()
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+    match = await _match(session, actor, body.thread_key)
+    if "closed" in (conversation.match_status, match.match_status if match else ""):
+        raise HTTPException(status_code=409, detail="This match is closed.")
     row = Draft(
         company_id=actor.customer_id,
         user_id=actor.user_id,
@@ -172,4 +229,63 @@ async def staff_approve(draft_id: str, body: ApproveIn, request: Request, sessio
 
 @staff_router.post("/{draft_id}/skip")
 async def staff_skip(draft_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
-    return await _move(session, await _staff(request, session), draft_id, ("pending",), "skipped")
+    actor = await _staff(request, session)
+    draft = await _move(session, actor, draft_id, ("pending",), "skipped")
+    if draft["kind"] in CLOSES:
+        await _close_for_draft(session, actor, draft, CLOSES[draft["kind"]])
+    return draft
+
+
+@staff_router.post("/{draft_id}/end")
+async def staff_end(draft_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """End the conversation with the match this draft belongs to."""
+    actor = await _staff(request, session)
+    row = await session.get(Draft, draft_id)
+    if row is None or row.company_id != actor.customer_id or row.user_id != actor.user_id:
+        raise HTTPException(status_code=404, detail="Draft not found.")
+    return await _close_for_draft(session, actor, _payload(row), "ended_by_user")
+
+
+@match_router.get("")
+@allow_personal_key
+async def list_matches(request: Request, platform: str = "", session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor = await _owner(request, session)
+    conversations = await session.execute(
+        select(Conversation)
+        .where(
+            Conversation.customer_id == actor.customer_id,
+            Conversation.user_id == actor.user_id,
+            Conversation.agent_name == AGENT,
+            Conversation.thread_key.is_not(None),
+        )
+        .order_by(Conversation.created_at, Conversation.id)
+    )
+    named = await session.execute(
+        select(Draft.thread_key, Draft.her_name)
+        .where(Draft.company_id == actor.customer_id, Draft.user_id == actor.user_id, Draft.her_name != "")
+        .order_by(Draft.created_at, Draft.id)
+    )
+    names = dict(named.all())
+    wanted = platform.strip().lower()
+    rows = []
+    for row in conversations.scalars():
+        # "tinder" and "tinder.com" both name the host of tinder.com/chat/1.
+        host = row.thread_key.split("://", 1)[-1].split("/", 1)[0].lower()
+        if wanted and wanted != host and wanted not in host.split("."):
+            continue
+        rows.append({"thread_key": row.thread_key, "her_name": names.get(row.thread_key, ""), "status": row.match_status})
+    return rows
+
+
+class CloseIn(BaseModel):
+    reason: CloseReason
+
+
+@match_router.post("/{thread_key:path}/close")
+@allow_personal_key
+async def close_match(thread_key: str, body: CloseIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    actor = await _owner(request, session)
+    conversation = await _match(session, actor, thread_key)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    return await _close(session, actor, conversation, thread_key, body.reason)
