@@ -213,6 +213,29 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
     return ("failed", problem) if problem else ("reverted", "")
 
 
+def _decision_line(row: ChangeRecord, outcome: str, note: str) -> str:
+    """One change, in words, for the event the model reads after a decision."""
+    summary = summarize_change(row)
+    if outcome == "accepted":
+        return summary
+    if outcome == "cant_undo":
+        return f"{summary} (can't be undone, it stays applied)"
+    if outcome == "conflict":
+        return f"{summary} (not reverted, conflict. {note})"
+    if outcome == "failed":
+        return f"{summary} (revert failed, it stays applied. {note})"
+    if row.revert_method == "DELETE" and row.revert_path:
+        return f"{_subject(row.revert_path)} removed (its creation was reverted)"
+    sent = row.request_body if isinstance(row.request_body, dict) else {}
+    old = _fields(row.before, sent)
+    restored = [
+        f"{key} reverted" if any(word in str(key).lower() for word in _HIDDEN) else f"{key} reverted to {_short(old.get(key))}"
+        for key, value in sent.items()
+        if old.get(key) != value
+    ]
+    return f"{_subject(row.path)} {', '.join(restored) or 'reverted'}"
+
+
 _STATUS = {"accepted": "accepted", "reverted": "reverted", "conflict": "revert_conflict"}
 
 
@@ -225,6 +248,7 @@ async def decide_changes(
     query = select(ChangeRecord).where(ChangeRecord.id.in_(list(items)), ChangeRecord.company_id == company.customer_id)
     rows = {row.id: row for row in (await session.execute(query)).scalars()}
     unfinished = False
+    lines: list[str] = []
     for change_id in reversed(list(items)):
         row = rows.get(change_id)
         if row is None or row.status != "applied":  # settled by an earlier try
@@ -233,6 +257,7 @@ async def decide_changes(
         row.status = _STATUS.get(outcome, row.status)
         unfinished = unfinished or outcome == "failed"
         items[change_id].update(outcome=outcome, note=note)
+        lines.append(_decision_line(row, outcome, note))
         content["items"] = [dict(item) for item in items.values()]  # copies, so the change is saved
         message.content = dict(content)
         await session.commit()  # each result is kept even if a later call breaks
@@ -240,6 +265,16 @@ async def decide_changes(
         content.update(decision="accepted" if accept else "rejected", decided_by=user_id)
         message.content = dict(content)
         await session.commit()
+    if lines:
+        verb = "accepted" if accept else "rejected"
+        await add_message(
+            session,
+            conversation_id=message.conversation_id,
+            run_id=None,
+            role="user",
+            type="event",
+            content={"text": f"User {verb} the changes: {'; '.join(lines)}", "staff_only": True},
+        )
     return message.content
 
 

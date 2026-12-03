@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
+from app.api.public_chat import _visible_message
 from app.db.models import ChangeRecord, CustomerConfig, Message, User
 from app.db.repositories import save_customer, sync_agents
 from app.staff.sessions import open_staff_session
@@ -111,3 +112,28 @@ async def test_accept_only_marks(api, backend):
     assert done.json()["content"]["decision"] == "accepted"
     assert backend.writes == writes and backend.lead["status"] == "contacted"
     assert await _statuses(application) == ["accepted"]
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_told_about_the_decision_on_the_next_turn(api, backend):
+    client, application = api
+    headers = await _staff(application)
+    message = await _run(client, application, headers, UPDATE, DELETE)
+    await _decide(client, headers, message, "reject")
+    async with application.state.session_factory() as session:
+        card = await session.get(Message, message["id"])
+        conversation_id = card.conversation_id
+        event = (await session.execute(
+            select(Message).where(Message.conversation_id == conversation_id).order_by(Message.seq.desc()).limit(1)
+        )).scalar_one()
+    text = "User rejected the changes: lead 7: deleted (can't be undone, it stays applied); lead 212 status reverted to new"
+    assert (event.role, event.type, event.content["text"]) == ("user", "event", text)
+    assert _visible_message(event) is None  # never in the website widget
+    application.state.gemini = FakeGemini([text_response("Understood.")])
+    sent = await client.post(
+        f"/staff/conversations/{conversation_id}/messages",
+        headers=headers,
+        json={"agent_name": "office-assistant", "message": "What happened?"},
+    )
+    assert sent.status_code == 200
+    assert "lead 212 status reverted to new" in str(application.state.gemini.calls[0])

@@ -26,10 +26,32 @@ def trim_history(messages: list[Any], limit: int) -> list[Any]:
     if limit <= 0:
         return []
     visible = [message for message in messages if getattr(message, "type", None) not in {"note", "aside", "changes"}]
+    visible = _after_open_calls(visible)
     window = list(visible) if len(visible) <= limit else list(visible[-limit:])
     while window and not _is_user_turn(window[0]):
         window.pop(0)
     return window
+
+
+def _after_open_calls(messages: list[Any]) -> list[Any]:
+    """A decision made while a reply was being written moves after that reply's pending tool results."""
+    ordered: list[Any] = []
+    held: list[Any] = []
+    waiting = 0
+    for message in messages:
+        kind = getattr(message, "type", None)
+        if waiting and kind == "event" and (getattr(message, "content", None) or {}).get("staff_only"):
+            held.append(message)
+            continue
+        ordered.append(message)
+        if kind == "function_call":
+            waiting += 1
+        elif kind == "function_response":
+            waiting = max(0, waiting - 1)
+        if not waiting:
+            ordered.extend(held)
+            held = []
+    return ordered + held
 
 
 def _is_user_turn(message: Any) -> bool:
