@@ -112,7 +112,12 @@ async def test_the_guide_is_cut_to_6000_characters(session):
 
 @pytest.mark.asyncio
 async def test_the_guide_is_left_out_when_it_does_not_apply(session):
-    assert "Company API guide" not in await _instruction(session, guide=GUIDE, mode="mock")
+    assert "Company API guide" not in await _instruction(session, guide=GUIDE, mode="off")
+
+
+@pytest.mark.asyncio
+async def test_the_guide_appears_for_the_demo_mock(session):
+    assert HEADING + GUIDE in await _instruction(session, guide=GUIDE, mode="mock")
 
 
 @pytest.mark.asyncio
