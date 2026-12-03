@@ -18,6 +18,7 @@ from app.core.approvals import apply_edits, approval_line, publish_approval_even
 from app.core.approval_auth import authorize_approval, authorize_reject
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
+from app.core.write_paths import WritePath
 from app.core.write_policy import WritePolicy, parse_policy
 from app.db.models import (
     AgentRun,
@@ -163,6 +164,7 @@ class SettingsIn(BaseModel):
     company_api_guide: str | None = None
     company_api_paths: list[str] | None = None
     write_policy: WritePolicy | None = None
+    company_api_write_paths: list[WritePath] | None = None
 
 
 class FoldersIn(BaseModel):
@@ -1584,6 +1586,7 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
         "company_api_guide": (config.company_api_guide if config else "") or "",
         "company_api_paths": list((config.company_api_paths if config else None) or []),
         "write_policy": parse_policy(config.write_policy if config else None).model_dump(),
+        "company_api_write_paths": list((config.company_api_write_paths if config else None) or []),
         "company_api_token_set": bool(
             config and config.secrets_enc and decrypt_secrets(request.app.state.settings, config.secrets_enc).get("company_api_token")
         ),
@@ -1640,6 +1643,8 @@ async def staff_settings_save(
         values["company_api_paths"] = [item.strip() for item in body.company_api_paths if item.strip()]
     if body.write_policy is not None:
         values["write_policy"] = body.write_policy.model_dump()
+    if body.company_api_write_paths is not None:
+        values["company_api_write_paths"] = [item.model_dump(exclude_none=True) for item in body.company_api_write_paths]
     secrets = {"company_api_token": body.company_api_token.strip()} if body.company_api_token else {}
     await save_company_config(session, request.app.state.settings, actor.customer_id, values, secrets)
     await ensure_embed_secret(session, request.app.state.settings, actor.customer_id)

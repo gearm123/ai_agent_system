@@ -196,6 +196,14 @@ async def execute_approval(
         registry=registry,
         agents=agents,
     )
+    from app.companies import current_company, load_company
+    from app.core.changes import post_changes, prepare_change, record_change
+
+    writes = spec.effects(args)
+    plan = None
+    if writes:
+        company = current_company.get() or await load_company(session, settings, approval.customer_id)
+        plan = await prepare_change(ctx, company, approval.action, args)
     try:
         result = await spec.implementation(ctx, **args)
         if not isinstance(result, dict):
@@ -209,6 +217,12 @@ async def execute_approval(
         approval.status = "failed"
         approval.result = {"error": str(exc)}
     await session.commit()
+    if plan is not None and approval.status == "executed":
+        change = await record_change(ctx, approval.action, args, approval.result, plan)
+        if change:
+            await post_changes(
+                session, run_id=approval.run_id or "", conversation_id=user_conversation_id(approval), only=[change]
+            )
     await session.refresh(approval)
     return approval
 

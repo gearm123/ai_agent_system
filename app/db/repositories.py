@@ -12,6 +12,7 @@ from app.db.models import (
     Agent,
     AgentRun,
     Approval,
+    ChangeRecord,
     Conversation,
     Draft,
     Customer,
@@ -229,6 +230,7 @@ async def erase_conversations(session: AsyncSession, ids: list[str]) -> int:
     """Delete chats and the messages, runs, and approvals that belong to them."""
     if not ids:
         return 0
+    await session.execute(delete(ChangeRecord).where(ChangeRecord.conversation_id.in_(ids)))
     await session.execute(delete(GeminiCall).where(GeminiCall.conversation_id.in_(ids)))
     await session.execute(delete(ToolCallRecord).where(ToolCallRecord.conversation_id.in_(ids)))
     await session.execute(delete(RunEvent).where(RunEvent.conversation_id.in_(ids)))

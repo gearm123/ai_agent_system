@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import posixpath
 import re
 from fnmatch import fnmatchcase
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.core.write_paths import clean_path, match_write, unclear_path
 
 Decision = Literal["auto", "approve", "block"]
 # staff: a signed-in person asked, live. visitor: a website or outside customer. automation: everything else.
@@ -62,16 +63,6 @@ def _method(args: dict[str, Any]) -> str:
     return str(args.get("method") or "").strip().upper()
 
 
-def _clean_path(raw: str) -> str:
-    path = re.split(r"[?#]", raw.strip(), maxsplit=1)[0]
-    return posixpath.normpath("/" + path.lstrip("/"))
-
-
-def _unclear_path(raw: str) -> bool:
-    """A spelling the server could read differently from the rules."""
-    return any(mark in raw for mark in ("..", "%", "?", "#", "//", "\\", "/./"))
-
-
 def _matches(rule: WriteRule, tool: str, args: dict[str, Any]) -> bool:
     match = rule.match
     if match.tool != tool:
@@ -79,7 +70,7 @@ def _matches(rule: WriteRule, tool: str, args: dict[str, Any]) -> bool:
     if match.method and match.method.strip().upper() != _method(args):
         return False
     if match.path:
-        return fnmatchcase(_clean_path(str(args.get("path") or "")), _clean_path(match.path))
+        return fnmatchcase(clean_path(str(args.get("path") or "")), clean_path(match.path))
     return True
 
 
@@ -106,7 +97,7 @@ def record_count(tool: str, args: dict[str, Any]) -> int:
 
 def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) -> Decision:
     if caller == "visitor":
-        return "block"
+        return "approve"  # a visitor's write always waits for a person
     policy = parse_policy(getattr(company, "write_policy", None))
     decision: Decision | None = next((rule.decision for rule in policy.rules if _matches(rule, tool, args)), None)
     if decision is None:
@@ -119,6 +110,9 @@ def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) 
         # Only a live request from staff may write without a person approving it.
         if caller != "staff" or args.get("needs_confirmation") is True:
             return "approve"
-        if tool == "company_api_request" and _unclear_path(str(args.get("path") or "")):
+        if tool == "company_api_request" and unclear_path(str(args.get("path") or "")):
+            return "approve"
+        # What cannot be undone is not done without a person.
+        if match_write(company, tool, args) is None:
             return "approve"
     return decision

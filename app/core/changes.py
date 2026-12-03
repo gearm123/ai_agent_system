@@ -1,0 +1,190 @@
+"""The change log: what each executed write changed, and whether it can be undone."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import or_, select
+
+from app.connectors import get_company_api
+from app.core.permissions import path_allowed
+from app.core.types import ToolContext
+from app.core.write_paths import PathMatch, clean_path, fill, match_write
+from app.db.models import AgentRun, ChangeRecord
+from app.db.repositories import add_message
+
+logger = logging.getLogger(__name__)
+
+_HIDDEN = ("password", "token", "secret", "api_key", "authorization")
+
+
+@dataclass
+class ChangePlan:
+    match: PathMatch | None = None
+    before: Any = None
+    reversible: bool = False
+
+
+async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[str, Any]) -> ChangePlan:
+    """Run before a write. For an update this reads the record as it is now."""
+    match = match_write(company, tool, args)
+    if match is None:
+        return ChangePlan()
+    if match.rule.delete:  # a create: reversible once the response gives the new id
+        return ChangePlan(match=match, reversible=True)
+    read = fill(match.rule.read or "", match.values)
+    if not read or not path_allowed(ctx, str(args.get("path") or "")) or not path_allowed(ctx, read):
+        return ChangePlan(match=match)
+    try:
+        found = await asyncio.wait_for(
+            get_company_api(ctx.settings).request("GET", read), timeout=ctx.settings.tool_timeout_seconds
+        )
+    except Exception as exc:
+        logger.info("Snapshot before a write failed: %s", type(exc).__name__)
+        return ChangePlan(match=match)
+    if not found or (isinstance(found, dict) and "error" in found):
+        return ChangePlan(match=match)
+    return ChangePlan(match=match, before=found, reversible=True)
+
+
+def _new_id(response: Any, name: str) -> str | None:
+    if not isinstance(response, dict):
+        return None
+    nested = [item for item in response.values() if isinstance(item, dict)]
+    places = [response, response.get("data"), nested[0] if len(nested) == 1 else None]
+    for place in places:
+        if not isinstance(place, dict):
+            continue
+        value = place.get(name, place.get("id"))
+        if isinstance(value, (str, int)) and re.fullmatch(r"[\w.:-]+", str(value)) and ".." not in str(value):
+            return str(value)
+    return None
+
+
+def _undo(plan: ChangePlan, args: dict[str, Any], response: Any) -> tuple[str | None, str | None]:
+    """The method and path that would reverse this write."""
+    if not plan.reversible or plan.match is None:
+        return None, None
+    template = plan.match.rule.delete
+    if not template:
+        return plan.match.rule.method, clean_path(str(args.get("path") or ""))
+    values = dict(plan.match.values)
+    for name in re.findall(r"\{(\w+)\}", template):
+        if name not in values:
+            found = _new_id(response, name)
+            if found is None:
+                return None, None
+            values[name] = found
+    return "DELETE", fill(template, values)
+
+
+async def record_change(ctx: ToolContext, tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) -> str | None:
+    """Store one executed write. The write already happened, so a failure here is only logged."""
+    try:
+        api = tool == "company_api_request"
+        undo_method, undo_path = _undo(plan, args, response)
+        target = args.get("path") if api else args.get("to") or args.get("file_id") or args.get("name") or args.get("title")
+        row = ChangeRecord(
+            company_id=ctx.customer_id,
+            run_id=ctx.run_id or None,
+            conversation_id=ctx.conversation_id,
+            tool=tool,
+            method=str(args.get("method") or "").upper() if api else None,
+            path=str(target or ""),
+            request_body=args.get("body") if api else args,
+            before=plan.before,
+            after=response,
+            reversible=undo_path is not None,
+            revert_method=undo_method,
+            revert_path=undo_path,
+        )
+        async with ctx.session.begin_nested():  # a failure must not undo the rest of the run
+            ctx.session.add(row)
+        await ctx.session.commit()
+        return row.id
+    except Exception:
+        logger.exception("Could not record a change for tool %s", tool)
+        return None
+
+
+def _short(value: Any) -> str:
+    text = " ".join(str("empty" if value in (None, "") else value).split())
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def _subject(path: str) -> str:
+    """'/leads/212' reads as 'lead 212'."""
+    parts = [part for part in clean_path(path).split("/") if part]
+    if not parts:
+        return "record"
+    at = next((index for index in range(len(parts) - 1, -1, -1) if any(ch.isdigit() for ch in parts[index])), None)
+    if at is None or at == 0:
+        return parts[-1].rstrip("s") or parts[-1]
+    name = f"{parts[at - 1].rstrip('s')} {parts[at]}"
+    return " ".join([name, *parts[at + 1:]])
+
+
+def _fields(record: Any, wanted: dict) -> dict:
+    """The record itself when the API wraps it, as in {"lead": {...}}."""
+    if not isinstance(record, dict):
+        return {}
+    if set(wanted) & set(record):
+        return record
+    nested = [item for item in record.values() if isinstance(item, dict)]
+    return nested[0] if len(nested) == 1 else record
+
+
+def summarize_change(row: ChangeRecord) -> str:
+    sent = row.request_body if isinstance(row.request_body, dict) else {}
+    if row.tool == "email_send":
+        return _short(f"email sent to {sent.get('to')}: {sent.get('subject')}")
+    if row.tool != "company_api_request":
+        return _short(f"{row.tool.replace('_', ' ')}: {row.path}")
+    if row.revert_method == "DELETE" and row.revert_path:
+        return f"{_subject(row.revert_path)}: created"
+    subject = _subject(row.path)
+    if row.method == "DELETE":
+        return f"{subject}: deleted"
+    old = _fields(row.before, sent)
+    changes = []
+    for key, value in sent.items():
+        if key in old and old[key] == value:
+            continue
+        if any(word in str(key).lower() for word in _HIDDEN):
+            changes.append(f"{key} changed")
+        elif key in old:
+            changes.append(f"{key} {_short(old[key])} → {_short(value)}")
+        else:
+            changes.append(f"{key} set to {_short(value)}")
+    if not changes:
+        return f"{subject}: {row.method} sent"
+    more = f", +{len(changes) - 4} more" if len(changes) > 4 else ""
+    return f"{subject}: {', '.join(changes[:4])}{more}"
+
+
+async def post_changes(session, *, run_id: str, conversation_id: str, only: list[str] | None = None) -> None:
+    """One chat message listing what a run, and the agents it delegated to, changed."""
+    children = select(AgentRun.id).where(AgentRun.parent_run_id == run_id)
+    query = select(ChangeRecord).where(or_(ChangeRecord.run_id == run_id, ChangeRecord.run_id.in_(children)))
+    if only is not None:
+        query = select(ChangeRecord).where(ChangeRecord.id.in_(only))
+    rows = list((await session.execute(query.order_by(ChangeRecord.created_at))).scalars())
+    if not rows:
+        return
+    items = [{"id": row.id, "summary": summarize_change(row), "reversible": row.reversible} for row in rows]
+    await add_message(
+        session,
+        conversation_id=conversation_id,
+        run_id=run_id or None,
+        role="model",
+        type="changes",
+        content={
+            "text": "\n".join(item["summary"] for item in items),
+            "change_record_ids": [item["id"] for item in items],
+            "items": items,
+        },
+    )

@@ -104,6 +104,7 @@ class CustomerConfig(Base):
     company_api_auth: Mapped[str] = mapped_column(String(200), default="bearer")
     company_api_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
     write_policy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    company_api_write_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
     drive_folders_json: Mapped[str] = mapped_column(Text, default="{}")
     drive_scope: Mapped[str] = mapped_column(String(20), default="selected")
     google_delegated_user: Mapped[str] = mapped_column(String(320), default="")
@@ -377,6 +378,28 @@ class Approval(Base):
     decided_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ChangeRecord(Base):
+    """One executed write, with what is needed to review or undo it."""
+
+    __tablename__ = "change_records"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"), nullable=True, index=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    tool: Mapped[str] = mapped_column(String(100))
+    method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    path: Mapped[str] = mapped_column(Text, default="")  # API path, or the target of another tool
+    request_body: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    before: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    after: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    reversible: Mapped[bool] = mapped_column(Boolean, default=False)
+    revert_method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    revert_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="applied")  # applied, accepted, reverted, revert_conflict
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class KnowledgeChunk(Base):

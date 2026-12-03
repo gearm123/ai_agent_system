@@ -25,7 +25,7 @@ def trim_history(messages: list[Any], limit: int) -> list[Any]:
     """
     if limit <= 0:
         return []
-    visible = [message for message in messages if getattr(message, "type", None) not in {"note", "aside"}]
+    visible = [message for message in messages if getattr(message, "type", None) not in {"note", "aside", "changes"}]
     window = list(visible) if len(visible) <= limit else list(visible[-limit:])
     while window and not _is_user_turn(window[0]):
         window.pop(0)
@@ -47,7 +47,7 @@ def history_composition(messages: list[Any]) -> dict[str, Any]:
     full = 0
     sent: list[Any] = []
     for message in messages:
-        if getattr(message, "type", None) in {"notice", "aside", "note"}:
+        if getattr(message, "type", None) in {"notice", "aside", "note", "changes"}:
             continue
         content = getattr(message, "content", None) or {}
         if (
@@ -122,7 +122,7 @@ def _to_gemini_contents(messages: list[Any], images: dict) -> list[types.Content
         parts = []
 
     for message in messages:
-        if getattr(message, "type", None) in {"notice", "aside"}:
+        if getattr(message, "type", None) in {"notice", "aside", "changes"}:
             continue
         content = getattr(message, "content", None) or {}
         if (

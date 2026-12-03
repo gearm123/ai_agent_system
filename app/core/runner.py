@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.approvals import queue_approval, summarize_action
+from app.core.changes import post_changes, prepare_change, record_change
 from app.core.write_policy import BLOCKED_MESSAGE, decide_write
 from app.core.context_builder import (
     company_api_guide_section,
@@ -935,6 +936,11 @@ async def run_agent(
             error=error,
             prompt_snapshot=prompt_snapshot,
         )
+        if trigger != "delegation":  # a delegated agent's writes are listed by the run that asked
+            try:
+                await post_changes(session, run_id=run.id, conversation_id=conversation.id)
+            except Exception:
+                logger.exception("Could not post the changes message")
         logger.info("Run finished status=%s steps=%s", status, len(steps))
         reply = strip_reply(reply)
         current_company.reset(company_token)
@@ -1151,6 +1157,11 @@ async def _execute_call(
         unsure = clean.pop("needs_confirmation", None) is True
         reason = " ".join(str(clean.pop("reason", "") or "").split())[:200]
     decision = decide_write(current_company.get(), name, asked, ctx.caller) if writes else "auto"
+    plan = None
+    if writes and decision == "auto":
+        plan = await prepare_change(ctx, current_company.get(), name, clean)
+        if not plan.reversible:  # the record could not be read first, so a person decides
+            decision = "approve"
     if decision == "block":
         return packed({"error": BLOCKED_MESSAGE}, None, clean)
     if decision == "approve" and writes:
@@ -1201,6 +1212,8 @@ async def _execute_call(
                 ceiling = settings.full_read_max_chars + 4000
             elif requested > settings.tool_result_max_chars:
                 ceiling = min(requested, settings.full_read_max_chars) + 4000
+        if plan is not None and "error" not in result:
+            await record_change(ctx, name, clean, result, plan)
         prepared = _prepare_result(result, ceiling)
         outcome = packed(prepared, None, clean, result)
     await flush_connection_events(ctx.session, ctx.settings)

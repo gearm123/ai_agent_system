@@ -59,6 +59,7 @@ class CompanyCredentials:
     pending_reconnects: set[str] = field(default_factory=set)
     timezone: str = ""
     write_policy: dict = field(default_factory=dict)
+    company_api_write_paths: list[dict] = field(default_factory=list)
 
     def secret_flags(self) -> dict[str, bool]:
         return {
@@ -153,6 +154,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         microsoft_connection_status=(microsoft.status if microsoft else "") or "active",
         timezone=(config.timezone if config else "") or "",
         write_policy=dict((config.write_policy if config else None) or {}),
+        company_api_write_paths=list((config.company_api_write_paths if config else None) or []),
     )
 
 
