@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from app.api.public_chat import _visible_message
+from app.connectors import mock_company_api
 from app.db.models import ChangeRecord, CustomerConfig, Message, User
 from app.db.repositories import save_customer, sync_agents
 from app.staff.sessions import open_staff_session
@@ -137,3 +138,18 @@ async def test_the_model_is_told_about_the_decision_on_the_next_turn(api, backen
     )
     assert sent.status_code == 200
     assert "lead 212 status reverted to new" in str(application.state.gemini.calls[0])
+
+
+@pytest.mark.asyncio
+async def test_the_demo_leads_can_be_changed_and_reverted(api, monkeypatch):
+    monkeypatch.setattr(mock_company_api, "_LEADS", {212: {"id": 212, "name": "Noa", "email": "", "status": "new"}})
+    client, application = api
+    headers = await _staff(application)
+    async with application.state.session_factory() as session:
+        (await session.get(CustomerConfig, "acme_test")).company_api_mode = "mock"
+        await session.commit()
+    message = await _run(client, application, headers, UPDATE, CREATE)
+    assert message["content"]["text"] == "lead 212: status new → contacted\nlead 213: created"
+    done = await _decide(client, headers, message, "reject")
+    assert [item["outcome"] for item in done.json()["content"]["items"]] == ["reverted", "reverted"]
+    assert mock_company_api._LEADS == {212: {"id": 212, "name": "Noa", "email": "", "status": "new"}}

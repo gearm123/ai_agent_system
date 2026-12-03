@@ -7,6 +7,40 @@ from datetime import date
 from app.connectors.mock_data import build_catalog
 
 
+# Demo leads, the one resource the mock really changes. Kept in memory: a restart resets them.
+_LEADS: dict[int, dict] = {
+    212: {"id": 212, "name": "Noa Levi", "email": "noa@example.com", "status": "new"},
+    213: {"id": 213, "name": "Amir Cohen", "email": "amir@example.com", "status": "contacted"},
+}
+_LEAD_FIELDS = ("name", "email", "status")
+
+
+def _leads(method: str, path: str, body: dict) -> dict:
+    changes = {key: body[key] for key in _LEAD_FIELDS if key in body}
+    if path == "/leads":
+        if method == "GET":
+            return {"leads": [dict(row) for row in _LEADS.values()]}
+        if method != "POST":
+            return {"error": f"Mock API cannot {method} /leads"}
+        if not changes.get("name"):
+            return {"error": "A lead needs a name"}
+        new_id = max(_LEADS, default=211) + 1
+        _LEADS[new_id] = {"id": new_id, "email": "", "status": "new", **changes}
+        return dict(_LEADS[new_id])
+    key = path.removeprefix("/leads/")
+    row = _LEADS.get(int(key)) if key.isdecimal() else None
+    if row is None:
+        return {"error": "Lead not found"}
+    if method == "PATCH":
+        row.update(changes)
+    elif method == "DELETE":
+        del _LEADS[row["id"]]
+        return {"status": "deleted"}
+    elif method != "GET":
+        return {"error": f"Mock API cannot {method} a lead"}
+    return dict(row)
+
+
 class MockCompanyApi:
     def __init__(self, today: date | None = None) -> None:
         self.catalog = build_catalog(today)
@@ -110,6 +144,8 @@ class MockCompanyApi:
 
     async def request(self, method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
         method = method.upper()
+        if path == "/leads" or path.startswith("/leads/"):
+            return _leads(method, path, body or {})
         if method != "GET":
             return {
                 "status": "accepted",
