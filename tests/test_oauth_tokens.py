@@ -91,6 +91,7 @@ def test_an_unconnected_company_does_not_use_server_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parents("north")
 async def test_microsoft_rotated_refresh_token_is_saved(session, monkeypatch):
     settings = _server_settings()
     company = CompanyCredentials(customer_id="north", microsoft_refresh_token="ms-refresh")
@@ -132,6 +133,7 @@ async def test_microsoft_rotated_refresh_token_is_saved(session, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parents("north")
 async def test_invalid_grant_marks_reconnect_and_notifies_an_admin_once(session, monkeypatch):
     settings = _server_settings()
     company = CompanyCredentials(customer_id="north", microsoft_refresh_token="ms-refresh")

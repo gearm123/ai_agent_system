@@ -20,6 +20,8 @@ from tests.fakes import FakeGemini, call_response, text_response
 from tests.test_runner import agent_with
 from tests.test_worker import _ctx
 
+pytestmark = pytest.mark.parents("plant")
+
 
 def test_keyword_detector_matches_the_handoff_phrases():
     assert message_asks_for_a_person("I want to talk to someone")

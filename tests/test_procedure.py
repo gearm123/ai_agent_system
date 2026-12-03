@@ -18,6 +18,8 @@ from tests.fakes import FakeGemini, RateLimit, ServerError, call_response, text_
 from tests.support.factory import seed_companies
 from tests.test_runner import agent_with, registry_with_clock
 
+pytestmark = pytest.mark.parents("plant")
+
 
 def two_calls() -> SimpleNamespace:
     first = SimpleNamespace(name="get_current_datetime", args={}, id="a")

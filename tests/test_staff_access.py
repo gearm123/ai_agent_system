@@ -4,14 +4,16 @@ import pytest
 from sqlalchemy import select
 
 from app.core.approval_auth import authorize_approval
-from app.db.models import Approval, ApprovalPolicy, Customer, User
+from app.db.models import Approval, ApprovalPolicy, Conversation, User
 from app.deps import Actor
 from app.staff.access import ensure_admin_approval_policies, sections_for
 
 
 @pytest.mark.asyncio
+@pytest.mark.parents("gil_test")
 async def test_an_admin_sees_approvals_and_can_decide_their_own(session):
-    session.add(Customer(id="gil_test", name="Gil Test"))
+    session.add(Conversation(id="conversation-1", customer_id="gil_test", agent_name="email-triage"))
+    await session.flush()
     session.add(User(id="gil", customer_id="gil_test", name="Gil", role="admin", allowed_agents=[]))
     session.add(User(id="sam", customer_id="gil_test", name="Sam", role="staff", allowed_agents=[]))
     approval = Approval(

@@ -10,6 +10,8 @@ from tests.conftest import make_settings
 from tests.fakes import FakeGemini, text_response
 from tests.test_runner import agent_with
 
+pytestmark = pytest.mark.parents("plant")
+
 GUIDE = "GET /v2/stock?sku=<sku> returns {sku, on_hand}. POST /v2/holds reserves stock."
 HEADING = "Company API guide:\n"
 

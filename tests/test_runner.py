@@ -9,6 +9,8 @@ from app.tools.utilities import register as register_utilities
 from tests.conftest import make_settings
 from tests.fakes import FakeGemini, call_response, text_response
 
+pytestmark = pytest.mark.parents("plant")
+
 
 def agent_with(*tools: str, max_steps: int = 4) -> AgentConfig:
     return AgentConfig(

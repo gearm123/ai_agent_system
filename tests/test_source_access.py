@@ -81,6 +81,7 @@ async def test_company_and_user_narrow_the_agent_sources(session):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parents("plant")
 async def test_smart_search_uses_chunks_built_in_advance(session):
     await replace_item_chunks(
         session,
@@ -135,6 +136,7 @@ async def test_smart_search_says_when_nothing_was_built(session):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parents("plant")
 async def test_uploads_search_list_and_read(session):
     session.add(UploadedItem(
         id="up-1",

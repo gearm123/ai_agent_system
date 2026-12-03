@@ -12,6 +12,8 @@ from app.db.repositories import create_conversation
 from app.queue.handlers import _send_channel
 from tests.conftest import make_settings
 
+pytestmark = pytest.mark.parents()
+
 SEND_SCOPE = "openid https://www.googleapis.com/auth/gmail.send"
 
 

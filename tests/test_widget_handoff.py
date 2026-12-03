@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.api.public_chat import _visible_message
 from app.core.types import AgentPermissions, ToolContext
-from app.db.models import Contact, ContactSession, Conversation, Message, Widget, utcnow
+from app.db.models import AgentRun, Contact, ContactSession, Conversation, Message, Widget, utcnow
 from app.db.repositories import create_conversation
 from app.tools.handoff import escalate_to_human
 from tests.conftest import make_settings
@@ -46,6 +46,7 @@ async def _chat(session, *, mode: str, email: str = "desk@acme.test"):
     )
     conversation.contact_id = contact.id
     conversation.contact_session_id = visit.id
+    session.add(AgentRun(id="run", customer_id="acme_test", agent_name="customer-support", conversation_id=conversation.id, trigger="chat"))
     await session.commit()
     return conversation
 

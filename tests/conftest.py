@@ -6,14 +6,25 @@ import os
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import Pool, StaticPool
 
 from app.config import Settings
-from app.db.models import Base
+from app.db.models import Base, Customer
+from app.db.repositories import sync_agents
 from app.db.session import make_engine, make_session_factory
 from app.main import create_app
+
+
+@event.listens_for(Pool, "connect")
+def _enforce_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+    """Postgres always enforces foreign keys, so every SQLite test engine must too."""
+    if "sqlite" not in type(dbapi_connection).__name__.lower():
+        return
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
 
 
 def make_settings(**overrides) -> Settings:
@@ -42,14 +53,27 @@ async def _prepare_schema(engine, url: str) -> None:
         await connection.run_sync(Base.metadata.create_all)
 
 
+async def seed_parents(session, *customer_ids: str) -> None:
+    """Create the agent rows, and any missing companies, that foreign keys point at."""
+    await sync_agents(session)
+    for customer_id in customer_ids:
+        if await session.get(Customer, customer_id) is None:
+            session.add(Customer(id=customer_id, name=customer_id))
+    await session.commit()
+
+
 @pytest.fixture
-async def session():
+async def session(request):
+    """An empty database. @pytest.mark.parents("plant") adds the agents and those companies."""
+    marker = request.node.get_closest_marker("parents")
     external = _external_database_url()
     if external:
         engine = create_async_engine(external)
         await _prepare_schema(engine, external)
         factory = make_session_factory(engine)
         async with factory() as db:
+            if marker:
+                await seed_parents(db, *marker.args)
             yield db
         await engine.dispose()
         return
@@ -62,6 +86,8 @@ async def session():
         await connection.run_sync(Base.metadata.create_all)
     factory = make_session_factory(engine)
     async with factory() as db:
+        if marker:
+            await seed_parents(db, *marker.args)
         yield db
     await engine.dispose()
 

@@ -10,6 +10,8 @@ from tests.conftest import make_settings
 from tests.fakes import FakeGemini, text_response
 from tests.test_runner import agent_with
 
+pytestmark = pytest.mark.parents("plant")
+
 
 async def _offered(session, user_id: str | None) -> set[str]:
     registry = Registry()
