@@ -199,3 +199,11 @@ tr:last-child td { border-bottom: 0; }
 .file-chip bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-chip small { flex: none; color: #8d8d8d; }
 .file-chip button { flex: none; padding: 0 2px; background: transparent; color: #8d8d8d; }
+.changes-card { align-self: stretch; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); padding: 10px 12px; font-size: 13.5px; flex: none; }
+.changes-card ul { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
+.changes-card li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; overflow-wrap: anywhere; }
+.changes-card small { color: var(--muted); }
+.changes-card small.change-conflict, .changes-card small.change-failed { color: #b3261e; }
+.changes-actions { display: flex; gap: 6px; }
+.changes-actions button { padding: 4px 12px; font-size: 12.5px; }
+.changes-actions button.secondary { background: var(--paper); color: var(--text); border-color: var(--line); }

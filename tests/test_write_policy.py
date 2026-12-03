@@ -58,11 +58,25 @@ def test_a_visitor_write_always_waits_for_approval():
 
 
 def test_a_write_that_cannot_be_undone_waits():
-    allow = company(default="auto", approve_deletes=False, rules=[{"match": {"tool": "email_send"}, "decision": "auto"}])
-    assert decide_write(allow, "email_send", {"to": "a@x.test"}, "staff") == "approve"
-    assert decide_write(allow, "drive_move_file", {"file_id": "f"}, "staff") == "approve"
-    assert decide_write(allow, "company_api_request", api("PUT", "/unmapped/1"), "staff") == "approve"
-    assert decide_write(allow, "company_api_request", api("DELETE", "/orders/7"), "staff") == "approve"
+    broad = company(default="auto", approve_deletes=False)
+    assert decide_write(broad, "email_send", {"to": "a@x.test"}, "staff") == "approve"
+    assert decide_write(broad, "drive_move_file", {"file_id": "f"}, "staff") == "approve"
+    assert decide_write(broad, "company_api_request", api("PUT", "/unmapped/1"), "staff") == "approve"
+    assert decide_write(broad, "company_api_request", api("DELETE", "/orders/7"), "staff") == "approve"
+
+
+def test_a_rule_that_names_an_irreversible_write_opts_in():
+    rules = [
+        {"match": {"tool": "email_send"}, "decision": "auto"},
+        {"match": {"tool": "company_api_request", "method": "DELETE", "path": "/orders/*"}, "decision": "auto"},
+    ]
+    opted = company(rules=rules)
+    assert decide_write(opted, "email_send", {"to": "a@x.test"}, "staff") == "auto"
+    assert decide_write(opted, "company_api_request", api("DELETE", "/orders/7"), "staff") == "auto"
+    assert decide_write(opted, "company_api_request", api("DELETE", "/leads/7"), "staff") == "approve"
+    assert decide_write(opted, "drive_move_file", {"file_id": "f"}, "staff") == "approve"
+    assert decide_write(opted, "email_send", {"to": "a@x.test"}, "visitor") == "approve"
+    assert decide_write(opted, "email_send", {"to": "a@x.test"}, "automation") == "approve"
 
 
 def test_the_first_matching_rule_decides():

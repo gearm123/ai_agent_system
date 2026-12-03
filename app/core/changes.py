@@ -14,7 +14,7 @@ from app.connectors import get_company_api
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
 from app.core.write_paths import PathMatch, clean_path, fill, match_write
-from app.db.models import AgentRun, ChangeRecord
+from app.db.models import AgentRun, ChangeRecord, Message
 from app.db.repositories import add_message
 
 logger = logging.getLogger(__name__)
@@ -164,6 +164,83 @@ def summarize_change(row: ChangeRecord) -> str:
         return f"{subject}: {row.method} sent"
     more = f", +{len(changes) - 4} more" if len(changes) > 4 else ""
     return f"{subject}: {', '.join(changes[:4])}{more}"
+
+
+async def _call(settings: Any, method: str, path: str, body: dict | None = None) -> tuple[Any, str]:
+    """The response, or why the call did not work."""
+    try:
+        response = await asyncio.wait_for(
+            get_company_api(settings).request(method, path, body=body), timeout=settings.tool_timeout_seconds
+        )
+    except Exception as exc:
+        logger.info("Revert call failed: %s", type(exc).__name__)
+        return None, "The company API could not be reached."
+    if isinstance(response, dict) and "error" in response:
+        return None, _short(response["error"])
+    return response, ""
+
+
+async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple[str, str]:
+    """Undo one write. Returns reverted, conflict, cant_undo or failed, with a note."""
+    if not row.reversible or not row.revert_path:
+        return "cant_undo", ""
+    if row.revert_method == "DELETE":  # a create
+        _response, problem = await _call(settings, "DELETE", row.revert_path)
+        return ("failed", problem) if problem else ("reverted", "")
+    match = match_write(company, "company_api_request", {"method": row.method, "path": row.path})
+    read = fill(match.rule.read, match.values) if match and match.rule.read else None
+    if not read:
+        return "failed", "The read path for this change is no longer configured."
+    current, problem = await _call(settings, "GET", read)
+    if problem or not current:
+        return "failed", problem or "The record could not be read."
+    sent = row.request_body if isinstance(row.request_body, dict) else {}
+    before, after, now = (_fields(item, sent) for item in (row.before, row.after, current))
+    if before.get("id") is None or after.get("id") != before.get("id"):
+        after = {}  # the response was not the record, so what was sent is what to expect
+    names = list(sent) or [key for key in after if key in before]
+    expected = {key: after[key] if key in after else sent[key] for key in names}
+    changed = [key for key in names if key not in before or before[key] != expected[key]]
+    if not changed:
+        return ("reverted", "") if sent else ("conflict", "It is not clear what this change altered.")
+    differs = [key for key in changed if key not in now or now[key] != expected[key]]
+    if differs:
+        return "conflict", f"Changed again since: {', '.join(differs)}"
+    body = {key: before.get(key) for key in changed}
+    if row.method == "PUT":  # a PUT replaces the record, so keep the other fields as they are now
+        body = {**now, **body}
+    _response, problem = await _call(settings, row.method, row.path, body)
+    return ("failed", problem) if problem else ("reverted", "")
+
+
+_STATUS = {"accepted": "accepted", "reverted": "reverted", "conflict": "revert_conflict"}
+
+
+async def decide_changes(
+    session, *, message: Message, company: Any, settings: Any, accept: bool, user_id: str
+) -> dict:
+    """Accept or reject every change in one changes message, newest first."""
+    content = dict(message.content or {})
+    items = {item["id"]: dict(item) for item in content.get("items") or []}
+    query = select(ChangeRecord).where(ChangeRecord.id.in_(list(items)), ChangeRecord.company_id == company.customer_id)
+    rows = {row.id: row for row in (await session.execute(query)).scalars()}
+    unfinished = False
+    for change_id in reversed(list(items)):
+        row = rows.get(change_id)
+        if row is None or row.status != "applied":  # settled by an earlier try
+            continue
+        outcome, note = ("accepted", "") if accept else await revert_change(settings, company, row)
+        row.status = _STATUS.get(outcome, row.status)
+        unfinished = unfinished or outcome == "failed"
+        items[change_id].update(outcome=outcome, note=note)
+        content["items"] = [dict(item) for item in items.values()]  # copies, so the change is saved
+        message.content = dict(content)
+        await session.commit()  # each result is kept even if a later call breaks
+    if not unfinished:  # a failed revert leaves the buttons, to try again
+        content.update(decision="accepted" if accept else "rejected", decided_by=user_id)
+        message.content = dict(content)
+        await session.commit()
+    return message.content
 
 
 async def post_changes(session, *, run_id: str, conversation_id: str, only: list[str] | None = None) -> None:

@@ -462,7 +462,8 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
           </div>
           {open?.handled_by === "human" ? <div className="banner">{t("banner")}</div> : null}
           <div className="messages">
-            {(open?.messages || []).filter((message) => message.type === "text" || message.type === "event" || message.type === "notice").map((message) => (
+            {(open?.messages || []).filter((message) => message.type === "text" || message.type === "event" || message.type === "notice" || message.type === "changes").map((message) => (
+              message.type === "changes" ? <ChangesCard key={message.id} message={message} onDecided={(content) => setOpen((thread) => thread && { ...thread, messages: thread.messages.map((item) => (item.id === message.id ? { ...item, content } : item)) })} /> :
               message.content.approval ? <ApprovalNote key={message.id} item={message.content.approval as ApprovalLine} /> :
               <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">
                 {message.role === "staff" ? <small>{speaker(message.role)}</small> : null}
@@ -520,6 +521,54 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
           </form>
         </div>
       </section>
+    </div>
+  );
+}
+
+const CHANGE_OUTCOMES = { accepted: "changeAccepted", reverted: "changeReverted", conflict: "changeConflict", cant_undo: "changeCantUndo", failed: "changeFailed" } as const;
+interface ChangeLine { id: string; summary: string; reversible: boolean; outcome?: keyof typeof CHANGE_OUTCOMES; note?: string }
+
+function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (content: Record<string, unknown>) => void }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const items = (message.content.items || []) as ChangeLine[];
+  const decided = Boolean(message.content.decision);
+  const undoable = items.some((item) => item.reversible && (!item.outcome || item.outcome === "failed"));
+
+  async function decide(verdict: "accept" | "reject") {
+    setBusy(true);
+    setProblem("");
+    try {
+      const done = await api<{ content: Record<string, unknown> }>(`/staff/changes/${message.id}/${verdict}`, { method: "POST" });
+      onDecided(done.content);
+    } catch (reason) {
+      setProblem(reason instanceof Error ? reason.message : "Request failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="changes-card">
+      <strong>{t("changesTitle")}</strong>
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>
+            <span dir="auto">{item.summary}</span>
+            {item.outcome ? <small className={"change-" + item.outcome}>{t(CHANGE_OUTCOMES[item.outcome])}</small> : null}
+            {!item.outcome && !item.reversible ? <small>{t("changeCantUndo")}</small> : null}
+            {item.note ? <small dir="auto">{item.note}</small> : null}
+          </li>
+        ))}
+      </ul>
+      {!decided ? (
+        <div className="changes-actions">
+          <button type="button" disabled={busy} onClick={() => decide("accept")}>{t("changeAccept")}</button>
+          {undoable ? <button type="button" className="secondary" disabled={busy} onClick={() => decide("reject")}>{t("reject")}</button> : null}
+        </div>
+      ) : null}
+      {problem ? <p className="error" role="alert">{problem}</p> : null}
     </div>
   );
 }

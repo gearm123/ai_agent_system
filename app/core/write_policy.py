@@ -100,6 +100,7 @@ def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) 
         return "approve"  # a visitor's write always waits for a person
     policy = parse_policy(getattr(company, "write_policy", None))
     decision: Decision | None = next((rule.decision for rule in policy.rules if _matches(rule, tool, args)), None)
+    ruled = decision is not None
     if decision is None:
         deletes = policy.approve_deletes and _method(args) == "DELETE"
         if deletes or record_count(tool, args) > policy.approve_bulk_over:
@@ -112,7 +113,7 @@ def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) 
             return "approve"
         if tool == "company_api_request" and unclear_path(str(args.get("path") or "")):
             return "approve"
-        # What cannot be undone is not done without a person.
-        if match_write(company, tool, args) is None:
+        # What cannot be undone waits for a person, unless a rule names this write. The default is not enough.
+        if not ruled and match_write(company, tool, args) is None:
             return "approve"
     return decision

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -12,10 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.widgets import DisplayMode, HandoffMode, _branding, _origins, _public, _require_agent
-from app.companies import load_company, overlay, save_company_config
+from app.companies import current_company, load_company, overlay, save_company_config
 from app.security.crypto import decrypt_secrets
 from app.core.approvals import apply_edits, approval_line, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
+from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
 from app.core.write_paths import WritePath
@@ -65,6 +68,7 @@ from app.staff.sessions import request_is_https, revoke_user_sessions
 from app.widgets import frame_ancestors, new_identity_secret, new_public_key, seal_secret
 
 router = APIRouter(dependencies=[Depends(identify)])
+_changes_lock = asyncio.Lock()
 
 
 class NewChat(BaseModel):
@@ -508,6 +512,38 @@ async def staff_stop(
     )
     await session.commit()
     return {"stopping": changed.rowcount > 0}
+
+
+@router.post("/staff/changes/{message_id}/{verdict}")
+async def staff_decide_changes(
+    message_id: str,
+    verdict: Literal["accept", "reject"],
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.api.conversations import _readable
+
+    actor, _user = await _ready(request, session, "chat")
+    if request.state.staff_session is None:
+        raise HTTPException(status_code=403, detail="Sign in to the staff app to do this.")
+    async with _changes_lock:  # one decision at a time, so nothing is reverted twice
+        message = await session.get(Message, message_id, populate_existing=True)
+        if message is None or message.type != "changes":
+            raise HTTPException(status_code=404, detail="Changes not found.")
+        await _readable(session, actor, message.conversation_id)
+        if (message.content or {}).get("decision"):
+            raise HTTPException(status_code=409, detail="These changes were already decided.")
+        company = await load_company(session, request.app.state.settings, actor.customer_id)
+        bound = overlay(request.app.state.settings, company)
+        token = current_company.set(company)
+        try:
+            content = await decide_changes(
+                session, message=message, company=company, settings=bound,
+                accept=verdict == "accept", user_id=actor.user_id,
+            )
+        finally:
+            current_company.reset(token)
+    return {"id": message_id, "content": content}
 
 
 @router.post("/staff/conversations/{conversation_id}/messages")
