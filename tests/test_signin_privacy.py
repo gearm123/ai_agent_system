@@ -1,4 +1,4 @@
-"""Asking for a sign-in link says nothing about who has an account, and links and codes work once."""
+"""What asking for a sign-in link answers, its limits, and that only the newest unused link or code works."""
 
 from __future__ import annotations
 
@@ -42,19 +42,41 @@ async def _ask(client, email: str, ip: str = "203.0.113.1"):
     return response.status_code, response.json()
 
 
+SENT = (200, {"status": "sent"})
+UNREGISTERED = (200, {"status": "unregistered"})
+LIMITED = (429, {"detail": "Too many attempts, try again in a few minutes."})
+
+
 @pytest.mark.asyncio
-async def test_known_and_unknown_emails_get_the_same_answer(api):
+async def test_known_and_unknown_emails_get_different_answers(api):
     client, application = api
     await _prepare(application)
-    assert await _ask(client, KNOWN) == await _ask(client, UNKNOWN) == (200, {"status": "sent"})
+    assert await _ask(client, KNOWN) == SENT
+    assert await _ask(client, UNKNOWN) == UNREGISTERED
 
 
 @pytest.mark.asyncio
-async def test_without_smtp_the_answers_still_match(api):
+async def test_an_inactive_user_is_not_registered(api):
+    client, application = api
+    factory = await _prepare(application)
+    async with factory() as session:
+        await session.execute(update(User).values(active=False))
+        await session.commit()
+    assert await _ask(client, KNOWN) == UNREGISTERED
+    assert await _mails(factory) == 0
+
+
+@pytest.mark.asyncio
+async def test_without_smtp_nothing_is_sent_and_older_links_stay(api):
     client, application = api
     factory = await _prepare(application, smtp_host="")
-    assert await _ask(client, KNOWN) == await _ask(client, UNKNOWN) == (200, {"status": "sent"})
+    async with factory() as session:
+        older = await issue_token(session, purpose="magic", email=KNOWN, minutes=MAGIC_MINUTES)
+    assert await _ask(client, KNOWN) == SENT
+    assert await _ask(client, UNKNOWN) == UNREGISTERED
     assert await _mails(factory) == 0
+    async with factory() as session:
+        assert await take_token(session, older, "magic") is not None
 
 
 @pytest.mark.asyncio
@@ -73,8 +95,10 @@ async def test_three_links_per_email_in_15_minutes(api):
     client, application = api
     factory = await _prepare(application)
     answers = [await _ask(client, KNOWN, ip=f"203.0.113.{number}") for number in range(5)]
-    assert answers == [(200, {"status": "sent"})] * 5
+    assert answers == [SENT] * 3 + [LIMITED] * 2
     assert await _mails(factory) == 3
+    answers = [await _ask(client, UNKNOWN, ip=f"198.51.100.{number}") for number in range(4)]
+    assert answers == [UNREGISTERED] * 3 + [LIMITED]
 
 
 @pytest.mark.asyncio
@@ -83,7 +107,8 @@ async def test_ten_requests_per_ip_in_an_hour(api):
     factory = await _prepare(application)
     for number in range(10):
         await _ask(client, f"nobody{number}@example.com")
-    assert await _ask(client, KNOWN) == (200, {"status": "sent"})
+    assert await _ask(client, KNOWN) == LIMITED
+    assert await _ask(client, UNKNOWN) == LIMITED
     assert await _mails(factory) == 0
     await _ask(client, KNOWN, ip="198.51.100.7")
     assert await _mails(factory) == 1
@@ -105,6 +130,23 @@ async def test_a_link_works_once_and_expires(api):
 
 
 @pytest.mark.asyncio
+async def test_a_new_link_retires_older_unused_links(api):
+    _client, application = api
+    factory = await _prepare(application)
+    async with factory() as session:
+        other = await issue_token(session, purpose="magic", email=UNKNOWN, minutes=MAGIC_MINUTES)
+        invite = await issue_token(session, purpose="invite", email=KNOWN, minutes=MAGIC_MINUTES)
+        first = await issue_token(session, purpose="magic", email=KNOWN, minutes=MAGIC_MINUTES)
+        second = await issue_token(session, purpose="magic", email=KNOWN.upper(), minutes=MAGIC_MINUTES)
+        newest = await issue_token(session, purpose="magic", email=KNOWN, minutes=MAGIC_MINUTES)
+        assert await take_token(session, first, "magic") is None
+        assert await take_token(session, second, "magic") is None
+        assert await take_token(session, newest, "magic") is not None
+        assert await take_token(session, other, "magic") is not None
+        assert await take_token(session, invite, "invite") is not None
+
+
+@pytest.mark.asyncio
 async def test_a_widget_code_works_once_and_retires_older_codes(api):
     _client, application = api
     factory = await _prepare(application)
@@ -118,6 +160,7 @@ async def test_a_widget_code_works_once_and_retires_older_codes(api):
         await session.commit()
         await store_login_code(session, widget, UNKNOWN, "111111")
         await store_login_code(session, widget, UNKNOWN, "222222")
+        assert not await take_login_code(session, widget, UNKNOWN, "111111")
         assert await take_login_code(session, widget, UNKNOWN, "222222")
         assert not await take_login_code(session, widget, UNKNOWN, "222222")
         assert not await take_login_code(session, widget, UNKNOWN, "111111")

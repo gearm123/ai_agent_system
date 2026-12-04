@@ -56,6 +56,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 LINK_ANSWER = {"status": "sent"}
+UNREGISTERED_ANSWER = {"status": "unregistered"}
+TOO_MANY = "Too many attempts, try again in a few minutes."
 LINKS_PER_EMAIL = 3  # in 15 minutes
 LINKS_PER_IP = 10  # in an hour
 
@@ -216,17 +218,15 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
     email = body.email.strip().lower()
     if "@" not in email:
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
-    # Every outcome below answers the same, so the response never tells whether an account exists.
+    # The limits come first and count every email, so they also slow down guessing which emails have accounts.
     limiter = _limiter(request)
     if not limiter.allow("staff-link-ip:" + _client_ip(request), LINKS_PER_IP, 3600):
-        return LINK_ANSWER
+        raise HTTPException(status_code=429, detail=TOO_MANY)
     if not limiter.allow("staff-link:" + email, LINKS_PER_EMAIL, 15 * 60):
-        return LINK_ANSWER
+        raise HTTPException(status_code=429, detail=TOO_MANY)
     users = await accounts_for_login(session, email)
     if not users:
-        return LINK_ANSWER
-    raw = await issue_token(session, purpose="magic", email=email, minutes=MAGIC_MINUTES)
-    url = _origin(request) + "/app/sign-in?token=" + raw
+        return UNREGISTERED_ANSWER
     company_id = next((user.customer_id for user in users if user.customer_id), None)
     bound = request.app.state.settings
     sender_id = None  # the company whose SMTP sends it, otherwise the platform's
@@ -235,6 +235,9 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
     elif not bound.smtp_configured:
         logger.warning("A sign-in link was not sent: email is not configured.")
         return LINK_ANSWER
+    # Issued only once it can be sent, because issuing retires the older links.
+    raw = await issue_token(session, purpose="magic", email=email, minutes=MAGIC_MINUTES)
+    url = _origin(request) + "/app/sign-in?token=" + raw
     await enqueue_signin_email(
         session,
         bound,

@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useI18n } from "../i18n";
 
 type Consumed = { status: string; choice_token?: string; companies?: { company_id: string; name: string }[] };
@@ -65,9 +65,9 @@ export function SignIn() {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    api("/auth/email", { method: "POST", body: JSON.stringify({ email }) })
-      .then(() => setMessage(t("linkSent")))
-      .catch((error: Error) => setMessage(error.message));
+    api<{ status: string }>("/auth/email", { method: "POST", body: JSON.stringify({ email }) })
+      .then((result) => setMessage(t(result.status === "unregistered" ? "notRegistered" : "linkSent")))
+      .catch((error: Error) => setMessage(error instanceof ApiError && error.status === 429 ? t("tooMany") : error.message));
   }
 
   return (

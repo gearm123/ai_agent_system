@@ -50,6 +50,17 @@ async def issue_token(
     name: str | None = None,
     secret: str = "",
 ) -> str:
+    if purpose == "magic":
+        # Only the newest sign-in link works: asking for another retires the unused ones.
+        await session.execute(
+            update(StaffLoginToken)
+            .where(
+                StaffLoginToken.purpose == "magic",
+                StaffLoginToken.email == email.strip().lower(),
+                StaffLoginToken.used_at.is_(None),
+            )
+            .values(used_at=utcnow())
+        )
     row_id = new_id()
     raw = invite_token(secret, row_id) if secret and purpose == "invite" else new_login_token()
     session.add(
