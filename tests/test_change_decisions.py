@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.api.public_chat import _visible_message
 from app.connectors import mock_company_api
+from app.core.runner import WRITE_DONE
 from app.db.models import ChangeRecord, CustomerConfig, Message, User
 from app.db.repositories import save_customer, sync_agents
 from app.staff.sessions import open_staff_session
@@ -153,3 +154,18 @@ async def test_the_demo_leads_can_be_changed_and_reverted(api, monkeypatch):
     done = await _decide(client, headers, message, "reject")
     assert [item["outcome"] for item in done.json()["content"]["items"]] == ["reverted", "reverted"]
     assert mock_company_api._LEADS == {212: {"id": 212, "name": "Noa", "email": "", "status": "new"}}
+
+
+@pytest.mark.asyncio
+async def test_an_executed_write_says_so_and_accepting_it_reports_created(api, backend):
+    client, application = api
+    headers = await _staff(application)
+    message = await _run(client, application, headers, CREATE)
+    await _decide(client, headers, message, "accept")
+    async with application.state.session_factory() as session:
+        rows = list((await session.execute(select(Message).order_by(Message.seq))).scalars())
+    result = next(row.content["result"] for row in rows if row.type == "function_response")
+    assert result["write_status"] == WRITE_DONE and result["id"] == 213
+    assert rows[-1].content["text"] == "User accepted the changes: lead 213: created"
+    async with application.state.session_factory() as session:
+        assert "write_status" not in (await session.execute(select(ChangeRecord))).scalar_one().after

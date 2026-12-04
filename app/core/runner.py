@@ -100,6 +100,8 @@ SECRET_KEYS = {
 }
 
 
+WRITE_DONE = "Done. This change has been carried out. It is not waiting for approval."
+
 active_runs: set[str] = set()  # runs executing in this process; a row left "running" by a killed one is not here
 
 
@@ -1215,6 +1217,9 @@ async def _execute_call(
         if plan is not None and "error" not in result:
             await record_change(ctx, name, clean, result, plan)
         prepared = _prepare_result(result, ceiling)
+        if plan is not None and "error" not in result:
+            # The record alone reads like a request that is still open, so say that it ran.
+            prepared = {**prepared, "write_status": WRITE_DONE}
         outcome = packed(prepared, None, clean, result)
     await flush_connection_events(ctx.session, ctx.settings)
     return outcome
