@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import asyncio
 from types import SimpleNamespace
 from datetime import datetime, timezone
@@ -25,8 +26,9 @@ from app.core.change_history import change_history
 from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
-from app.connectors import get_company_api
+from app.connectors import api_import, get_company_api
 from app.connectors.templates import TEMPLATES
+from app.llm.gemini_client import GeminiNotConfigured
 from app.core.permissions import path_allowed
 from app.core.write_paths import WritePath, unclear_path
 from app.core.write_policy import WritePolicy, parse_policy
@@ -75,6 +77,7 @@ from app.staff.access import is_member
 from app.staff.sessions import request_is_https, revoke_user_sessions
 from app.widgets import frame_ancestors, new_identity_secret, new_public_key, seal_secret
 
+logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(identify)])
 _changes_lock = asyncio.Lock()
 
@@ -1792,6 +1795,56 @@ async def staff_settings_save(
     await save_company_config(session, request.app.state.settings, actor.customer_id, values, secrets)
     await ensure_embed_secret(session, request.app.state.settings, actor.customer_id)
     return await staff_settings(request, session)
+
+
+class ApiImportIn(BaseModel):
+    url: str = Field(default="", max_length=2000)
+    text: str = Field(default="", max_length=api_import.MAX_DOC_BYTES)
+    tags: list[str] = Field(default_factory=list, max_length=500)
+    paths: list[str] = Field(default_factory=list, max_length=500)
+
+
+@router.post("/staff/company-api/import")
+async def staff_company_api_import(
+    body: ApiImportIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Settings proposed from API docs. Nothing is saved: the admin applies them through the settings endpoint."""
+    actor, _user = await _ready(request, session, "admin")
+    if not actor.platform_admin:
+        raise HTTPException(status_code=403, detail="Platform admin role is required.")
+    url, text = body.url.strip(), body.text.strip()
+    if bool(url) == bool(text):
+        raise HTTPException(status_code=400, detail="Give a URL, or a file or pasted text.")
+    try:
+        if url:
+            text = await api_import.fetch_docs(url)
+        if not text.strip():
+            raise api_import.ImportRejected("No text was found.")
+        spec = api_import.load_spec(text)
+        if spec is not None:
+            endpoints = api_import.outline(api_import.operations(spec))
+            if not endpoints:
+                raise api_import.ImportRejected("The document has no endpoints.")
+            proposal, warnings = None, []
+            if body.tags or body.paths:
+                proposal, warnings = api_import.propose(spec, body.tags, body.paths, url)
+            return {"kind": "openapi", "limit": api_import.MAX_ENDPOINTS, "endpoints": endpoints, "proposal": proposal, "warnings": warnings}
+        try:
+            proposal, warnings = await api_import.ask_helper(
+                request.app.state.gemini, request.app.state.settings.gemini_summary_model, text
+            )
+        except api_import.ImportRejected:
+            raise
+        except GeminiNotConfigured as error:
+            raise HTTPException(status_code=503, detail="The setup helper is not configured.") from error
+        except Exception as error:
+            logger.warning("API import helper failed: %s", type(error).__name__)
+            raise HTTPException(status_code=502, detail="The setup helper could not be reached. Try again.") from error
+    except api_import.ImportRejected as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"kind": "ai", "limit": api_import.MAX_ENDPOINTS, "endpoints": [], "proposal": proposal, "warnings": warnings}
 
 
 class ApiTestIn(BaseModel):

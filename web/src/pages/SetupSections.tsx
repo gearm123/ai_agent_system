@@ -1,6 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { ImportApi, ImportedSettings } from "./ImportApi";
 import { block, Company, muted, Problem, SaveRow, send, useAction } from "./setupShared";
 
 interface Props { id: string; check: () => Promise<void>; saved: () => void }
@@ -170,6 +171,13 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
     });
   }
 
+  /** Save an imported proposal. The secret and the write policy are left as they are. */
+  async function applyImport(values: ImportedSettings) {
+    await check();
+    show(await send<ApiSettings>("/staff/settings", "PUT", { ...values, ...(values.company_api_base_url ? { company_api_mode: "live" } : {}) }));
+    saved();
+  }
+
   function tryPath() {
     setResult("");
     test.run(async () => {
@@ -209,6 +217,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
         <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /></label>
         {stored ? <SaveRow action={action} /> : <Problem text={action.error} />}
       </form>
+      {stored ? <ImportApi current={stored} check={check} apply={applyImport} /> : null}
       <div style={{ marginTop: 16 }}>
         <small style={muted}>{t("suTestHelp")}</small>
         <div className="row">
