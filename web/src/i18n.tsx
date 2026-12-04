@@ -81,7 +81,7 @@ const strings = {
     suUpload: "Upload documents", suUploading: "Working…", suUploaded: "Uploaded documents", suPeople: "People", suInvite: "Invite", suInvited: "Invited", suActive: "Active",
     suHandover: "Handover", suWidgetSnippet: "Website widget snippet", suEmbedSnippet: "Admin panel snippet", suTokenNode: "Token endpoint (Node)", suTokenPython: "Token endpoint (Python)",
     suTokenHelp: "The email in the token must belong to a user of this company.", suShowSecret: "Create and show the embed secret", suRotate: "A secret already exists. A new one stops the old one working. Continue?",
-    suSecretWarning: "Shown once. Keep it on the server; never put it in a web page or an app.", suLinks: "Invite link", suLinksHelp: "Copy new invite links now; they are not shown again after the page reloads.",
+    suSecretWarning: "Shown once. Keep it on the server; never put it in a web page or an app.", suLinks: "Invite link", suLinksHelp: "Pending invites. They stay here until used or revoked.", suRevokeInvite: "Revoke invite", suExpired: "Expired. Revoke and invite again.", suNoLink: "This older link can't be shown again. Revoke and invite again.", suConnectMine: "Connect Google with my account",
     suCopy: "Copy", suCopied: "Copied", suSynced: "Website synced", suWidget: "Widget", suApi: "Company API", suGoogle: "Google", suDocs: "Documents", suUsers: "Users", suNone: "Nothing configured yet",
   },
   he: {
@@ -164,7 +164,7 @@ const strings = {
     suUpload: "העלאת מסמכים", suUploading: "עובד…", suUploaded: "מסמכים שהועלו", suPeople: "אנשים", suInvite: "הזמנה", suInvited: "הוזמן", suActive: "פעיל",
     suHandover: "מסירה ללקוח", suWidgetSnippet: "קוד הווידג׳ט לאתר", suEmbedSnippet: "קוד לפאנל הניהול", suTokenNode: "נקודת קצה לאסימון (Node)", suTokenPython: "נקודת קצה לאסימון (Python)",
     suTokenHelp: "הדוא״ל באסימון חייב להיות של משתמש בחברה הזו.", suShowSecret: "יצירה והצגה של סוד ההטמעה", suRotate: "כבר קיים סוד. סוד חדש יבטל את הישן. להמשיך?",
-    suSecretWarning: "מוצג פעם אחת. שמרו אותו בשרת בלבד; לעולם לא בדף אינטרנט או באפליקציה.", suLinks: "קישור הזמנה", suLinksHelp: "העתיקו קישורי הזמנה חדשים עכשיו; הם לא יוצגו שוב אחרי רענון.",
+    suSecretWarning: "מוצג פעם אחת. שמרו אותו בשרת בלבד; לעולם לא בדף אינטרנט או באפליקציה.", suLinks: "קישור הזמנה", suLinksHelp: "הזמנות ממתינות. הן נשארות כאן עד שימוש או ביטול.", suRevokeInvite: "ביטול ההזמנה", suExpired: "פג תוקף. בטלו והזמינו שוב.", suNoLink: "לא ניתן להציג שוב קישור ישן זה. בטלו והזמינו שוב.", suConnectMine: "חיבור Google עם החשבון שלי",
     suCopy: "העתקה", suCopied: "הועתק", suSynced: "האתר סונכרן", suWidget: "ווידג׳ט", suApi: "API של החברה", suGoogle: "Google", suDocs: "מסמכים", suUsers: "משתמשים", suNone: "עדיין לא הוגדר כלום",
   },
 } as const;

@@ -86,6 +86,15 @@ def require_section(allowed: list[str], section: str) -> None:
         raise HTTPException(status_code=403, detail="This section is not available for your role.")
 
 
+async def is_member(session: AsyncSession, customer_id: str, email: str | None) -> bool:
+    """The person with this email has an active account at the company, such as the platform admin's own company."""
+    wanted = (email or "").strip().lower()
+    if not wanted:
+        return False
+    users = await users_for_email(session, wanted)
+    return any(user.active and user.customer_id == customer_id and user.role != PLATFORM_ROLE for user in users)
+
+
 async def ensure_platform_admins(session: AsyncSession, settings: Settings) -> None:
     emails = [item.strip().lower() for item in (settings.platform_admin_emails or "").split(",") if item.strip()]
     for email in emails:

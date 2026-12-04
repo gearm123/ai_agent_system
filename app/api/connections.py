@@ -115,7 +115,7 @@ async def connection_callback(
 ) -> Response:
     if platform not in PLATFORM_SOURCES:
         raise HTTPException(status_code=404, detail="Unknown platform.")
-    page = "/app/admin/sources"
+    page = _return_page(request.app.state.settings.api_key, state, platform)
     if error:
         try:
             linked = read_state(request.app.state.settings.api_key, state or "", platform=platform)
@@ -167,6 +167,15 @@ async def connection_callback(
         f"{page}?connected={quote(platform)}",
         status_code=302,
     )
+
+
+def _return_page(secret: str, state: str | None, platform: str) -> str:
+    """The staff page that started the connection, taken only from a state this server signed."""
+    try:
+        wanted = read_state(secret, state or "", platform=platform).get("return_to")
+    except ValueError:
+        wanted = ""
+    return "/app/admin/setup" if wanted == "setup" else "/app/admin/sources"
 
 
 async def _require_customer(session: AsyncSession, customer_id: str) -> Customer:

@@ -229,6 +229,7 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
   const [google, setGoogle] = useState<Company | null>(null);
   const [link, setLink] = useState({ url: "", expires_at: "" });
   const [copied, setCopied] = useState(false);
+  const [direct, setDirect] = useState(false);
   const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
   const action = useAction();
 
@@ -236,9 +237,18 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
     await check();
     setGoogle(await api<Company>(`/staff/onboarding/${id}`));
     setLink(await api<typeof link>(`/staff/onboarding/${id}/google-link`));
+    setDirect((await api<{ google_direct: boolean }>("/staff/sources")).google_direct);
     setFiles(await api<{ id: string; name: string }[]>(`/staff/onboarding/${id}/uploads`));
   }
   useEffect(() => { action.run(load); }, []);
+
+  /** Only for a company the signed-in admin is a member of: their own Google account is the right one. */
+  function connectMine() {
+    action.run(async () => {
+      await check();
+      window.location.assign((await send<{ url: string }>("/staff/sources/google/connect", "POST", { return_to: "setup" })).url);
+    });
+  }
 
   function copyLink() {
     setCopied(false);
@@ -275,6 +285,7 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
     <div className="card">
       <h4>{t("suInternal")}</h4>
       <p>{google?.google ? <>{t("suConnected")}: <bdi>{google.google_email}</bdi> · {new Date(google.google_connected_at).toLocaleString()}</> : t("suNotConnected")}</p>
+      {direct ? <button type="button" disabled={action.busy} onClick={connectMine}>{t("suConnectMine")}</button> : null}
       <small style={muted}>{t("suLinkHelp")}</small>
       <div className="row">
         <button type="button" disabled={action.busy} onClick={copyLink}>{t("suCopyLink")}</button>
@@ -294,7 +305,7 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
 
 interface Person { id: string; name: string; email: string; role: string; active: boolean }
 
-export function People({ check, saved, onInvite }: { check: () => Promise<void>; saved: () => void; onInvite: (invite: { email: string; link: string }) => void }) {
+export function People({ check, saved, version }: { check: () => Promise<void>; saved: () => void; version: number }) {
   const { t } = useI18n();
   const [people, setPeople] = useState<Person[]>([]);
   const [email, setEmail] = useState("");
@@ -305,7 +316,7 @@ export function People({ check, saved, onInvite }: { check: () => Promise<void>;
     await check();
     setPeople((await api<{ users: Person[] }>("/staff/users")).users);
   }
-  useEffect(() => { action.run(load); }, []);
+  useEffect(() => { action.run(load); }, [version]);
 
   function invite(event: FormEvent) {
     event.preventDefault();
@@ -313,9 +324,8 @@ export function People({ check, saved, onInvite }: { check: () => Promise<void>;
     if (!EMAIL.test(address)) return action.setError(`${t("email")}?`);
     action.run(async () => {
       await check();
-      onInvite({ email: address, link: (await send<{ link: string }>("/staff/users/invite", "POST", { email: address, role })).link });
+      await send("/staff/users/invite", "POST", { email: address, role });
       setEmail("");
-      await load();
       saved();
     });
   }

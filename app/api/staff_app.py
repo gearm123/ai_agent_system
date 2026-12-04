@@ -71,6 +71,7 @@ from app.queue.schedules import next_cron
 from app.schemas import InputDocument
 from app.staff.access import COMPANY_ROLES, PLATFORM_ROLE, require_section, sections_for
 from app.staff.login import INVITE_DAYS, ensure_embed_secret, issue_token
+from app.staff.access import is_member
 from app.staff.sessions import request_is_https, revoke_user_sessions
 from app.widgets import frame_ancestors, new_identity_secret, new_public_key, seal_secret
 
@@ -177,6 +178,10 @@ class SettingsIn(BaseModel):
     write_policy: WritePolicy | None = None
     company_api_write_paths: list[WritePath] | None = None
     extra_instructions: str | None = Field(default=None, max_length=4000)
+
+
+class ConnectIn(BaseModel):
+    return_to: Literal["", "setup"] = ""  # the page to come back to after the consent screen
 
 
 class FoldersIn(BaseModel):
@@ -1145,6 +1150,7 @@ async def staff_invite(body: InviteIn, request: Request, session: AsyncSession =
         user_id=user.id,
         role=role,
         name=user.name,
+        secret=request.app.state.settings.api_key,
     )
     return {"status": "invited", "link": _origin(request) + "/app/sign-in?token=" + raw}
 
@@ -1405,24 +1411,34 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
                 "account_email": row.account_email if row else "",
             }
         )
-    return {"sources": sources, "connections": connections, "drive_folders": company.drive_folders}
+    return {
+        "sources": sources, "connections": connections, "drive_folders": company.drive_folders,
+        "google_direct": await _may_connect_google(session, actor, _user),
+    }
+
+
+async def _may_connect_google(session: AsyncSession, actor, user: User) -> bool:
+    """A platform admin's own Google account may be attached only to a company they are a member of."""
+    return not actor.platform_admin or await is_member(session, actor.customer_id, user.email)
 
 
 @router.post("/staff/sources/{platform}/connect")
 async def staff_connect(
     platform: str,
     request: Request,
+    body: ConnectIn | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     actor, _user = await _ready(request, session, "admin")
-    if actor.platform_admin and platform == "google":  # the consent screen would attach the admin's own account to the customer
+    if platform == "google" and not await _may_connect_google(session, actor, _user):  # the consent screen would attach the admin's own account to the customer
         raise HTTPException(status_code=403, detail="Send the customer a connect link from their setup page instead.")
     try:
         sources = sources_for(platform, list(PLATFORM_SOURCES[platform]))
         stored = {row.platform: row for row in await connection_rows(session, actor.customer_id)}
         granted = stored[platform].scopes if platform in stored else ""
         state = sign_state(
-            request.app.state.settings.api_key, customer_id=actor.customer_id, platform=platform, sources=sources
+            request.app.state.settings.api_key, customer_id=actor.customer_id, platform=platform, sources=sources,
+            return_to=body.return_to if body else "",
         )
         url = consent_url(request.app.state.settings, platform, sources, state, granted)
     except ValueError as exc:

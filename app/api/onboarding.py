@@ -6,6 +6,7 @@ Everything else on the page uses the ordinary staff endpoints on the selected co
 from __future__ import annotations
 
 import re
+from datetime import timezone
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -22,14 +23,20 @@ from app.db.models import (
     CustomerConfig,
     CustomerConnection,
     SourceSync,
+    StaffLoginToken,
     UploadedItem,
     User,
+    UserSource,
     Widget,
+    utcnow,
 )
 from app.db.repositories import enable_customer_sources, save_customer
 from app.deps import get_session, identify, require_actor
 from app.knowledge.trigger import request_sync
+from app.companies.keys import hash_key
 from app.staff.access import ensure_admin_approval_policy
+from app.staff.login import invite_token
+from app.staff.sessions import request_is_https
 
 router = APIRouter(prefix="/staff/onboarding", dependencies=[Depends(identify)])
 
@@ -51,6 +58,11 @@ class PurposesIn(BaseModel):
 
 class WebsiteIn(BaseModel):
     url: str = Field(min_length=3, max_length=500)
+
+
+def _origin(request: Request) -> str:
+    scheme = "https" if request_is_https(request) else request.url.scheme
+    return f"{scheme}://{request.url.netloc}"
 
 
 def _platform_admin(request: Request) -> None:
@@ -233,6 +245,53 @@ async def revoke_google_link(company_id: str, request: Request, session: AsyncSe
     set_link(config, keep=False)
     await session.commit()
     return link_state(request.app.state.settings, config)
+
+
+@router.get("/{company_id}/invites")
+async def list_invites(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    """Invites nobody has used or revoked, newest first."""
+    _platform_admin(request)
+    await _company(session, company_id)
+    secret = request.app.state.settings.api_key
+    query = (
+        select(StaffLoginToken, User)
+        .join(User, User.id == StaffLoginToken.user_id)
+        .where(
+            StaffLoginToken.purpose == "invite", StaffLoginToken.used_at.is_(None),
+            StaffLoginToken.customer_id == company_id, User.customer_id == company_id, User.active.is_(False),
+        )
+        .order_by(StaffLoginToken.created_at.desc())
+    )
+    rows = []
+    for token, user in await session.execute(query):
+        expires = token.expires_at if token.expires_at.tzinfo else token.expires_at.replace(tzinfo=timezone.utc)
+        expired = expires < utcnow()
+        raw = invite_token(secret, token.id) if secret else ""
+        usable = bool(raw) and not expired and hash_key(raw) == token.token_hash  # older invites can't be rebuilt
+        rows.append({
+            "id": token.id, "email": token.email, "role": user.role, "expired": expired,
+            "link": f"{_origin(request)}/app/sign-in?token={raw}" if usable else "",
+        })
+    return rows
+
+
+@router.delete("/{company_id}/invites/{invite_id}")
+async def revoke_invite(
+    company_id: str, invite_id: str, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """The link stops working, and the person who never joined is removed so they can be invited again."""
+    _platform_admin(request)
+    token = await session.get(StaffLoginToken, invite_id)
+    if token is None or token.customer_id != company_id or token.purpose != "invite" or token.used_at is not None:
+        raise HTTPException(status_code=404, detail="Invite not found.")
+    user = await session.get(User, token.user_id) if token.user_id else None
+    await session.delete(token)
+    if user is not None and user.customer_id == company_id and not user.active:
+        await session.execute(delete(StaffLoginToken).where(StaffLoginToken.user_id == user.id))
+        await session.execute(delete(UserSource).where(UserSource.user_id == user.id))
+        await session.delete(user)
+    await session.commit()
+    return {"status": "revoked"}
 
 
 @router.get("/{company_id}/uploads")

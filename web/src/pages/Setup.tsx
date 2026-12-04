@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
 import { STARTERS } from "./onboardingStarters";
-import { Handover, Invite } from "./SetupHandover";
+import { Handover } from "./SetupHandover";
 import { AdminSection, InternalSection, People, WebsiteSection } from "./SetupSections";
 import { block, Company, muted, openSetup, Problem, PURPOSES, SaveRow, send, useAction } from "./setupShared";
 
@@ -14,13 +14,14 @@ export function Setup({ me }: { me: Me }) {
   const id = params.get("new") ? "" : me.company?.id || "";
   const [company, setCompany] = useState<Company | null>(null);
   const [version, setVersion] = useState(0);
-  const [invites, setInvites] = useState<Invite[]>([]);
   const action = useAction();
   const purposes = useAction();
 
   useEffect(() => {
     if (!id) return;
     action.run(async () => setCompany(await api<Company>(`/staff/onboarding/${id}`)));
+    const refused = params.get("connection_error");
+    if (refused) purposes.setError(refused);
   }, [id]);
 
   /** The sections write to the selected company, which another tab may have changed. */
@@ -42,7 +43,7 @@ export function Setup({ me }: { me: Me }) {
   if (id && !company) return <Problem text={action.error} />;
   const has = (key: string) => Boolean(company?.purposes.includes(key));
   const section = { check, saved, id };
-  const people = <People check={check} saved={saved} onInvite={(invite) => setInvites((all) => [...all, invite])} />;
+  const people = <People check={check} saved={saved} version={version} />;
   return (
     <div className="cards">
       <Link to="/admin/customers">{t("suBack")}</Link>
@@ -62,7 +63,7 @@ export function Setup({ me }: { me: Me }) {
       {company && has("website") ? <WebsiteSection {...section} websiteUrl={company.website_url} /> : null}
       {company && has("admin") ? <AdminSection {...section}>{has("internal") ? null : people}</AdminSection> : null}
       {company && has("internal") ? <InternalSection {...section}>{people}</InternalSection> : null}
-      {company ? <Handover companyId={id} check={check} version={version} website={has("website")} admin={has("admin")} invites={invites} /> : null}
+      {company ? <Handover companyId={id} check={check} version={version} website={has("website")} admin={has("admin")} saved={saved} /> : null}
     </div>
   );
 }

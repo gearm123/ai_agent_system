@@ -4,21 +4,23 @@ import { useI18n } from "../i18n";
 import { EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
 import { CopyBlock, muted, Problem, useAction } from "./setupShared";
 
-export interface Invite { email: string; link: string }
+interface Invite { id: string; email: string; role: string; link: string; expired: boolean }
 interface WidgetRow { agent_name: string; display_mode: string; snippets: { bubble: string } }
-interface Props { companyId: string; check: () => Promise<void>; version: number; website: boolean; admin: boolean; invites: Invite[] }
+interface Props { companyId: string; check: () => Promise<void>; version: number; website: boolean; admin: boolean; saved: () => void }
 
 /** Everything to pass to the customer, ready to copy. */
-export function Handover({ companyId, check, version, website, admin, invites }: Props) {
+export function Handover({ companyId, check, version, website, admin, saved }: Props) {
   const { t } = useI18n();
   const [snippet, setSnippet] = useState("");
   const [secretSet, setSecretSet] = useState(false);
   const [secret, setSecret] = useState("");
+  const [invites, setInvites] = useState<Invite[]>([]);
   const action = useAction();
 
   useEffect(() => {
     action.run(async () => {
       await check();
+      setInvites(await api<Invite[]>(`/staff/onboarding/${companyId}/invites`));
       const widget = (await api<WidgetRow[]>("/staff/widgets")).find((item) => item.agent_name === "website-assistant");
       const bubble = widget?.snippets.bubble || "";
       setSnippet(widget?.display_mode === "inline" ? `<div id="bot-chat"></div>\n${bubble.replace("<script ", '<script data-target="#bot-chat" ')}` : bubble);
@@ -32,6 +34,13 @@ export function Handover({ companyId, check, version, website, admin, invites }:
       await check();
       setSecret((await api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" })).embed_secret);
       setSecretSet(true);
+    });
+  }
+
+  function revoke(id: string) {
+    action.run(async () => {
+      await api(`/staff/onboarding/${companyId}/invites/${id}`, { method: "DELETE" });
+      saved();
     });
   }
 
@@ -52,7 +61,14 @@ export function Handover({ companyId, check, version, website, admin, invites }:
       {invites.length ? (
         <>
           <small style={muted}>{t("suLinksHelp")}</small>
-          {invites.map((item) => <CopyBlock key={item.link} label={`${t("suLinks")}: ${item.email}`} value={item.link} />)}
+          {invites.map((item) => (
+            <div key={item.id} style={{ marginBottom: 12 }}>
+              {item.link
+                ? <CopyBlock label={`${t("suLinks")}: ${item.email} · ${item.role}`} value={item.link} />
+                : <p><bdi>{item.email}</bdi> · {item.role} · {t(item.expired ? "suExpired" : "suNoLink")}</p>}
+              <button className="ghost" type="button" disabled={action.busy} onClick={() => revoke(item.id)}>{t("suRevokeInvite")}</button>
+            </div>
+          ))}
         </>
       ) : null}
       <Problem text={action.error} />

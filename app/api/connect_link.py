@@ -24,6 +24,7 @@ from app.db.models import Customer, CustomerConfig, User
 from app.db.repositories import enable_customer_sources, save_connection
 from app.deps import get_session
 from app.oauth.flow import GOOGLE, PLATFORM_SOURCES, consent_url, exchange_code, sign_state
+from app.staff.access import is_member
 from app.staff.sessions import SESSION_COOKIE, session_from_token
 
 router = APIRouter()
@@ -126,9 +127,13 @@ def _page(request: Request, key: str, name: str = "", go: str = "", status: int 
     )
 
 
-async def _platform_browser(request: Request, session: AsyncSession) -> bool:
+async def _platform_browser(request: Request, session: AsyncSession, company_id: str) -> bool:
+    """Signed in here as a platform admin who is not a member of this company."""
     staff = await session_from_token(session, request.cookies.get(SESSION_COOKIE))
-    return bool(staff and staff.platform_admin)
+    if staff is None or not staff.platform_admin:
+        return False
+    user = await session.get(User, staff.user_id)
+    return not await is_member(session, company_id, user.email if user else None)
 
 
 @router.get("/connect/google/{token}")
@@ -136,7 +141,7 @@ async def open_link(token: str, request: Request, session: AsyncSession = Depend
     found = await read_link(session, request.app.state.settings.api_key, token)
     if found is None:
         return _page(request, "invalid", status=410)
-    if await _platform_browser(request, session):
+    if await _platform_browser(request, session, found[0]):
         return _page(request, "admin", status=403)
     company = await session.get(Customer, found[0])
     return _page(request, "explain", name=company.name, go=f"{token}/go")
@@ -148,7 +153,7 @@ async def start_consent(token: str, request: Request, session: AsyncSession = De
     found = await read_link(session, settings.api_key, token)
     if found is None:
         return _page(request, "invalid", status=410)
-    if await _platform_browser(request, session):
+    if await _platform_browser(request, session, found[0]):
         return _page(request, "admin", status=403)
     sources = list(PLATFORM_SOURCES[GOOGLE])
     state = sign_state(settings.api_key, customer_id=found[0], platform=GOOGLE, sources=sources, link=token)
@@ -167,7 +172,7 @@ async def finish_link(
     found = await read_link(session, settings.api_key, str(payload["link"]))
     if found is None or found[0] != payload["customer_id"]:
         return _page(request, "invalid", status=410)
-    if await _platform_browser(request, session):
+    if await _platform_browser(request, session, found[0]):
         return _page(request, "admin", status=403)
     if not code:
         return _page(request, "failed", status=400)
@@ -181,7 +186,7 @@ async def finish_link(
     ours = await session.scalar(
         select(User.id).where(User.role == "platform_admin", func.lower(User.email) == email).limit(1)
     )
-    if ours is not None:
+    if ours is not None and not await is_member(session, found[0], email):
         return _page(request, "ours", status=403)
     company_id = found[0]
     set_link(await session.get(CustomerConfig, company_id), keep=False)  # one connection per link

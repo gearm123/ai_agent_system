@@ -32,6 +32,12 @@ def new_login_token() -> str:
     return "sl_" + secrets.token_urlsafe(32)
 
 
+def invite_token(secret: str, row_id: str) -> str:
+    """An invite link can be shown again: it is made from the stored row and the server's secret, not stored."""
+    digest = hmac.new(secret.encode(), f"invite:{row_id}".encode(), hashlib.sha256).digest()
+    return "sl_" + urlsafe_b64encode(digest).decode().rstrip("=")
+
+
 async def issue_token(
     session: AsyncSession,
     *,
@@ -42,11 +48,13 @@ async def issue_token(
     user_id: str | None = None,
     role: str | None = None,
     name: str | None = None,
+    secret: str = "",
 ) -> str:
-    raw = new_login_token()
+    row_id = new_id()
+    raw = invite_token(secret, row_id) if secret and purpose == "invite" else new_login_token()
     session.add(
         StaffLoginToken(
-            id=new_id(),
+            id=row_id,
             token_hash=hash_key(raw),
             purpose=purpose,
             email=email.strip().lower(),
