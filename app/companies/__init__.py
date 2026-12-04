@@ -60,6 +60,7 @@ class CompanyCredentials:
     timezone: str = ""
     write_policy: dict = field(default_factory=dict)
     company_api_write_paths: list[dict] = field(default_factory=list)
+    extra_instructions: str = ""
 
     def secret_flags(self) -> dict[str, bool]:
         return {
@@ -79,6 +80,7 @@ def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
         update={
             "company_name": company.name,
             "company_description": company.description,
+            "company_extra_instructions": company.extra_instructions,
             "company_website_url": company.website_url,
             "company_api_mode": company.company_api_mode or "mock",
             "company_api_base_url": company.company_api_base_url,
@@ -155,6 +157,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         timezone=(config.timezone if config else "") or "",
         write_policy=dict((config.write_policy if config else None) or {}),
         company_api_write_paths=list((config.company_api_write_paths if config else None) or []),
+        extra_instructions=(config.extra_instructions if config else "") or "",
     )
 
 

@@ -169,6 +169,7 @@ class SettingsIn(BaseModel):
     company_api_paths: list[str] | None = None
     write_policy: WritePolicy | None = None
     company_api_write_paths: list[WritePath] | None = None
+    extra_instructions: str | None = Field(default=None, max_length=4000)
 
 
 class FoldersIn(BaseModel):
@@ -1623,6 +1624,7 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
         "company_api_paths": list((config.company_api_paths if config else None) or []),
         "write_policy": parse_policy(config.write_policy if config else None).model_dump(),
         "company_api_write_paths": list((config.company_api_write_paths if config else None) or []),
+        "extra_instructions": (config.extra_instructions if config else "") or "",
         "company_api_token_set": bool(
             config and config.secrets_enc and decrypt_secrets(request.app.state.settings, config.secrets_enc).get("company_api_token")
         ),
@@ -1644,6 +1646,8 @@ async def staff_settings_save(
     values = {}
     if body.description is not None:
         values["description"] = body.description
+    if body.extra_instructions is not None:
+        values["extra_instructions"] = body.extra_instructions.strip()
     if body.website_url is not None:
         values["website_url"] = body.website_url.strip()
     if body.timezone is not None:

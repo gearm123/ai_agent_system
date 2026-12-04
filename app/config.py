@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Jerusalem"
     company_name: str = "Demo Manufacturing Ltd"
     company_description: str = ""
+    company_extra_instructions: str = ""
     company_website_url: str = ""
     company_api_mode: str = "mock"
     company_api_base_url: str = ""

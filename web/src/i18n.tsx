@@ -55,6 +55,7 @@ const strings = {
     wpAuto: "Auto", wpApprove: "Approve", wpBlock: "Block", wpAdd: "Add rule", wpRemove: "Remove",
     wpPaths: "Write path mappings (JSON)", wpPathsHelp: "How a company API write can be undone: an update names its read path, a create names its delete path. Example:",
     wpBadJson: "Invalid JSON", wpNotList: "Write path mappings must be a JSON list", wpSaved: "Saved",
+    extraInstructions: "Company instructions", extraInstructionsHelp: "Rules for all your assistants, e.g. tone, opening hours, what not to promise",
   },
   he: {
     datingDrafts: "טיוטות היכרויות", skip: "דלג", dismiss: "הסתר", endConversation: "סיים שיחה", herMessages: "ההודעות האחרונות שלה", draft: "טיוטה", approveSend: "אישור ושליחה", writeOwn: "לכתוב בעצמי", emptyDrafts: "אין טיוטות שממתינות.",
@@ -110,6 +111,7 @@ const strings = {
     wpAuto: "אוטומטי", wpApprove: "באישור", wpBlock: "חסום", wpAdd: "הוספת כלל", wpRemove: "הסרה",
     wpPaths: "מיפוי נתיבי כתיבה (JSON)", wpPathsHelp: "איך אפשר לבטל כתיבה ל-API של החברה: עדכון מציין נתיב קריאה, יצירה מציינת נתיב מחיקה. דוגמה:",
     wpBadJson: "JSON לא תקין", wpNotList: "מיפוי נתיבי הכתיבה חייב להיות רשימת JSON", wpSaved: "נשמר",
+    extraInstructions: "הנחיות החברה", extraInstructionsHelp: "כללים לכל העוזרים שלכם, למשל טון, שעות פתיחה, מה לא להבטיח",
   },
 } as const;
 

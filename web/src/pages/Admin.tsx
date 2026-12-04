@@ -471,7 +471,8 @@ function Field({ label, help, children }: { label: string; help?: string; childr
 }
 
 function Settings() {
-  const [form, setForm] = useState({ name: "", description: "", website_url: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "", embed_agent: "" });
+  const { t } = useI18n();
+  const [form, setForm] = useState({ name: "", description: "", extra_instructions: "", website_url: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "", embed_agent: "" });
   const [api_, setApi] = useState({ mode: "mock", base_url: "", token: "", token_set: false, kind: "bearer", param: "", guide: "", paths: "" });
   const [agentNames, setAgentNames] = useState<string[]>([]);
   const [secret, setSecret] = useState("");
@@ -481,7 +482,7 @@ function Settings() {
   const savedTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(savedTimer.current), []);
   useEffect(() => {
-    api<{ name: string; description: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[]; embed_agent?: string; embed_secret_set?: boolean; company_api_mode?: string; company_api_base_url?: string; company_api_auth?: string; company_api_guide?: string; company_api_paths?: string[]; company_api_token_set?: boolean }>("/staff/settings").then((row) => {
+    api<{ name: string; description: string; extra_instructions?: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[]; embed_agent?: string; embed_secret_set?: boolean; company_api_mode?: string; company_api_base_url?: string; company_api_auth?: string; company_api_guide?: string; company_api_paths?: string[]; company_api_token_set?: boolean }>("/staff/settings").then((row) => {
       const auth = row.company_api_auth || "bearer";
       const cut = auth.indexOf(":");
       setSecretSet(!!row.embed_secret_set);
@@ -489,6 +490,7 @@ function Settings() {
       setForm({
         name: row.name,
         description: row.description,
+        extra_instructions: row.extra_instructions || "",
         website_url: row.website_url || "",
         timezone: row.timezone,
         business_hours: JSON.stringify(row.business_hours || {}, null, 2),
@@ -515,6 +517,7 @@ function Settings() {
     api("/staff/settings", { method: "PUT", body: JSON.stringify({
       name: form.name,
       description: form.description,
+      extra_instructions: form.extra_instructions,
       website_url: form.website_url,
       timezone: form.timezone,
       business_hours: hours,
@@ -547,6 +550,7 @@ function Settings() {
           <h3>Company</h3>
           <Field label="Name"><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></Field>
           <Field label="Description" help="Used by the agents to introduce the company"><textarea rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></Field>
+          <Field label={t("extraInstructions")} help={`${t("extraInstructionsHelp")} (${form.extra_instructions.length}/4000)`}><textarea rows={6} maxLength={4000} dir="auto" value={form.extra_instructions} onChange={(event) => setForm({ ...form, extra_instructions: event.target.value })} /></Field>
           <Field label="Website URL" help="Synced as the website data source"><input type="url" placeholder="https://www.example.com" value={form.website_url} onChange={(event) => setForm({ ...form, website_url: event.target.value })} /></Field>
           <Field label="Timezone" help="Used for reminders and times shown to agents"><input placeholder="Asia/Jerusalem" value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })} /></Field>
         </section>

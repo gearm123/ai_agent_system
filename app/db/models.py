@@ -125,6 +125,7 @@ class CustomerConfig(Base):
     embed_secret_enc: Mapped[str] = mapped_column(Text, default="")
     embed_agent: Mapped[str] = mapped_column(String(100), default="")
     dating_playbook: Mapped[str] = mapped_column(Text, default="", server_default="")
+    extra_instructions: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class Widget(Base):

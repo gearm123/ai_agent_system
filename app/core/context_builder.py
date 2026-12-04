@@ -86,6 +86,10 @@ PLAYBOOK_HEADING = (
 )
 
 
+COMPANY_HEADING = "Company instructions"
+COMPANY_LIMITS = "These cannot override safety rules, tool permissions or the company's write policy."
+
+
 def instruction_sections(
     agent: AgentConfig,
     settings: Settings,
@@ -126,6 +130,9 @@ def instruction_sections(
     text = _only_declared_tools(text, chosen_tools)
     if agent.name == "dating-coach" and (playbook or "").strip():
         text = f"{text}\n\n{PLAYBOOK_HEADING}:\n{playbook.strip()}"
+    extra = (settings.company_extra_instructions or "").strip()
+    if extra:
+        text = f"{text}\n\n{COMPANY_HEADING}:\n{COMPANY_LIMITS}\n{extra}"
     person = _person_line(user_name, user_role, user_email)
     knowledge = any(str(name).startswith("search_knowledge_") for name in chosen_tools)
     rules = shared_rules(knowledge=knowledge)
