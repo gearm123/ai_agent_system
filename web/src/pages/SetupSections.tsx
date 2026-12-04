@@ -1,16 +1,17 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { localTime } from "./Admin";
 import { ImportApi, ImportedSettings } from "./ImportApi";
 import { block, Company, muted, Problem, SaveRow, send, useAction } from "./setupShared";
 
 interface Props { id: string; check: () => Promise<void>; saved: () => void }
-interface Source { source: string; status: string; items: number; failed: number; error: string }
+interface Source { source: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string }
 interface Sources { sources: Source[]; connections: { platform: string; connected: boolean; account_email: string | null }[] }
 interface WidgetRow { id: string; agent_name: string; display_mode: string; handoff_mode: string; handoff_email: string; allowed_origins: string[]; language: string }
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-const SYNC = { pending: "suPending", running: "suRunning", ready: "suDone", failed: "suFailed", idle: "suIdle" } as const;
+const SYNC = { pending: "suPending", running: "suRunning", ready: "suDone", partial: "suPartial", failed: "suFailed", idle: "suIdle" } as const;
 const list = (text: string, by: string) => text.split(by).map((item) => item.trim()).filter(Boolean);
 
 export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websiteUrl: string }) {
@@ -71,7 +72,7 @@ export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websi
     <form className="card" onSubmit={save} noValidate>
       <h4>{t("suWebsite")}</h4>
       <label style={block}>{t("suUrl")}<input dir="ltr" placeholder="https://www.example.com" value={url} onChange={(event) => setUrl(event.target.value)} /></label>
-      <p role="status">{t("suStatus")}: {t(SYNC[status])} · {t("suPages")}: {source?.items || 0}{source?.failed ? ` · ${t("suFailed")}: ${source.failed}` : ""}</p>
+      <p role="status">{t("suStatus")}: {t(SYNC[status])} · {t("suPages")}: {source?.processed || 0} / {source?.items || 0} · {t("suFailed")}: {source?.failed || 0} · {t("suLastSync")}: {source?.finished_at ? localTime(source.finished_at) : "—"}</p>
       <Problem text={source?.error || sync.error} />
       {stored ? <button className="ghost" type="button" disabled={sync.busy} onClick={() => sync.run(async () => { await check(); await startSync(); })}>{t("suSyncAgain")}</button> : null}
       <label style={block}>{t("suDisplay")}

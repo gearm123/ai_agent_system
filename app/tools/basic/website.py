@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import httpx
 import trafilatura
 
 from app.core.types import ToolContext
 from app.tools.basic.common import clamp, date_ok, page, page_offset
+from app.tools.site_crawl import crawl
 from app.tools.web import _is_public_url
 
 PAGE_LIMIT = 8
@@ -88,40 +88,13 @@ async def _pages(ctx: ToolContext, parent: str | None) -> list[dict] | dict:
     base = ctx.settings.company_website_url.strip()
     if not base or not urlparse(base).scheme:
         return {"error": "This company's website is not configured."}
-    host = urlparse(base).hostname
-    pending = [base]
-    seen: set[str] = set()
-    found: list[dict] = []
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-        while pending and len(found) < PAGE_LIMIT:
-            url = pending.pop(0)
-            if url in seen or urlparse(url).hostname != host:
-                continue
-            if parent and parent not in url:
-                continue
-            if not await asyncio.to_thread(_is_public_url, url):
-                continue
-            seen.add(url)
-            response = await client.get(url, headers={"User-Agent": "bot-system/0.1"})
-            if response.status_code >= 400:
-                continue
-            raw = response.content[:1_000_000]
-            text = trafilatura.extract(raw, url=url) or ""
-            if text.strip():
-                found.append(
-                    {
-                        "item_id": str(response.url),
-                        "name": str(response.url),
-                        "text": text,
-                        "item_type": "web_page",
-                        "parent": parent,
-                    }
-                )
-            for link in re.findall(r'href=["\']([^"\']+)', raw.decode("utf-8", "ignore")):
-                joined = urljoin(url, link)
-                if joined not in seen:
-                    pending.append(joined)
-    return found
+    pages, reason = await crawl(base, PAGE_LIMIT, parent)
+    if not pages and not parent:
+        return {"error": reason}
+    return [
+        {"item_id": row.final_url, "name": row.final_url, "text": row.text, "item_type": "web_page", "parent": parent}
+        for row in pages
+    ]
 
 
 async def _fetch(url: str) -> dict | None:

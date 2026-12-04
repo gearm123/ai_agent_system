@@ -140,7 +140,7 @@ function SaveNote({ status }: { status: SaveState }) {
   return status.kind === "idle" ? null : <Toast kind={status.kind} text={status.text} />;
 }
 
-function localTime(value: string) {
+export function localTime(value: string) {
   if (!value) return "never";
   const zoned = /(Z|[+-]\d\d:?\d\d)$/.test(value) ? value : value + "Z";
   return new Date(zoned).toLocaleString();
@@ -258,7 +258,7 @@ function Sources() {
         return (
           <article key={item.source} className="card">
             <strong>{item.label}</strong> <span style={{ ...tagStyle, background, color, marginInlineStart: 8 }}>{item.status}</span>
-            <p>{item.processed || 0} of {item.items || 0} files, {item.failed || 0} failed · Last sync: {localTime(item.finished_at)}</p>
+            <p>{item.processed || 0} of {item.items || 0} {item.source === "website" ? "pages" : "files"}, {item.failed || 0} failed · Last sync: {localTime(item.finished_at)}</p>
             {item.error ? <p style={{ color: "#c62828" }}>{item.error}</p> : null}
           </article>
         );

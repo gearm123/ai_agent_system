@@ -13,11 +13,9 @@ import logging
 import re
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-import httpx
-import trafilatura
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,7 +49,7 @@ from app.tools.documents import (
     notebook_text,
 )
 from app.tools.drive import _table_text
-from app.tools.web import _is_public_url
+from app.tools.site_crawl import crawl
 
 logger = logging.getLogger(__name__)
 
@@ -61,12 +59,6 @@ def _progress(message: str) -> None:
     print(message, flush=True)
 
 ITEM_TIMEOUT = 90  # seconds allowed to read one item and summarize it
-SKIP_EXTENSIONS = (
-    ".css", ".js", ".mjs", ".json", ".xml", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp",
-    ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".zip", ".gz", ".rar", ".7z",
-    ".mp4", ".mov", ".avi", ".webm", ".mkv", ".mp3", ".wav",
-)
-
 MAIL_LIMIT = 30
 GMAIL_LIMIT = 50
 READ_LIMIT = 20
@@ -762,49 +754,24 @@ def _collect_email(settings: Settings) -> list[dict]:
     return items
 
 
-def _is_page_link(url: str) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme in ("http", "https") and not parsed.path.lower().endswith(SKIP_EXTENSIONS)
-
-
 async def _collect_website(settings: Settings) -> list[dict]:
     base = settings.company_website_url.strip()
     if not base or not urlparse(base).scheme:
         raise RuntimeError("This company's website is not configured.")
-    host = urlparse(base).hostname
-    pending = [base]
-    seen: set[str] = set()
-    items = []
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-        while pending and len(items) < PAGE_LIMIT:
-            url = pending.pop(0)
-            if url in seen or not await asyncio.to_thread(_is_public_url, url):
-                continue
-            if urlparse(url).hostname != host:
-                continue
-            seen.add(url)
-            response = await client.get(url, headers={"User-Agent": "bot-system/0.1"})
-            if response.status_code >= 400:
-                continue
-            if "html" not in response.headers.get("content-type", "text/html").lower():
-                continue
-            raw = response.content[:1_000_000]
-            text = trafilatura.extract(raw, url=url) or ""
-            if text.strip():
-                items.append(
-                    {
-                        "item_id": url,
-                        "name": url,
-                        "text": text,
-                        "path": urlparse(url).path or "/",
-                        "item_type": "web_page",
-                    }
-                )
-            for link in re.findall(r'href=["\']([^"\']+)', raw.decode("utf-8", "ignore")):
-                joined = urljoin(url, link)
-                if joined not in seen and _is_page_link(joined):
-                    pending.append(joined)
-    return items
+    pages, reason = await crawl(base, PAGE_LIMIT)
+    if not pages:
+        # A website with nothing read must show a warning, never "ready".
+        raise RuntimeError(reason)
+    return [
+        {
+            "item_id": page.url,
+            "name": page.url,
+            "text": page.text,
+            "path": urlparse(page.url).path or "/",
+            "item_type": "web_page",
+        }
+        for page in pages
+    ]
 
 
 async def _collect_uploads(session: AsyncSession, customer_id: str) -> list[dict]:
