@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 from app.connectors import get_company_api
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
-from app.core.write_paths import PathMatch, WritePath, clean_path, fill, match_write
+from app.core.write_paths import PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
 from app.db.models import AgentRun, ChangeRecord, CustomerConfig, Message
 from app.db.repositories import add_message
 
@@ -30,11 +30,12 @@ class ChangePlan:
 
 
 def with_static_body(plan: ChangePlan | None, args: dict[str, Any]) -> dict[str, Any]:
-    """The arguments to execute: the mapping's static fields are added to the body."""
-    static = plan.match.rule.static_body if plan and plan.match else None
-    if not static:
+    """The arguments to execute: the body is wrapped and given the mapping's static fields."""
+    rule = plan.match.rule if plan and plan.match else None
+    if rule is None or not (rule.static_body or rule.body_root):
         return args
-    return {**args, "body": {**(args.get("body") or {}), **static}}
+    body = {**wrap_body(rule, args.get("body") or {}), **(rule.static_body or {})}
+    return {**args, "body": body} if body else args
 
 
 async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[str, Any]) -> ChangePlan:
@@ -44,8 +45,8 @@ async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[s
         return ChangePlan()
     if match.rule.delete:  # a create: reversible once the response gives the new id
         return ChangePlan(match=match, reversible=True)
-    read = fill(match.rule.read or "", match.values)
-    if not read or not path_allowed(ctx, str(args.get("path") or "")) or not path_allowed(ctx, read):
+    read = read_path(match.rule, match.values, sent_fields(match.rule, args.get("body")))
+    if not read or not path_allowed(ctx, str(args.get("path") or "")) or not path_allowed(ctx, clean_path(read)):
         return ChangePlan(match=match)
     try:
         found = await asyncio.wait_for(
@@ -147,7 +148,8 @@ def _fields(record: Any, wanted: dict) -> dict:
 
 
 def _has_root(rule: WritePath, response: Any) -> bool:
-    return not rule.read_root or (isinstance(response, dict) and isinstance(response.get(rule.read_root), dict))
+    root = rule.read_root or rule.body_root
+    return not root or (isinstance(response, dict) and isinstance(response.get(root), dict))
 
 
 def _rule(row: ChangeRecord, company: Any) -> WritePath | None:
@@ -157,9 +159,7 @@ def _rule(row: ChangeRecord, company: Any) -> WritePath | None:
 
 def _sent(row: ChangeRecord, rule: WritePath | None) -> dict:
     """The fields this write set out to change."""
-    body = row.request_body if isinstance(row.request_body, dict) else {}
-    static = (rule.static_body if rule else None) or {}
-    return {key: value for key, value in body.items() if key not in static}
+    return sent_fields(rule, row.request_body)
 
 
 def _unscale(value: Any, scale: float | None) -> Any:
@@ -174,6 +174,8 @@ def _view(response: Any, rule: WritePath | None, sent: dict) -> dict:
     mapped = (rule.field_map if rule else None) or {}
     if rule and rule.read_root and _has_root(rule, response):
         record = response[rule.read_root]
+    elif rule and rule.body_root and _has_root(rule, response):  # the id stays beside the wrapped fields
+        record = {**({"id": response["id"]} if "id" in response else {}), **response[rule.body_root]}
     else:
         record = _fields(response, {**sent, **{item.field: None for item in mapped.values()}})
     found = {name: item for name, item in mapped.items() if item.field in record}
@@ -235,13 +237,13 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
         _response, problem = await _call(settings, "DELETE", row.revert_path)
         return ("failed", problem) if problem else ("reverted", "")
     match = match_write(company, "company_api_request", {"method": row.method, "path": row.path})
-    read = fill(match.rule.read, match.values) if match and match.rule.read else None
+    sent = _sent(row, match.rule) if match else {}
+    read = read_path(match.rule, match.values, sent) if match and match.rule.read else None
     if not read:
         return "failed", "The read path for this change is no longer configured."
     current, problem = await _call(settings, "GET", read)
     if problem or not current or not _has_root(match.rule, current):
         return "failed", problem or "The record could not be read."
-    sent = _sent(row, match.rule)
     static = match.rule.static_body or {}
     before, after, now = (_view(item, match.rule, sent) for item in (row.before, row.after, current))
     if before.get("id") is None or after.get("id") != before.get("id"):
@@ -257,6 +259,8 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
     body = {key: before.get(key) for key in changed}
     if row.method == "PUT":  # a PUT replaces the record, so keep the other fields as they are now
         body = {**now, **body}
+    if match.rule.body_root:  # such APIs clear a field with "", and the id is not one of the fields
+        body = {match.rule.body_root: {key: "" if value is None else value for key, value in body.items() if key != "id"}}
     _response, problem = await _call(settings, row.method, row.path, {**body, **static})
     return ("failed", problem) if problem else ("reverted", "")
 

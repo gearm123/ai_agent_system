@@ -93,33 +93,67 @@ export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websi
 
 interface ApiSettings {
   company_api_base_url: string; company_api_auth: string; company_api_token_set: boolean; company_api_guide: string;
-  company_api_paths: string[]; write_policy: { default: string }; embed_origins: string[];
+  company_api_paths: string[]; company_api_write_paths: object[]; write_policy: Policy; embed_origins: string[];
 }
+interface Policy { default: string; rules: object[] }
+interface Template { key: string; name: string; base_url: string; auth: string; guide: string; allowed_paths: string[]; write_paths: object[]; write_policy: Policy }
+
+const pretty = (value: object) => JSON.stringify(value, null, 2);
 
 export function AdminSection({ check, saved, children }: Props & { children: ReactNode }) {
   const { t } = useI18n();
-  const [form, setForm] = useState({ base: "", kind: "bearer", param: "", secret: "", guide: "", paths: "", writes: "approve", origins: "" });
+  const [form, setForm] = useState({ base: "", kind: "bearer", param: "", secret: "", guide: "", paths: "", writes: "approve", origins: "", mappings: "[]", rules: "[]" });
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [picked, setPicked] = useState<Template | null>(null);
   const [stored, setStored] = useState<ApiSettings | null>(null);
   const [path, setPath] = useState("");
   const [result, setResult] = useState("");
   const action = useAction();
   const test = useAction();
 
-  function show(row: ApiSettings) {
-    const auth = row.company_api_auth || "bearer";
+  function split(auth: string) {
     const cut = auth.indexOf(":");
-    setStored(row);
-    setPath(row.company_api_paths[0] || "");
-    setForm({ base: row.company_api_base_url, kind: cut > 0 ? auth.slice(0, cut) : auth, param: cut > 0 ? auth.slice(cut + 1) : "", secret: "", guide: row.company_api_guide, paths: row.company_api_paths.join("\n"), writes: row.write_policy.default, origins: row.embed_origins.join(", ") });
+    return { kind: cut > 0 ? auth.slice(0, cut) : auth, param: cut > 0 ? auth.slice(cut + 1) : "" };
   }
 
-  useEffect(() => { action.run(async () => { await check(); show(await api<ApiSettings>("/staff/settings")); }); }, []);
+  function show(row: ApiSettings) {
+    setPicked(null);
+    setStored(row);
+    setPath(row.company_api_paths[0] || "");
+    setForm({ base: row.company_api_base_url, ...split(row.company_api_auth || "bearer"), secret: "", guide: row.company_api_guide, paths: row.company_api_paths.join("\n"), writes: row.write_policy.default, origins: row.embed_origins.join(", "), mappings: pretty(row.company_api_write_paths), rules: pretty(row.write_policy.rules) });
+  }
+
+  useEffect(() => {
+    action.run(async () => {
+      await check();
+      show(await api<ApiSettings>("/staff/settings"));
+      setTemplates(await api<Template[]>("/staff/company-api/templates"));
+    });
+  }, []);
+
+  /** Fill the section from a template. Nothing is stored until Save. */
+  function pick(key: string) {
+    const found = templates.find((item) => item.key === key);
+    if (!found || (form.base && !window.confirm(t("suReplaceApi")))) return;
+    setPicked(found);
+    setResult("");
+    setForm({ ...form, ...split(found.auth), base: found.base_url, guide: found.guide, paths: found.allowed_paths.join("\n"), writes: found.write_policy.default, mappings: pretty(found.write_paths), rules: pretty(found.write_policy.rules) });
+  }
 
   function save(event: FormEvent) {
     event.preventDefault();
     if (!stored) return;
     setResult("");
     action.run(async () => {
+      const [mappings, rules] = [form.mappings, form.rules].map((text) => {
+        try {
+          const value = JSON.parse(text.trim() || "[]");
+          if (Array.isArray(value)) return value as object[];
+        } catch (reason) {
+          throw new Error(`${t("wpBadJson")}: ${(reason as Error).message}`);
+        }
+        throw new Error(t("wpNotList"));
+      });
       await check();
       show(await send<ApiSettings>("/staff/settings", "PUT", {
         company_api_mode: form.base.trim() ? "live" : "mock",
@@ -128,7 +162,8 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
         ...(form.secret ? { company_api_token: form.secret } : {}),
         company_api_guide: form.guide,
         company_api_paths: list(form.paths, "\n"),
-        write_policy: { ...stored.write_policy, default: form.writes },
+        company_api_write_paths: mappings,
+        write_policy: { ...(picked?.write_policy || stored.write_policy), default: form.writes, rules },
         embed_origins: list(form.origins, ","),
       }));
       saved();
@@ -149,6 +184,13 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
     <div className="card">
       <form onSubmit={save}>
         <h4>{t("suAdmin")}</h4>
+        <label style={block}>{t("suTemplate")}
+          <select value={picked?.key || ""} disabled={!stored} onChange={(event) => pick(event.target.value)}>
+            <option value="">{t("suPickTemplate")}</option>
+            {templates.map((item) => <option key={item.key} value={item.key}>{item.name}</option>)}
+          </select>
+          {picked ? <small style={muted}>{t("suTemplateHelp")}</small> : null}
+        </label>
         <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>
         <label style={block}>{t("suAuth")}
           <select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value })}>
@@ -162,6 +204,8 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
         <label style={block}>{t("suWrites")}
           <select value={form.writes} onChange={(event) => setForm({ ...form, writes: event.target.value })}><option value="approve">{t("suApprove")}</option><option value="auto">{t("suAuto")}</option></select>
         </label>
+        <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={{ fontFamily: "monospace" }} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /></label>
+        <label style={block}>{t("suRules")}<textarea dir="ltr" rows={3} spellCheck={false} style={{ fontFamily: "monospace" }} value={form.rules} onChange={(event) => setForm({ ...form, rules: event.target.value })} /></label>
         <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /></label>
         {stored ? <SaveRow action={action} /> : <Problem text={action.error} />}
       </form>

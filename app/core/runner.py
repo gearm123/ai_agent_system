@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.core.approvals import queue_approval, summarize_action
 from app.core.changes import post_changes, prepare_change, record_change, with_static_body
+from app.core.write_paths import is_read
 from app.core.write_policy import BLOCKED_MESSAGE, decide_write
 from app.core.context_builder import (
     company_api_guide_section,
@@ -1153,6 +1154,8 @@ async def _execute_call(
     except SchemaError as exc:
         return packed({"error": str(exc)}, None, raw_args)
     writes = spec.effects(clean)
+    if writes and ctx.caller != "visitor" and is_read(current_company.get(), name, clean):
+        writes = False  # such as a search sent as a POST
     asked = dict(clean)
     unsure, reason = False, ""
     if spec.side_effect or name == "company_api_request":

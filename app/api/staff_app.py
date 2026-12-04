@@ -26,6 +26,7 @@ from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
 from app.connectors import get_company_api
+from app.connectors.templates import TEMPLATES
 from app.core.permissions import path_allowed
 from app.core.write_paths import WritePath, unclear_path
 from app.core.write_policy import WritePolicy, parse_policy
@@ -1783,6 +1784,12 @@ async def staff_settings_save(
 
 class ApiTestIn(BaseModel):
     path: str = Field(min_length=1, max_length=500)
+
+
+@router.get("/staff/company-api/templates")
+async def staff_company_api_templates(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    await _ready(request, session, "admin")
+    return TEMPLATES
 
 
 @router.post("/staff/company-api/test")

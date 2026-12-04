@@ -6,6 +6,7 @@ import posixpath
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -38,17 +39,23 @@ class WritePath(BaseModel):
     read_root: str | None = Field(default=None, min_length=1)  # the key that wraps the record in a response
     static_body: dict[str, Any] | None = None  # sent with every write and revert; never counted as a change
     field_map: dict[str, ReadField] | None = None  # written field -> read field
+    body_root: str | None = Field(default=None, min_length=1)  # the key that wraps the fields in writes and reads
+    read_only: bool | None = None  # a POST that only reads, such as a search: not a write
 
     @model_validator(mode="after")
     def _check(self) -> "WritePath":
         self.method = self.method.strip().upper()
         if self.method not in {"POST", "PUT", "PATCH"}:
             raise ValueError("method must be POST, PUT or PATCH")
+        if self.read_only:
+            if self.method != "POST" or self.read or self.delete:
+                raise ValueError("read_only is only for a POST, without read or delete")
+            return self
         if bool(self.read) == bool(self.delete):
             raise ValueError("give either read or delete")
         if self.delete and self.method != "POST":
             raise ValueError("delete is only for a POST that creates a record")
-        if self.read and not set(_SLOT.findall(self.read)) <= set(_SLOT.findall(self.path)):
+        if self.read and not set(_SLOT.findall(self.read)) <= {*_SLOT.findall(self.path), "fields"}:
             raise ValueError("read uses a name that path does not have")
         return self
 
@@ -73,6 +80,38 @@ def fill(template: str, values: dict[str, str]) -> str | None:
     if not set(_SLOT.findall(template)) <= set(values):
         return None
     return _SLOT.sub(lambda found: values[found.group(1)], template)
+
+
+def wrap_body(rule: WritePath, body: dict[str, Any]) -> dict[str, Any]:
+    """The body as the API takes it: the fields under body_root, unless they were sent that way."""
+    root, static = rule.body_root, rule.static_body or {}
+    if not root or not body or isinstance(body.get(root), dict):
+        return body
+    outside = {key: value for key, value in body.items() if key in static}
+    return {**outside, root: {key: value for key, value in body.items() if key not in static}}
+
+
+def sent_fields(rule: WritePath | None, body: Any) -> dict[str, Any]:
+    """The fields a body sets out to change."""
+    if not isinstance(body, dict):
+        return {}
+    if rule and rule.body_root and isinstance(body.get(rule.body_root), dict):
+        return dict(body[rule.body_root])
+    static = (rule.static_body if rule else None) or {}
+    return {key: value for key, value in body.items() if key not in static}
+
+
+def read_path(rule: WritePath, values: dict[str, str], fields: dict[str, Any]) -> str | None:
+    """Where to read the record. {fields} becomes the written fields, for APIs that must be asked for them."""
+    mapped = rule.field_map or {}
+    names = [mapped[name].field if name in mapped else name for name in fields]
+    return fill(rule.read or "", {**values, "fields": quote(",".join(names), safe=",")})
+
+
+def is_read(company: Any, tool: str, args: dict[str, Any]) -> bool:
+    """A call the mapping declares to be a read despite its method."""
+    match = match_write(company, tool, args)
+    return bool(match and match.rule.read_only)
 
 
 def match_write(company: Any, tool: str, args: dict[str, Any]) -> PathMatch | None:
