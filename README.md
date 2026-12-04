@@ -70,6 +70,7 @@ Set `API_KEY` in `.env`. Leave `DATABASE_URL` empty to use SQLite. Set `GEMINI_A
 ```bash
 alembic upgrade head
 python scripts/seed_mock_data.py
+python -m scripts.seed_demo_company  # the Sunset Realty sales demo
 uvicorn app.main:app --reload
 ```
 

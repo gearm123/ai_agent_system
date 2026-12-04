@@ -58,7 +58,7 @@ def records_enabled(settings) -> bool:
     """Mock is the demo. A real company needs mode live and a base URL."""
     mode = str(getattr(settings, "company_api_mode", "") or "").strip().lower()
     if mode == "mock":
-        return True
+        return not getattr(settings, "company_api_dataset", "")  # the record tools read the default demo
     return mode == "live" and bool(str(getattr(settings, "company_api_base_url", "") or "").strip())
 
 

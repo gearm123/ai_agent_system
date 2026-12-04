@@ -40,7 +40,7 @@ async def upload_file(
     )
     session.add(item)
     await enable_customer_sources(session, actor.customer_id, ["uploads"])
-    indexed = await _index(request, session, item)
+    indexed = await index_upload(request.app.state.gemini, session, item)
     return {
         "item_id": item.id,
         "name": item.name,
@@ -50,10 +50,9 @@ async def upload_file(
     }
 
 
-async def _index(request: Request, session: AsyncSession, item: UploadedItem) -> bool:
+async def index_upload(gemini, session: AsyncSession, item: UploadedItem) -> bool:
     if not item.text.strip():
         return False
-    gemini = request.app.state.gemini
     pieces = []
     try:
         for passage in split_chunks(item.text):

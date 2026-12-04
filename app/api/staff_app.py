@@ -27,6 +27,7 @@ from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
 from app.connectors import api_import, get_company_api
+from app.connectors.mock_realty import REALTY_DATASET
 from app.connectors.templates import TEMPLATES
 from app.llm.gemini_client import GeminiNotConfigured
 from app.core.permissions import path_allowed
@@ -178,6 +179,7 @@ class SettingsIn(BaseModel):
     company_api_auth: str | None = None
     company_api_guide: str | None = None
     company_api_paths: list[str] | None = None
+    company_api_dataset: str | None = None
     write_policy: WritePolicy | None = None
     company_api_write_paths: list[WritePath] | None = None
     extra_instructions: str | None = Field(default=None, max_length=4000)
@@ -1724,6 +1726,7 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
         "embed_secret_set": secret_set,
         "embed_path": "/app/embed/chat",
         "company_api_mode": (config.company_api_mode if config else "") or "mock",
+        "company_api_dataset": (config.company_api_dataset if config else "") or "",
         "company_api_base_url": (config.company_api_base_url if config else "") or "",
         "company_api_auth": (config.company_api_auth if config else "") or "bearer",
         "company_api_guide": (config.company_api_guide if config else "") or "",
@@ -1776,6 +1779,11 @@ async def staff_settings_save(
         if mode not in {"mock", "live"}:
             raise HTTPException(status_code=400, detail="Mode must be mock or live.")
         values["company_api_mode"] = mode
+    if body.company_api_dataset is not None:
+        dataset = body.company_api_dataset.strip()
+        if dataset not in {"", REALTY_DATASET}:
+            raise HTTPException(status_code=400, detail=f"The mock dataset must be empty or {REALTY_DATASET}.")
+        values["company_api_dataset"] = dataset
     if body.company_api_base_url is not None:
         values["company_api_base_url"] = body.company_api_base_url.strip()
     if body.company_api_auth is not None:

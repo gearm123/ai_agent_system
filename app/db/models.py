@@ -99,6 +99,7 @@ class CustomerConfig(Base):
     website_url: Mapped[str] = mapped_column(Text, default="")
     timezone: Mapped[str] = mapped_column(String(64), default="")
     company_api_mode: Mapped[str] = mapped_column(String(20), default="mock")
+    company_api_dataset: Mapped[str] = mapped_column(String(40), default="", server_default="")
     company_api_base_url: Mapped[str] = mapped_column(Text, default="")
     company_api_guide: Mapped[str] = mapped_column(Text, default="")
     company_api_auth: Mapped[str] = mapped_column(String(200), default="bearer")

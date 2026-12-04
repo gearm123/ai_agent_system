@@ -10,4 +10,4 @@ from app.connectors.mock_company_api import MockCompanyApi
 def get_company_api(settings: Settings) -> MockCompanyApi | LiveCompanyApi:
     if settings.company_api_mode.strip().lower() == "live":
         return LiveCompanyApi(settings)
-    return MockCompanyApi()
+    return MockCompanyApi(dataset=settings.company_api_dataset)

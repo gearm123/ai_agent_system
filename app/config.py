@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     _server: "Settings | None" = PrivateAttr(default=None)  # set on a company's copy
     company_website_url: str = ""
     company_api_mode: str = "mock"
+    company_api_dataset: str = ""  # mock mode: "" is the manufacturing demo, or "sunset-realty"
     company_api_base_url: str = ""
     company_api_token: str = ""
     company_api_guide: str = ""

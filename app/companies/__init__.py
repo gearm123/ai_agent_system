@@ -32,6 +32,7 @@ class CompanyCredentials:
     description: str = ""
     website_url: str = ""
     company_api_mode: str = "mock"
+    company_api_dataset: str = ""
     company_api_base_url: str = ""
     company_api_token: str = ""
     company_api_guide: str = ""
@@ -88,6 +89,7 @@ def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
             "smtp_reply_to": "",
             "company_website_url": company.website_url,
             "company_api_mode": company.company_api_mode or "mock",
+            "company_api_dataset": company.company_api_dataset,
             "company_api_base_url": company.company_api_base_url,
             "company_api_token": company.company_api_token,
             "company_api_guide": company.company_api_guide,
@@ -150,6 +152,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         description=(config.description if config else "") or "",
         website_url=(config.website_url if config else "") or "",
         company_api_mode=(config.company_api_mode if config else "") or "mock",
+        company_api_dataset=(config.company_api_dataset if config else "") or "",
         company_api_base_url=(config.company_api_base_url if config else "") or "",
         company_api_token=secrets.get("company_api_token", ""),
         company_api_guide=(config.company_api_guide if config else "") or "",

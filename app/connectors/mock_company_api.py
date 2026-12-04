@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 from app.connectors.mock_data import build_catalog
+from app.connectors.mock_realty import REALTY_DATASET, realty_request
 
 
 # Demo leads, the one resource the mock really changes. Kept in memory: a restart resets them.
@@ -42,7 +43,8 @@ def _leads(method: str, path: str, body: dict) -> dict:
 
 
 class MockCompanyApi:
-    def __init__(self, today: date | None = None) -> None:
+    def __init__(self, today: date | None = None, dataset: str = "") -> None:
+        self.dataset = dataset
         self.catalog = build_catalog(today)
 
     async def get_order(self, order_id: str) -> dict | None:
@@ -144,6 +146,8 @@ class MockCompanyApi:
 
     async def request(self, method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
         method = method.upper()
+        if self.dataset == REALTY_DATASET:
+            return realty_request(method, path, params or {}, body or {})
         if path == "/leads" or path.startswith("/leads/"):
             return _leads(method, path, body or {})
         if method != "GET":
