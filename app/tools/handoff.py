@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from app.channels.adapters import ChannelNotConfigured, send_email
+from app.channels.lead_mail import lead_mail_settings
 from app.core.handoff import HANDOFF_REPLY, NOTIFY_REPLY, pass_to_team, record_event
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
@@ -98,8 +99,9 @@ async def _notify(
         f"Summary: {(summary or '').strip()}\nConversation: {link}"
     )
     try:
-        if ctx.settings.smtp_configured:
-            await send_email(ctx.settings, widget.handoff_email.strip(), body, {"subject": subject})
+        mail = lead_mail_settings(ctx.settings)
+        if mail is not None:
+            await send_email(mail, widget.handoff_email.strip(), body, {"subject": subject})
             sent = {}
         else:
             sent = await email_send(ctx, widget.handoff_email.strip(), subject, body)

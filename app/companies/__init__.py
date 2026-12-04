@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.models import Customer, CustomerConfig, CustomerConnection
+from app.db.models import Customer, CustomerConfig, CustomerConnection, Widget
 from app.security.crypto import decrypt_secrets, decrypt_text, encrypt_secrets, encrypt_text
 
 current_company: ContextVar["CompanyCredentials | None"] = ContextVar("current_company", default=None)
@@ -61,6 +63,7 @@ class CompanyCredentials:
     write_policy: dict = field(default_factory=dict)
     company_api_write_paths: list[dict] = field(default_factory=list)
     extra_instructions: str = ""
+    contact_email: str = ""
 
     def secret_flags(self) -> dict[str, bool]:
         return {
@@ -76,11 +79,13 @@ class CompanyCredentials:
 
 def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
     """A settings copy whose company fields come only from this company."""
-    return settings.model_copy(
+    bound = settings.model_copy(
         update={
             "company_name": company.name,
             "company_description": company.description,
             "company_extra_instructions": company.extra_instructions,
+            "company_contact_email": company.contact_email,
+            "smtp_reply_to": "",
             "company_website_url": company.website_url,
             "company_api_mode": company.company_api_mode or "mock",
             "company_api_base_url": company.company_api_base_url,
@@ -107,6 +112,22 @@ def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
             **({"timezone": company.timezone} if company.timezone else {}),
         }
     )
+    bound._server = settings.server
+    return bound
+
+
+async def _contact_email(session: AsyncSession, customer_id: str) -> str:
+    """The notification address of the company's oldest active widget that has a usable one."""
+    query = (
+        select(Widget.handoff_email)
+        .where(Widget.company_id == customer_id, Widget.active.is_(True))
+        .order_by(Widget.created_at, Widget.id)
+    )
+    for value in (await session.execute(query)).scalars():
+        address = (value or "").strip()
+        if re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+", address):
+            return address
+    return ""
 
 
 async def load_company(session: AsyncSession, settings: Settings, customer_id: str) -> CompanyCredentials:
@@ -158,6 +179,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         write_policy=dict((config.write_policy if config else None) or {}),
         company_api_write_paths=list((config.company_api_write_paths if config else None) or []),
         extra_instructions=(config.extra_instructions if config else "") or "",
+        contact_email=await _contact_email(session, customer_id),
     )
 
 

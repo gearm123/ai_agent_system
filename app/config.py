@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     company_name: str = "Demo Manufacturing Ltd"
     company_description: str = ""
     company_extra_instructions: str = ""
+    company_contact_email: str = ""
+    smtp_reply_to: str = ""
+    _server: "Settings | None" = PrivateAttr(default=None)  # set on a company's copy
     company_website_url: str = ""
     company_api_mode: str = "mock"
     company_api_base_url: str = ""
@@ -135,6 +138,11 @@ class Settings(BaseSettings):
     @property
     def imap_configured(self) -> bool:
         return bool(self.imap_host.strip() and self.imap_user.strip() and self.imap_password)
+
+    @property
+    def server(self) -> "Settings":
+        """The server's own settings, also from a company's copy of them."""
+        return self._server or self
 
     @property
     def smtp_configured(self) -> bool:

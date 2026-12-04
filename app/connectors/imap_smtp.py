@@ -106,6 +106,8 @@ class MailClient:
         message["From"] = self.settings.smtp_from
         message["To"] = to
         message["Subject"] = subject
+        if self.settings.smtp_reply_to:
+            message["Reply-To"] = self.settings.smtp_reply_to
         if cc:
             message["Cc"] = cc
         message.set_content(body)

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.channels.lead_mail import lead_mail_settings
 from app.config import Settings
 from app.connectors.gmail import GmailClient
 from app.db.models import Conversation, CustomerConnection, Notification, User, utcnow
@@ -43,7 +44,7 @@ def message_asks_for_a_person(text: str) -> bool:
 
 def delivery_channels(settings: Settings) -> list[str]:
     channels = ["in_app"]
-    if settings.smtp_configured:
+    if lead_mail_settings(settings) is not None:
         channels.append("email")
     return channels
 
@@ -177,8 +178,9 @@ async def notify_people(
     conversation: Conversation,
 ) -> None:
     channels = delivery_channels(settings)
+    smtp = lead_mail_settings(settings) is not None
     gmail = False
-    if people and not settings.smtp_configured:
+    if people and not smtp:
         gmail = await _gmail_available(session, conversation.customer_id)
         if not gmail:
             logger.warning(
@@ -192,7 +194,7 @@ async def notify_people(
         address = (user.phone or "").strip()
         if "@" not in address:
             address = (user.email or "").strip()
-        emailable = (settings.smtp_configured or gmail) and "@" in address
+        emailable = (smtp or gmail) and "@" in address
         if emailable:
             payload["email"] = address
         await notify(
@@ -216,7 +218,7 @@ async def _gmail_available(session: AsyncSession, customer_id: str) -> bool:
 async def send_staff_email_by_gmail(settings: Settings, row: Notification) -> bool:
     """Send a queued staff handoff email through Gmail when SMTP is not configured."""
     address = str((row.data or {}).get("email") or "").strip()
-    if settings.smtp_configured or row.template not in STAFF_EMAIL_TEMPLATES or not address:
+    if lead_mail_settings(settings) is not None or row.template not in STAFF_EMAIL_TEMPLATES or not address:
         return False
     subject = str(row.data.get("subject") or "Message")
     await asyncio.to_thread(GmailClient(settings).send, to=address, subject=subject, body=row.body)
@@ -274,7 +276,10 @@ async def _notify_once(
     people = await handoff_recipients(session, conversation.customer_id, role, warn=False)
     if not people:
         return 0
-    await notify_people(session, people, template, data, settings, conversation)
+    from app.companies import load_company, overlay
+
+    bound = overlay(settings, await load_company(session, settings, conversation.customer_id))
+    await notify_people(session, people, template, data, bound, conversation)
     return 1
 
 
