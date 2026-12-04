@@ -1,17 +1,20 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import { Company, openSetup, Problem, PURPOSES, useAction } from "./setupShared";
+import { Company, openSetup, PURPOSES, useAction } from "./setupShared";
+import { Toast } from "../ui";
 
 export function Customers() {
   const { t } = useI18n();
   const [rows, setRows] = useState<Company[]>([]);
   const action = useAction();
-  useEffect(() => { action.run(async () => setRows(await api<Company[]>("/staff/onboarding"))); }, []);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => { action.run(async () => { setRows(await api<Company[]>("/staff/onboarding")); setLoaded(true); }); }, []);
   return (
     <div className="cards">
       <button type="button" onClick={() => window.location.assign("/app/admin/setup?new=1")}>{t("suNew")}</button>
-      <Problem text={action.error} />
+      {action.error ? <Toast kind="error" text={action.error} /> : null}
+      {loaded && !rows.length ? <p className="empty">{t("noCustomers")}</p> : null}
       {rows.map((row) => {
         const configured = [
           ...PURPOSES.filter(([key]) => row.purposes.includes(key)).map(([, label]) => t(label)),

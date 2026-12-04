@@ -2,12 +2,25 @@ import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { NavLink, useOutletContext } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
+import { Toast } from "../ui";
 import { WritePolicy } from "./WritePolicy";
 import { CompanyData } from "./CompanyData";
 import { ChangeHistory } from "./ChangeHistory";
 import { Customers } from "./Customers";
 import { Setup } from "./Setup";
 import { EMBED_PHP, EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
+
+const INTROS = {
+  customers: "descCustomers", agents: "descAgents", sources: "descSources", policies: "descPolicies",
+  schedules: "descSchedules", widgets: "descWidgets", settings: "descSettings", changes: "descChanges",
+} as const;
+
+/** What to say where a list is empty. {customer} is the company being looked at. */
+function Empty({ text, ask }: { text: Parameters<ReturnType<typeof useI18n>["t"]>[0]; ask?: "noAgentsAsk" | "noSourcesAsk" }) {
+  const { t } = useI18n();
+  const me = useOutletContext<Me>();
+  return <p className="empty">{t(ask && !me.platform_admin ? ask : text).replace("{customer}", me.company?.name || t("chooseCompanyFirst"))}</p>;
+}
 
 export function Admin({ page }: { page: string }) {
   const { t } = useI18n();
@@ -30,6 +43,7 @@ export function Admin({ page }: { page: string }) {
       <div className="tabs">
         {tabs.map((name) => <NavLink key={name} to={"/admin/" + name}>{t(name as "users")}</NavLink>)}
       </div>
+      {page in INTROS && (page !== "customers" || me.platform_admin) ? <p className="intro">{t(INTROS[page as keyof typeof INTROS])}</p> : null}
       {page === "changes" ? <ChangeHistory /> : null}
       {page === "customers" && me.platform_admin ? <Customers /> : null}
       {page === "setup" && me.platform_admin ? <Setup me={me} /> : null}
@@ -106,25 +120,24 @@ function AccessKeys() {
 type SaveState = { kind: "idle" | "saving" | "saved" | "error"; text: string };
 
 function useSave() {
+  const { t } = useI18n();
   const [status, setStatus] = useState<SaveState>({ kind: "idle", text: "" });
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  function run<T>(request: () => Promise<T>, done?: (result: T) => void) {
+  function run<T>(request: () => Promise<T>, done?: (result: T) => void, success = t("suSaved")) {
     window.clearTimeout(timer.current);
-    setStatus({ kind: "saving", text: "Saving…" });
+    setStatus({ kind: "saving", text: t("saving") });
     request().then((result) => {
       done?.(result);
-      setStatus({ kind: "saved", text: "Saved" });
+      setStatus({ kind: "saved", text: success });
       timer.current = window.setTimeout(() => setStatus({ kind: "idle", text: "" }), 3000);
-    }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message || "Could not save" }));
+    }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message || t("couldNotSave") }));
   }
   return { status, saving: status.kind === "saving", run };
 }
 
 function SaveNote({ status }: { status: SaveState }) {
-  if (status.kind === "idle") return null;
-  const color = status.kind === "saved" ? "#1a7f37" : status.kind === "error" ? "#c62828" : "#777";
-  return <span role={status.kind === "error" ? "alert" : "status"} style={{ color, marginInlineStart: 10 }}>{status.text}</span>;
+  return status.kind === "idle" ? null : <Toast kind={status.kind} text={status.text} />;
 }
 
 function localTime(value: string) {
@@ -152,22 +165,25 @@ function useEnabledAgents() {
 
 function Agents() {
   const [rows, setRows] = useState<AgentRow[]>([]);
-  function load() { api<AgentRow[]>("/staff/agents/admin").then(setRows).catch(() => undefined); }
+  const [loaded, setLoaded] = useState(false);
+  function load() { api<AgentRow[]>("/staff/agents/admin").then((result) => { setRows(result); setLoaded(true); }).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
+      {loaded && !rows.length ? <Empty text="noAgents" ask="noAgentsAsk" /> : null}
       {rows.map((row) => <AgentCard key={row.name} row={row} onSaved={load} />)}
     </div>
   );
 }
 
 function Playbook({ initial }: { initial: string }) {
+  const { t } = useI18n();
   const [text, setText] = useState(initial);
   const { status, saving, run } = useSave();
   return (
     <form style={{ marginTop: 8 }} onSubmit={(event) => { event.preventDefault(); run(() => api("/staff/agents/dating-coach/playbook", { method: "PUT", body: JSON.stringify({ playbook: text }) })); }}>
       <label>Playbook<textarea rows={10} maxLength={20000} dir="auto" style={{ width: "100%" }} value={text} onChange={(event) => setText(event.target.value)} /></label>
-      <button type="submit" disabled={saving}>Save</button>
+      <button type="submit" disabled={saving}>{t("save")}</button>
       <SaveNote status={status} />
       <small style={helpStyle}>How the coach should approach conversations and in what style.</small>
     </form>
@@ -218,10 +234,11 @@ function Sources() {
   const { t } = useI18n();
   const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
   const [folders, setFolders] = useState("{}");
+  const [loaded, setLoaded] = useState(false);
   const sync = useSave();
   const limits = useSave();
   const invalid = folderError(folders);
-  function load() { api<typeof data>("/staff/sources").then((result) => { setData(result); setFolders(JSON.stringify(result.drive_folders || {}, null, 2)); }).catch(() => undefined); }
+  function load() { api<typeof data>("/staff/sources").then((result) => { setData(result); setLoaded(true); setFolders(JSON.stringify(result.drive_folders || {}, null, 2)); }).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
@@ -235,6 +252,7 @@ function Sources() {
           </article>
         );
       })}
+      {loaded && !data.sources.length ? <Empty text="noSources" ask="noSourcesAsk" /> : null}
       {data.sources.map((item) => {
         const [background, color] = STATUS_COLORS[item.status] || ["#f1f1ee", "#555"];
         return (
@@ -273,13 +291,14 @@ const APPROVABLE_ACTIONS: [string, string][] = [
 
 function Policies() {
   const { t } = useI18n();
+  const [loaded, setLoaded] = useState(false);
   const [rows, setRows] = useState<{ id: string; action: string; approver_role: string }[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
   const [action, setAction] = useState("");
   const [role, setRole] = useState("");
   const create = useSave();
   const remove = useSave();
-  function load() { api<typeof rows>("/staff/policies").then(setRows).catch(() => undefined); }
+  function load() { api<typeof rows>("/staff/policies").then((result) => { setRows(result); setLoaded(true); }).catch(() => undefined); }
   useEffect(load, []);
   useEffect(() => { api<{ roles: string[] }>("/staff/users").then((result) => setRoles(result.roles)).catch(() => undefined); }, []);
   const actionName = (value: string) => APPROVABLE_ACTIONS.find((item) => item[0] === value)?.[1] || value;
@@ -303,7 +322,8 @@ function Policies() {
         <SaveNote status={create.status} />
       </form>
       <SaveNote status={remove.status} />
-      {rows.map((row) => <article key={row.id} className="card row"><span>{actionName(row.action)} · {row.approver_role}</span><button className="danger" type="button" onClick={() => remove.run(() => api(`/staff/policies/${row.id}`, { method: "DELETE" }), load)}>Delete</button></article>)}
+      {loaded && !rows.length ? <Empty text="noPolicies" /> : null}
+      {rows.map((row) => <article key={row.id} className="card row"><span>{actionName(row.action)} · {row.approver_role}</span><button className="danger" type="button" onClick={() => remove.run(() => api(`/staff/policies/${row.id}`, { method: "DELETE" }), load, t("deleted"))}>{t("delete")}</button></article>)}
     </div>
   );
 }
@@ -316,6 +336,7 @@ const TIMINGS: [string, string][] = [
 
 function Schedules() {
   const { t } = useI18n();
+  const [loaded, setLoaded] = useState(false);
   const [rows, setRows] = useState<{ id: string; agent_name: string | null; job_kind: string | null; cron: string; task: string; next_run_at: string }[]>([]);
   const [timing, setTiming] = useState(TIMINGS[0][0]);
   const [custom, setCustom] = useState("0 8 * * 1-5");
@@ -326,7 +347,7 @@ function Schedules() {
   const cron = timing === "custom" ? custom : timing;
   const create = useSave();
   const remove = useSave();
-  function load() { api<typeof rows>("/staff/schedules").then(setRows).catch(() => undefined); }
+  function load() { api<typeof rows>("/staff/schedules").then((result) => { setRows(result); setLoaded(true); }).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
@@ -348,20 +369,22 @@ function Schedules() {
         <SaveNote status={create.status} />
       </form>
       <SaveNote status={remove.status} />
-      {rows.map((row) => <article key={row.id} className="card row"><span>{row.agent_name || row.job_kind} · {TIMINGS.find((item) => item[0] === row.cron)?.[1] || row.cron} · Next run: {row.next_run_at ? localTime(row.next_run_at) : "not scheduled"}{row.task ? ` · ${row.task}` : ""}</span><button className="danger" type="button" onClick={() => remove.run(() => api(`/staff/schedules/${row.id}`, { method: "DELETE" }), load)}>Delete</button></article>)}
+      {loaded && !rows.length ? <Empty text="noSchedules" /> : null}
+      {rows.map((row) => <article key={row.id} className="card row"><span>{row.agent_name || row.job_kind} · {TIMINGS.find((item) => item[0] === row.cron)?.[1] || row.cron} · Next run: {row.next_run_at ? localTime(row.next_run_at) : "not scheduled"}{row.task ? ` · ${row.task}` : ""}</span><button className="danger" type="button" onClick={() => remove.run(() => api(`/staff/schedules/${row.id}`, { method: "DELETE" }), load, t("deleted"))}>{t("delete")}</button></article>)}
     </div>
   );
 }
 
 function Widgets() {
   const { t } = useI18n();
+  const [loaded, setLoaded] = useState(false);
   const [rows, setRows] = useState<{ id: string; public_key: string; agent_name: string; snippets?: { hosted: string; iframe: string; bubble: string }; identity_secret?: string }[]>([]);
   const [chosen, setChosen] = useState("");
   const [origins, setOrigins] = useState("");
   const agents = useEnabledAgents();
   const agent = chosen || (agents.find((item) => item.name === "website-assistant") || agents[0])?.name || "";
   const create = useSave();
-  function load() { api<typeof rows>("/staff/widgets").then(setRows).catch(() => undefined); }
+  function load() { api<typeof rows>("/staff/widgets").then((result) => { setRows(result); setLoaded(true); }).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
@@ -375,6 +398,7 @@ function Widgets() {
         <button type="submit" disabled={create.saving || !agent}>{t("save")}</button>
         <SaveNote status={create.status} />
       </form>
+      {loaded && !rows.length ? <Empty text="noWidgets" /> : null}
       {rows.map((row) => (
         <article key={row.id} className="card">
           <strong>{row.public_key}</strong> · {row.agent_name}
@@ -522,7 +546,7 @@ function Settings() {
     if (hours === null) return;
     const brand = parseJson(form.branding, "Branding");
     if (brand === null) return;
-    setStatus({ kind: "saving", text: "Saving…" });
+    setStatus({ kind: "saving", text: t("saving") });
     window.clearTimeout(savedTimer.current);
     api("/staff/settings", { method: "PUT", body: JSON.stringify({
       name: form.name,
@@ -543,9 +567,9 @@ function Settings() {
       ...(api_.token ? { company_api_token: api_.token } : {}),
     }) }).then(() => {
       setApi((current) => ({ ...current, token: "", token_set: current.token_set || !!current.token }));
-      setStatus({ kind: "saved", text: "Saved" });
+      setStatus({ kind: "saved", text: t("suSaved") });
       savedTimer.current = window.setTimeout(() => setStatus({ kind: "idle", text: "" }), 3000);
-    }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message || "Could not save" }));
+    }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message || t("couldNotSave") }));
   }
 
   const section = { marginBottom: 28 } as const;
@@ -567,7 +591,7 @@ function Settings() {
 
         <section style={section}>
           <h3>Embedding in your app</h3>
-          <Field label="Embed origins" help="Addresses of apps allowed to show the embedded chat, comma-separated, e.g. https://admin.example.com"><input placeholder="https://admin.example.com" value={form.embed_origins} onChange={(event) => setForm({ ...form, embed_origins: event.target.value })} /></Field>
+          <Field label={t("lblOrigins")} help={t("helpOrigins")}><input placeholder="https://admin.example.com" value={form.embed_origins} onChange={(event) => setForm({ ...form, embed_origins: event.target.value })} /></Field>
           <Field label="Embedded chat agent" help="The only agent used in the embedded chat">
             <select value={form.embed_agent} onChange={(event) => setForm({ ...form, embed_agent: event.target.value })}>
               <option value="">First enabled agent</option>
@@ -607,7 +631,7 @@ function Settings() {
           </Field>
           {api_.kind === "header" || api_.kind === "query" ? <Field label={api_.kind === "header" ? "Header name" : "Query parameter"}><input placeholder={api_.kind === "header" ? "X-Api-Key" : "api_key"} value={api_.param} onChange={(event) => setApi({ ...api_, param: event.target.value })} /></Field> : null}
           <Field label="API guide" help="Describe the endpoints in plain words; agents read this"><textarea rows={8} value={api_.guide} onChange={(event) => setApi({ ...api_, guide: event.target.value })} /></Field>
-          <Field label="Allowed paths" help="Path prefixes the agents may call, one per line"><textarea rows={4} placeholder="/v2/stock" value={api_.paths} onChange={(event) => setApi({ ...api_, paths: event.target.value })} /></Field>
+          <Field label={t("lblPaths")} help={t("helpPaths")}><textarea rows={4} placeholder="/v2/stock" value={api_.paths} onChange={(event) => setApi({ ...api_, paths: event.target.value })} /></Field>
         </section>
 
         <details style={section}>
@@ -617,9 +641,8 @@ function Settings() {
           <Field label="Custom domains" help="Comma-separated, e.g. ai.example.com"><input placeholder="ai.example.com" value={form.custom_domains} onChange={(event) => setForm({ ...form, custom_domains: event.target.value })} /></Field>
         </details>
 
-        <button type="submit" disabled={status.kind === "saving"}>{status.kind === "saving" ? "Saving…" : "Save"}</button>
-        {status.kind === "saved" ? <span role="status" style={{ color: "#1a7f37", marginLeft: 10 }}>{status.text}</span> : null}
-        {status.kind === "error" ? <span role="alert" style={{ color: "#c62828", marginLeft: 10 }}>{status.text}</span> : null}
+        <button type="submit" disabled={status.kind === "saving"}>{status.kind === "saving" ? t("saving") : t("save")}</button>
+        <SaveNote status={status} />
       </form>
       <EmbedDocs />
     </>

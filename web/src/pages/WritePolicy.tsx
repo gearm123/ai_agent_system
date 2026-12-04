@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { Toast } from "../ui";
 
 const TOOLS = ["company_api_request", "email_send", "drive_upload_file", "drive_move_file", "drive_create_draft_document"];
 const METHODS = ["POST", "PUT", "PATCH", "DELETE"];
@@ -91,6 +92,7 @@ export function WritePolicy() {
     <form className="cards" onSubmit={save} onChange={() => setSaved(false)}>
       <section>
         <h3>{t("wpTitle")}</h3>
+        <small style={{ ...help, marginBottom: 12 }}>{t("helpPolicy")}</small>
         <label style={block}>
           <strong style={{ display: "block", marginBottom: 4 }}>{t("wpMode")}</strong>
           <select value={mode} onChange={(event) => setMode(event.target.value as "approve" | "auto")}>
@@ -135,8 +137,8 @@ export function WritePolicy() {
         </label>
       </section>
       <button type="submit" disabled={!loaded || saving}>{t("save")}</button>
-      {saved ? <span role="status" style={{ color: "#1a7f37" }}>{t("wpSaved")}</span> : null}
-      {error ? <span role="alert" style={{ color: "#c62828" }}>{error}</span> : null}
+      {saved ? <Toast kind="saved" text={t("wpSaved")} /> : null}
+      {error ? <Toast kind="error" text={error} /> : null}
     </form>
   );
 }

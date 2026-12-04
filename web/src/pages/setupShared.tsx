@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { Toast } from "../ui";
 
 export interface Company {
   company_id: string; name: string; description: string; business_type: string; extra_instructions: string; website_url: string;
@@ -44,10 +45,10 @@ export function SaveRow({ action }: { action: ReturnType<typeof useAction> }) {
   const { t } = useI18n();
   return (
     <>
-      <Problem text={action.error} />
+      {action.error ? <Toast kind="error" text={action.error} /> : null}
       <div className="row">
         <button type="submit" disabled={action.busy}>{t("save")}</button>
-        {action.done ? <span role="status" style={{ color: "#1a7f37" }}>{t("suSaved")}</span> : null}
+        {action.done ? <Toast kind="saved" text={t("suSaved")} /> : null}
       </div>
     </>
   );

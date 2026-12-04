@@ -208,13 +208,14 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
         {form.kind === "header" || form.kind === "query" ? <label style={block}>{t("suAuthName")}<input dir="ltr" required value={form.param} onChange={(event) => setForm({ ...form, param: event.target.value })} /></label> : null}
         <label style={block}>{t("suSecret")}<input type="password" autoComplete="new-password" dir="ltr" placeholder={t(stored?.company_api_token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
         <label style={block}>{t("suGuide")}<textarea dir="auto" rows={6} value={form.guide} onChange={(event) => setForm({ ...form, guide: event.target.value })} /></label>
-        <label style={block}>{t("suPaths")}<textarea dir="ltr" rows={3} value={form.paths} onChange={(event) => setForm({ ...form, paths: event.target.value })} /></label>
+        <label style={block}>{t("suPaths")}<textarea dir="ltr" rows={3} value={form.paths} onChange={(event) => setForm({ ...form, paths: event.target.value })} /><small style={muted}>{t("helpPaths")}</small></label>
         <label style={block}>{t("suWrites")}
           <select value={form.writes} onChange={(event) => setForm({ ...form, writes: event.target.value })}><option value="approve">{t("suApprove")}</option><option value="auto">{t("suAuto")}</option></select>
+          <small style={muted}>{t("helpPolicy")}</small>
         </label>
-        <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={{ fontFamily: "monospace" }} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /></label>
-        <label style={block}>{t("suRules")}<textarea dir="ltr" rows={3} spellCheck={false} style={{ fontFamily: "monospace" }} value={form.rules} onChange={(event) => setForm({ ...form, rules: event.target.value })} /></label>
-        <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /></label>
+        <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={{ fontFamily: "monospace" }} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /><small style={muted}>{t("wpPathsHelp")}</small></label>
+        <label style={block}>{t("suRules")}<textarea dir="ltr" rows={3} spellCheck={false} style={{ fontFamily: "monospace" }} value={form.rules} onChange={(event) => setForm({ ...form, rules: event.target.value })} /><small style={muted}>{t("helpRules")}</small></label>
+        <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /><small style={muted}>{t("helpOrigins")}</small></label>
         {stored ? <SaveRow action={action} /> : <Problem text={action.error} />}
       </form>
       {stored ? <ImportApi current={stored} check={check} apply={applyImport} /> : null}

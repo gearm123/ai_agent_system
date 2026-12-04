@@ -104,7 +104,7 @@ function Basics({ company, check, onSaved }: { company: Company | null; check: (
           {STARTERS.map((item) => <option key={item.key} value={item.key}>{item.label[lang]}</option>)}
         </select>
       </label>
-      <label style={block}>{t("extraInstructions")} ({form.extra_instructions.length}/4000)<textarea dir="auto" rows={7} maxLength={4000} value={form.extra_instructions} onChange={(event) => setForm({ ...form, extra_instructions: event.target.value })} /></label>
+      <label style={block}>{t("extraInstructions")} ({form.extra_instructions.length}/4000)<textarea dir="auto" rows={7} maxLength={4000} value={form.extra_instructions} onChange={(event) => setForm({ ...form, extra_instructions: event.target.value })} /><small style={{ display: "block", color: "#777", marginBlock: 4 }}>{t("extraInstructionsHelp")}</small></label>
       <SaveRow action={action} />
     </form>
   );

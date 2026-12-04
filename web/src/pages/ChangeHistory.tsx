@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { Toast } from "../ui";
 
 interface Change {
   id: string; created_at: string; user: string; agent: string; tool: string; target: string; summary: string;
@@ -18,11 +19,13 @@ export function ChangeHistory() {
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     let stale = false;
     const query = new URLSearchParams({ ...filter, page: String(filter.page) });
-    api<Page>(`/staff/changes?${query}`).then((result) => { if (!stale) setData(result); }).catch((reason: Error) => { if (!stale) setError(reason.message); });
+    api<Page>(`/staff/changes?${query}`).then((result) => { if (!stale) { setData(result); setLoaded(true); } }).catch((reason: Error) => { if (!stale) setError(reason.message); });
     return () => { stale = true; };
   }, [filter, reload]);
 
@@ -35,8 +38,13 @@ export function ChangeHistory() {
     if (row.group_size > 1 && !window.confirm(t("chGroup").replace("{count}", String(row.group_size)))) return;
     setBusy(true);
     setError("");
+    setDone(false);
     api<{ content: { items?: { outcome?: string; note?: string; summary: string }[] } }>(`/staff/changes/${row.message_id}/${verdict}`, { method: "POST" })
-      .then((done) => setError((done.content.items || []).filter((item) => item.outcome === "failed" || item.outcome === "conflict").map((item) => `${item.summary}: ${item.note}`).join("; ")))
+      .then((result) => {
+        const problems = (result.content.items || []).filter((item) => item.outcome === "failed" || item.outcome === "conflict").map((item) => `${item.summary}: ${item.note}`).join("; ");
+        setError(problems);
+        setDone(!problems);
+      })
       .catch((reason: Error) => setError(reason.message))
       .finally(() => { setBusy(false); setReload((count) => count + 1); });
   }
@@ -53,7 +61,8 @@ export function ChangeHistory() {
         <label>{t("chFrom")} <input style={narrow} type="date" value={filter.date_from} onChange={(event) => change({ date_from: event.target.value })} /></label>
         <label>{t("chTo")} <input style={narrow} type="date" value={filter.date_to} onChange={(event) => change({ date_to: event.target.value })} /></label>
       </div>
-      {error ? <p className="error" role="alert">{error}</p> : null}
+      {error ? <Toast kind="error" text={error} /> : null}
+      {done ? <Toast kind="saved" text={t("done")} /> : null}
       <div style={{ overflowX: "auto" }}>
         <table>
           <thead>
@@ -84,7 +93,7 @@ export function ChangeHistory() {
           </tbody>
         </table>
       </div>
-      {data.items.length === 0 ? <p className="empty">{t("emptyReports")}</p> : null}
+      {loaded && data.items.length === 0 ? <p className="empty">{t(filter.status || filter.date_from || filter.date_to ? "noChangesFiltered" : "noChanges")}</p> : null}
       <div className="row">
         <button className="ghost" type="button" disabled={filter.page <= 1} onClick={() => change({ page: filter.page - 1 })}>{t("chPrev")}</button>
         <span>{filter.page} / {pages}</span>

@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { api, download } from "../api";
 import { useI18n } from "../i18n";
+import { Toast } from "../ui";
 
 export function CompanyData({ company, platform }: { company: { id: string; name: string }; platform: boolean }) {
   const { t } = useI18n();
@@ -34,7 +35,7 @@ export function CompanyData({ company, platform }: { company: { id: string; name
           <button type="submit" disabled={busy || typed !== company.id} style={{ marginInlineStart: 8 }}>{t("dataDelete")}</button>
         </form>
       ) : null}
-      {error ? <span role="alert" style={{ color: "#c62828" }}>{error}</span> : null}
+      {error ? <Toast kind="error" text={error} /> : null}
     </section>
   );
 }
