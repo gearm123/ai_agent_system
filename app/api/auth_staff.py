@@ -15,10 +15,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.channels.adapters import ChannelNotConfigured, send_email
 from app.companies import load_company, overlay
 from app.db.models import Customer, CustomerConnection, User, new_id
 from app.deps import get_session
+from app.queue.jobs import enqueue_signin_email
 from app.staff.access import (
     PLATFORM_ROLE,
     accounts_for_login,
@@ -211,22 +211,19 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
     url = _origin(request) + "/app/sign-in?token=" + raw
     company_id = next((user.customer_id for user in users if user.customer_id), None)
     bound = request.app.state.settings
-    if company_id:
-        company = await load_company(session, bound, company_id)
-        overlaid = overlay(bound, company)
-        if overlaid.smtp_configured:
-            bound = overlaid
-    try:
-        await send_email(
-            bound,
-            email,
-            f"Sign in:\n{url}\n\nThis link expires in 15 minutes and works once.",
-            {"subject": "Your sign-in link"},
-        )
-    except ChannelNotConfigured as exc:
-        raise HTTPException(status_code=400, detail="Email sign-in is not configured.") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="The link could not be sent.") from exc
+    sender_id = None  # the company whose SMTP sends it, otherwise the platform's
+    if company_id and overlay(bound, await load_company(session, bound, company_id)).smtp_configured:
+        sender_id = company_id
+    elif not bound.smtp_configured:
+        raise HTTPException(status_code=400, detail="Email sign-in is not configured.")
+    await enqueue_signin_email(
+        session,
+        bound,
+        to=email,
+        subject="Your sign-in link",
+        body=f"Sign in:\n{url}\n\nThis link expires in 15 minutes and works once.",
+        company_id=sender_id,
+    )
     return {"status": "sent"}
 
 

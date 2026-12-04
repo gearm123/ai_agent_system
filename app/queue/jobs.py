@@ -11,7 +11,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import Settings
 from app.db.models import Job, SourceSync, utcnow
+from app.security.crypto import encrypt_text
 
 EXECUTE_APPROVAL = "execute_approval"
 NOTIFY = "notify"
@@ -20,13 +22,15 @@ FIRE_REMINDER = "fire_reminder"
 RESUME_RUN = "resume_run"
 SYNC_KNOWLEDGE = "sync_knowledge"
 BACKUP_DATABASE = "backup_database"
+SIGNIN_EMAIL = "signin_email"
 
 
-def claim_sql(dialect: str) -> str:
+def claim_sql(dialect: str, kind: str | None = None) -> str:
+    only = " AND kind = :kind" if kind else ""
     locking = "\n                FOR UPDATE SKIP LOCKED" if dialect == "postgresql" else ""
     return f"""
                 SELECT id FROM jobs
-                WHERE status = 'queued' AND run_after <= :now
+                WHERE status = 'queued' AND run_after <= :now{only}
                 ORDER BY created_at{locking}
                 LIMIT 1
                 """
@@ -60,19 +64,35 @@ async def enqueue(
     return job
 
 
-async def claim_job(session: AsyncSession, worker_id: str) -> Job | None:
+async def enqueue_signin_email(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    to: str,
+    subject: str,
+    body: str,
+    company_id: str | None = None,
+) -> None:
+    """Queue a sign-in code or link. company_id sends through that company's SMTP.
+
+    The body is encrypted: the jobs table must not hold a usable code or link.
+    """
+    payload = {"to": to, "subject": subject, "body": encrypt_text(settings, body), "company_id": company_id}
+    await enqueue(session, SIGNIN_EMAIL, payload, customer_id=company_id)
+
+
+async def claim_job(session: AsyncSession, worker_id: str, kind: str | None = None) -> Job | None:
+    """The oldest job that is due, optionally of one kind only."""
     now = utcnow()
     dialect = session.get_bind().dialect.name
     if dialect == "postgresql":
-        result = await session.execute(text(claim_sql(dialect)), {"now": now})
+        result = await session.execute(text(claim_sql(dialect, kind)), {"now": now, "kind": kind})
         job_id = result.scalar_one_or_none()
     else:
-        result = await session.execute(
-            select(Job.id)
-            .where(Job.status == "queued", Job.run_after <= now)
-            .order_by(Job.created_at)
-            .limit(1)
-        )
+        query = select(Job.id).where(Job.status == "queued", Job.run_after <= now)
+        if kind:
+            query = query.where(Job.kind == kind)
+        result = await session.execute(query.order_by(Job.created_at).limit(1))
         job_id = result.scalar_one_or_none()
     if job_id is None:
         await session.rollback()

@@ -11,12 +11,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.channels.adapters import ChannelNotConfigured, send_email
 from app.companies import load_company, overlay
 from app.core.runner import run_agent
 from app.db.models import Contact, Conversation, Customer, Message, Widget
 from app.db.repositories import create_conversation, customer_agent_names, list_messages
 from app.deps import get_session
+from app.queue.jobs import enqueue_signin_email
 from app.schemas import InputDocument
 from app.widgets import (
     adopt_guest_chats,
@@ -268,19 +268,18 @@ async def email_code(
         raise HTTPException(status_code=429, detail="Too many codes were requested.")
     company = await load_company(session, request.app.state.settings, widget.company_id)
     bound = overlay(request.app.state.settings, company)
+    if not bound.smtp_configured:
+        raise HTTPException(status_code=400, detail="Email sign-in is not configured.")
     code = new_login_code()
-    try:
-        await send_email(
-            bound,
-            email,
-            f"Your sign-in code is {code}. It expires in 10 minutes.",
-            {"subject": "Your sign-in code"},
-        )
-    except ChannelNotConfigured as exc:
-        raise HTTPException(status_code=400, detail="Email sign-in is not configured.") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="The code could not be sent.") from exc
     await store_login_code(session, widget, email, code)
+    await enqueue_signin_email(
+        session,
+        request.app.state.settings,
+        to=email,
+        subject="Your sign-in code",
+        body=f"Your sign-in code is {code}. It expires in 10 minutes.",
+        company_id=widget.company_id,
+    )
     return {"status": "sent"}
 
 

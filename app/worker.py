@@ -24,7 +24,7 @@ from app.db.session import make_engine, make_session_factory
 from app.llm.gemini_client import GeminiClient
 from app.logging_config import setup_logging
 from app.queue.handlers import WorkerContext, dispatch
-from app.queue.jobs import claim_job, fail_job, finish_job, release_stale, release_stale_syncs
+from app.queue.jobs import SIGNIN_EMAIL, claim_job, fail_job, finish_job, release_stale, release_stale_syncs
 from app.queue.schedules import enqueue_due_schedules, ensure_sync_schedules
 from app.tools import register_all
 
@@ -46,6 +46,7 @@ def build_context(settings: Settings) -> WorkerContext:
 
 
 WORKER_HEARTBEAT = "worker-heartbeat"
+SIGNIN_POLL_SECONDS = 1
 
 
 async def _touch_worker(session: AsyncSession, worker_id: str) -> None:
@@ -85,6 +86,31 @@ async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext
         await _touch_worker(session, ctx.worker_id)
     if job is None:
         return False
+    await _run_job(factory, ctx, job)
+    return True
+
+
+async def run_signin_email(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> bool:
+    async with factory() as session:
+        job = await claim_job(session, ctx.worker_id, SIGNIN_EMAIL)
+    if job is None:
+        return False
+    await _run_job(factory, ctx, job)
+    return True
+
+
+async def serve_signin_emails(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> None:
+    """Someone is waiting for these, so they do not queue behind a sync or an agent run."""
+    while True:
+        try:
+            if await run_signin_email(factory, ctx):
+                continue
+        except Exception:
+            logger.exception("Sign-in email loop failed.")
+        await asyncio.sleep(SIGNIN_POLL_SECONDS)
+
+
+async def _run_job(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext, job: Job) -> None:
     try:
         async with factory() as session:
             await dispatch(session, job, ctx)
@@ -95,7 +121,6 @@ async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext
         logger.exception("Job failed kind=%s id=%s", job.kind, job.id)
         async with factory() as session:
             await fail_job(session, job.id, str(exc))
-    return True
 
 
 async def process_available(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext, *, limit: int = 50) -> int:
@@ -157,6 +182,7 @@ async def serve(settings: Settings) -> None:
     factory = make_session_factory(engine)
     logger.info("Worker started id=%s", ctx.worker_id)
     last_purge = 0.0
+    signin = asyncio.create_task(serve_signin_emails(factory, ctx))
     try:
         while True:
             now = asyncio.get_running_loop().time()
@@ -170,6 +196,8 @@ async def serve(settings: Settings) -> None:
             if not worked:
                 await asyncio.sleep(max(0.2, settings.worker_poll_seconds))
     finally:
+        signin.cancel()
+        await asyncio.gather(signin, return_exceptions=True)
         await engine.dispose()
 
 

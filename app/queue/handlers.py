@@ -23,7 +23,8 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import BACKUP_DATABASE, RESUME_RUN, enqueue
+from app.queue.jobs import BACKUP_DATABASE, RESUME_RUN, SIGNIN_EMAIL, enqueue
+from app.security.crypto import decrypt_text
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,14 @@ class WorkerContext:
 async def handle_backup(session: AsyncSession, _payload: dict, ctx: WorkerContext) -> None:
     if not await run_backup(session, ctx.settings):
         raise RuntimeError("Database backup did not run.")
+
+
+async def handle_signin_email(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    bound = ctx.settings
+    if payload.get("company_id"):
+        bound = overlay(ctx.settings, await load_company(session, ctx.settings, payload["company_id"]))
+    body = decrypt_text(ctx.settings, payload["body"])
+    await send_email(bound, payload["to"], body, {"subject": payload["subject"]})
 
 
 async def dispatch(session: AsyncSession, job, ctx: WorkerContext) -> None:
@@ -296,6 +305,7 @@ async def _open_conversation(session: AsyncSession, reminder: Reminder) -> Conve
 
 HANDLERS = {
     BACKUP_DATABASE: handle_backup,
+    SIGNIN_EMAIL: handle_signin_email,
     "execute_approval": handle_execute_approval,
     "notify": handle_notify,
     "deliver_message": handle_deliver,
