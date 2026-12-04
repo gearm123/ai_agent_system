@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from app.core.types import AgentPermissions
 from app.core.write_paths import match_write
-from app.db.models import CustomerConfig, Message
+from app.db.models import Approval, CustomerConfig, Message
 from tests import test_change_decisions
 from tests.test_change_decisions import _decide, _run, _staff, _statuses
 
@@ -32,6 +32,7 @@ class PhotographerApi:
     def __init__(self) -> None:
         self.record = copy.deepcopy(BEFORE)
         self.bodies: list[dict] = []
+        self.as_text = False
 
     async def request(self, method, path, params=None, body=None):
         if path != PATH:
@@ -41,7 +42,8 @@ class PhotographerApi:
                 return {"error": "Unknown action"}
             self.bodies.append(body)
             if "hourlyRate" in body:
-                self.record["hourlyRateCents"] = round(body["hourlyRate"] * 100)
+                cents = round(float(body["hourlyRate"]) * 100)
+                self.record["hourlyRateCents"] = str(cents) if self.as_text else cents
             if "portfolios" in body:
                 self.record["portfolioUrls"] = body["portfolios"]
         return {"photographer": copy.deepcopy(self.record)}
@@ -102,6 +104,46 @@ async def test_a_later_change_is_a_conflict(api, photographers):
     assert item["outcome"] == "conflict" and "hourlyRate" in item["note"]
     assert photographers.record["hourlyRateCents"] == 20000 and len(photographers.bodies) == 1
     assert await _statuses(application) == ["revert_conflict"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cents, rate", [("28900", 289), ("289.00", 2.89), ("1999", 19.99)])
+async def test_string_cents_revert_in_the_write_unit(api, photographers, cents, rate):
+    client, application = api
+    headers = await _mapped(application)
+    photographers.record["hourlyRateCents"] = cents
+    photographers.as_text = True
+    message = await _run(client, application, headers, {**UPDATE, "body": {"hourlyRate": "150"}})
+    assert f"hourlyRate {rate} → 150" in message["content"]["text"]
+    done = await _decide(client, headers, message, "reject")
+    assert [item["outcome"] for item in done.json()["content"]["items"]] == ["reverted"], done.text
+    assert photographers.bodies[-1] == {"action": "edit", "hourlyRate": rate}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cents", ["", "n/a", "1_000", "nan", None])
+async def test_a_non_numeric_value_is_not_revertible(api, photographers, cents):
+    client, application = api
+    headers = await _mapped(application)
+    photographers.record["hourlyRateCents"] = cents
+    with pytest.raises(RuntimeError):  # no changes message: the write waits for a person instead of running
+        await _run(client, application, headers, UPDATE)
+    assert photographers.bodies == [] and await _statuses(application) == []
+    async with application.state.session_factory() as session:
+        [waiting] = (await session.execute(select(Approval))).scalars().all()
+    assert waiting.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_value_that_stops_being_numeric_is_not_reverted(api, photographers):
+    client, application = api
+    headers = await _mapped(application)
+    message = await _run(client, application, headers, UPDATE)
+    photographers.record["hourlyRateCents"] = "n/a"
+    done = await _decide(client, headers, message, "reject")
+    [item] = done.json()["content"]["items"]
+    assert item["outcome"] == "cant_undo" and "hourlyRate" in item["note"], done.text
+    assert len(photographers.bodies) == 1
 
 
 def test_another_value_for_a_static_field_is_not_this_mapping():

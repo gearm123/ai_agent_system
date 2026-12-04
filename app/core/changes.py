@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -18,6 +19,7 @@ from app.db.models import AgentRun, ChangeRecord, CustomerConfig, Message
 from app.db.repositories import add_message
 
 logger = logging.getLogger(__name__)
+_NUMERIC = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
 _HIDDEN = ("password", "token", "secret", "api_key", "authorization")
 
@@ -57,7 +59,9 @@ async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[s
         return ChangePlan(match=match)
     if not found or (isinstance(found, dict) and "error" in found) or not _has_root(match.rule, found):
         return ChangePlan(match=match)
-    return ChangePlan(match=match, before=found, reversible=True)
+    sent = sent_fields(match.rule, args.get("body"))
+    readable = not _unreadable(found, match.rule, sent, match.rule.method)
+    return ChangePlan(match=match, before=found, reversible=readable)
 
 
 def _new_id(response: Any, name: str) -> str | None:
@@ -158,15 +162,40 @@ def _rule(row: ChangeRecord, company: Any) -> WritePath | None:
 
 
 def _sent(row: ChangeRecord, rule: WritePath | None) -> dict:
-    """The fields this write set out to change."""
-    return sent_fields(rule, row.request_body)
+    """The fields this write set out to change, with numbers for the scaled ones."""
+    sent = sent_fields(rule, row.request_body)
+    for name, item in ((rule.field_map if rule else None) or {}).items():
+        if item.scale and name in sent and _number(sent[name]) is not None:
+            sent[name] = _number(sent[name])
+    return sent
+
+
+def _number(value: Any) -> int | float | None:
+    """A number, or a string that plainly spells one such as "28900" or "289.00"; otherwise nothing."""
+    if isinstance(value, str):
+        if not _NUMERIC.fullmatch(value.strip()):
+            return None
+        value = float(value) if "." in value else int(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
 
 
 def _unscale(value: Any, scale: float | None) -> Any:
-    if not scale or isinstance(value, bool) or not isinstance(value, (int, float)):
+    number = _number(value) if scale else None
+    if number is None:
         return value
-    result = value / scale
+    result = number / scale
     return int(result) if result.is_integer() else result
+
+
+def _unreadable(response: Any, rule: WritePath, sent: dict, method: str) -> list[str]:
+    """Scaled fields the write touches that the record does not hold as numbers, so cannot be put back."""
+    view = _view(response, rule, sent)
+    return [
+        name for name, item in (rule.field_map or {}).items()
+        if item.scale and (name in sent or (method == "PUT" and name in view)) and _number(view.get(name)) is None
+    ]
 
 
 def _view(response: Any, rule: WritePath | None, sent: dict) -> dict:
@@ -244,6 +273,11 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
     current, problem = await _call(settings, "GET", read)
     if problem or not current or not _has_root(match.rule, current):
         return "failed", problem or "The record could not be read."
+    # A field this write emptied is expected to read back empty.
+    emptied = {key: value for key, value in sent.items() if value not in (None, "")}
+    unknown = _unreadable(row.before, match.rule, sent, row.method) or _unreadable(current, match.rule, emptied, "PATCH")
+    if unknown:
+        return "cant_undo", f"Not a number in the record: {', '.join(unknown)}"
     static = match.rule.static_body or {}
     before, after, now = (_view(item, match.rule, sent) for item in (row.before, row.after, current))
     if before.get("id") is None or after.get("id") != before.get("id"):
