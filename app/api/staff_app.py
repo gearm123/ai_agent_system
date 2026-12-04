@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.widgets import DisplayMode, HandoffMode, _branding, _origins, _public, _require_agent
+from app.api.onboarding import new_company_id, website_url
 from app.companies import current_company, load_company, overlay, save_company_config
 from app.security.crypto import decrypt_secrets
 from app.core.company_data import delete_company, export_company
@@ -1246,7 +1247,6 @@ async def staff_quick_setup(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Company, website sync and a website-assistant widget in one step. Platform admins only."""
-    import re
     from urllib.parse import urlparse
 
     from app.knowledge.trigger import request_sync
@@ -1258,17 +1258,9 @@ async def staff_quick_setup(
     email = body.lead_email.strip()
     if "@" not in email:
         raise HTTPException(status_code=400, detail="Enter a valid lead email.")
-    site = body.website_url.strip()
-    if "://" not in site:
-        site = "https://" + site
+    site = website_url(body.website_url)
     parsed = urlparse(site)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise HTTPException(status_code=400, detail="Enter a valid website URL.")
-    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "company"
-    company_id, number = base, 1
-    while await session.get(Customer, company_id) is not None:
-        number += 1
-        company_id = f"{base}-{number}"
+    company_id = await new_company_id(session, name)
     try:
         await save_customer(session, customer_id=company_id, name=name, agents=["website-assistant"], sources=["website"])
     except ValueError as exc:

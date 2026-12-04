@@ -5,6 +5,7 @@ import { useI18n } from "../i18n";
 import { WritePolicy } from "./WritePolicy";
 import { CompanyData } from "./CompanyData";
 import { ChangeHistory } from "./ChangeHistory";
+import { Onboard } from "./Onboard";
 
 export function Admin({ page }: { page: string }) {
   const { t } = useI18n();
@@ -13,7 +14,7 @@ export function Admin({ page }: { page: string }) {
   // A manager has no admin section, only the change history.
   const tabs = me.sections.includes("admin") ? ["users", "agents", "sources", "policies", "schedules", "widgets", "settings"] : [];
   if (me.sections.includes("reports")) tabs.push("changes");
-  if (me.platform_admin) tabs.push("companies");
+  if (me.platform_admin) tabs.push("companies", "onboard");
   useEffect(() => {
     const load = () => api<{ running: boolean }>("/staff/worker").then((result) => setWorker(result.running)).catch(() => undefined);
     load();
@@ -28,6 +29,7 @@ export function Admin({ page }: { page: string }) {
         {tabs.map((name) => <NavLink key={name} to={"/admin/" + name}>{t(name as "users")}</NavLink>)}
       </div>
       {page === "changes" ? <ChangeHistory /> : null}
+      {page === "onboard" && me.platform_admin ? <Onboard me={me} /> : null}
       {page === "users" ? <Users /> : null}
       {page === "agents" ? <Agents /> : null}
       {page === "sources" ? <Sources /> : null}

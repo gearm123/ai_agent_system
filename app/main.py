@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api import assist, approvals, auth_staff, connections, conversations, customers, drafts, health, inbox, jobs, notes, notifications, public_chat, runs, schedules, staff_app, uploads, widgets
+from app.api import assist, approvals, auth_staff, connections, conversations, customers, drafts, health, inbox, jobs, notes, notifications, onboarding, public_chat, runs, schedules, staff_app, uploads, widgets
 from app.api.agents import build_agent_router
 from app.api.conversations import register_conversation_lists
 from app.api.notes import register_note_routes
@@ -92,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(public_chat.router)
     app.include_router(auth_staff.router)
     app.include_router(staff_app.router)
+    app.include_router(onboarding.router)
     app.include_router(assist.staff_router)
     app.include_router(assist.router)
     app.include_router(drafts.router)

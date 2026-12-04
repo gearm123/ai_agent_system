@@ -126,6 +126,7 @@ class CustomerConfig(Base):
     embed_agent: Mapped[str] = mapped_column(String(100), default="")
     dating_playbook: Mapped[str] = mapped_column(Text, default="", server_default="")
     extra_instructions: Mapped[str] = mapped_column(Text, default="", server_default="")
+    onboarding: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # the wizard's progress
 
 
 class Widget(Base):
