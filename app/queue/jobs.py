@@ -19,6 +19,7 @@ DELIVER_MESSAGE = "deliver_message"
 FIRE_REMINDER = "fire_reminder"
 RESUME_RUN = "resume_run"
 SYNC_KNOWLEDGE = "sync_knowledge"
+BACKUP_DATABASE = "backup_database"
 
 
 def claim_sql(dialect: str) -> str:

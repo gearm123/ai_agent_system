@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.loader import load_agents
 from app.config import Settings, get_settings
+from app.core.backup import enqueue_due_backup
 from app.core.handoff import remind_unclaimed_handoffs
 from app.core.registry import Registry
 from app.db.models import Job, Reminder, utcnow
@@ -77,6 +78,7 @@ async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext
         await enqueue_due_reminders(session)
         await ensure_sync_schedules(session, ctx.settings)
         await enqueue_due_schedules(session)
+        await enqueue_due_backup(session, ctx.settings)
         await maybe_nudge_handoffs(session, ctx)
         job = await claim_job(session, ctx.worker_id)
     async with factory() as session:

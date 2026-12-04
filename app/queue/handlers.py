@@ -15,6 +15,7 @@ from app.channels.lead_mail import lead_mail_settings
 from app.companies import current_company, load_company, overlay
 from app.config import Settings
 from app.core.approvals import execute_approval, publish_approval_event
+from app.core.backup import run_backup
 from app.core.handoff import STAFF_EMAIL_TEMPLATES, send_staff_email_by_gmail
 from app.core.registry import Registry
 from app.core.types import AgentConfig
@@ -22,7 +23,7 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import RESUME_RUN, enqueue
+from app.queue.jobs import BACKUP_DATABASE, RESUME_RUN, enqueue
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,11 @@ class WorkerContext:
     agents: dict[str, AgentConfig]
     worker_id: str
     handoff_checked_at: datetime | None = None
+
+
+async def handle_backup(session: AsyncSession, _payload: dict, ctx: WorkerContext) -> None:
+    if not await run_backup(session, ctx.settings):
+        raise RuntimeError("Database backup did not run.")
 
 
 async def dispatch(session: AsyncSession, job, ctx: WorkerContext) -> None:
@@ -286,6 +292,7 @@ async def _open_conversation(session: AsyncSession, reminder: Reminder) -> Conve
 
 
 HANDLERS = {
+    BACKUP_DATABASE: handle_backup,
     "execute_approval": handle_execute_approval,
     "notify": handle_notify,
     "deliver_message": handle_deliver,
