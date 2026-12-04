@@ -12,6 +12,20 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 _SLOT = re.compile(r"\{(\w+)\}")
 
 
+class ReadField(BaseModel):
+    """Where the read response holds a written field. With a scale, read value = written value * scale."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1)
+    scale: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _name_only(cls, value: Any) -> Any:
+        return {"field": value} if isinstance(value, str) else value
+
+
 class WritePath(BaseModel):
     """PATCH /leads/{id} with read /leads/{id}, or POST /leads with delete /leads/{id}."""
 
@@ -21,6 +35,9 @@ class WritePath(BaseModel):
     path: str = Field(pattern=r"^/")
     read: str | None = Field(default=None, pattern=r"^/")
     delete: str | None = Field(default=None, pattern=r"^/")
+    read_root: str | None = Field(default=None, min_length=1)  # the key that wraps the record in a response
+    static_body: dict[str, Any] | None = None  # sent with every write and revert; never counted as a change
+    field_map: dict[str, ReadField] | None = None  # written field -> read field
 
     @model_validator(mode="after")
     def _check(self) -> "WritePath":
@@ -78,6 +95,10 @@ def match_write(company: Any, tool: str, args: dict[str, Any]) -> PathMatch | No
             f"(?P<{piece}>[^/]+)" if index % 2 else re.escape(piece) for index, piece in enumerate(pieces)
         )
         found = re.fullmatch(pattern, clean_path(raw))
-        if found:
+        body = args.get("body")
+        other = isinstance(body, dict) and any(
+            key in body and body[key] != value for key, value in (rule.static_body or {}).items()
+        )
+        if found and not other:  # another value for a static field is a different write
             return PathMatch(rule, found.groupdict())
     return None

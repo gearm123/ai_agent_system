@@ -197,13 +197,14 @@ async def execute_approval(
         agents=agents,
     )
     from app.companies import current_company, load_company
-    from app.core.changes import post_changes, prepare_change, record_change
+    from app.core.changes import post_changes, prepare_change, record_change, with_static_body
 
     writes = spec.effects(args)
     plan = None
     if writes:
         company = current_company.get() or await load_company(session, settings, approval.customer_id)
         plan = await prepare_change(ctx, company, approval.action, args)
+        args = with_static_body(plan, args)
     try:
         result = await spec.implementation(ctx, **args)
         if not isinstance(result, dict):

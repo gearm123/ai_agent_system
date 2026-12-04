@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.approvals import queue_approval, summarize_action
-from app.core.changes import post_changes, prepare_change, record_change
+from app.core.changes import post_changes, prepare_change, record_change, with_static_body
 from app.core.write_policy import BLOCKED_MESSAGE, decide_write
 from app.core.context_builder import (
     company_api_guide_section,
@@ -1192,6 +1192,7 @@ async def _execute_call(
             approval.id,
             clean,
         )
+    clean = with_static_body(plan, clean)
     timeout = spec.timeout or settings.tool_timeout_seconds
     try:
         result = await asyncio.wait_for(spec.implementation(ctx, **clean), timeout=timeout)

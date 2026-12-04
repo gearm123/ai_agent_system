@@ -13,8 +13,8 @@ from sqlalchemy import or_, select
 from app.connectors import get_company_api
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
-from app.core.write_paths import PathMatch, clean_path, fill, match_write
-from app.db.models import AgentRun, ChangeRecord, Message
+from app.core.write_paths import PathMatch, WritePath, clean_path, fill, match_write
+from app.db.models import AgentRun, ChangeRecord, CustomerConfig, Message
 from app.db.repositories import add_message
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,14 @@ class ChangePlan:
     match: PathMatch | None = None
     before: Any = None
     reversible: bool = False
+
+
+def with_static_body(plan: ChangePlan | None, args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments to execute: the mapping's static fields are added to the body."""
+    static = plan.match.rule.static_body if plan and plan.match else None
+    if not static:
+        return args
+    return {**args, "body": {**(args.get("body") or {}), **static}}
 
 
 async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[str, Any]) -> ChangePlan:
@@ -46,7 +54,7 @@ async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[s
     except Exception as exc:
         logger.info("Snapshot before a write failed: %s", type(exc).__name__)
         return ChangePlan(match=match)
-    if not found or (isinstance(found, dict) and "error" in found):
+    if not found or (isinstance(found, dict) and "error" in found) or not _has_root(match.rule, found):
         return ChangePlan(match=match)
     return ChangePlan(match=match, before=found, reversible=True)
 
@@ -138,7 +146,44 @@ def _fields(record: Any, wanted: dict) -> dict:
     return nested[0] if len(nested) == 1 else record
 
 
-def summarize_change(row: ChangeRecord) -> str:
+def _has_root(rule: WritePath, response: Any) -> bool:
+    return not rule.read_root or (isinstance(response, dict) and isinstance(response.get(rule.read_root), dict))
+
+
+def _rule(row: ChangeRecord, company: Any) -> WritePath | None:
+    match = match_write(company, row.tool, {"method": row.method, "path": row.path, "body": row.request_body})
+    return match.rule if match else None
+
+
+def _sent(row: ChangeRecord, rule: WritePath | None) -> dict:
+    """The fields this write set out to change."""
+    body = row.request_body if isinstance(row.request_body, dict) else {}
+    static = (rule.static_body if rule else None) or {}
+    return {key: value for key, value in body.items() if key not in static}
+
+
+def _unscale(value: Any, scale: float | None) -> Any:
+    if not scale or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    result = value / scale
+    return int(result) if result.is_integer() else result
+
+
+def _view(response: Any, rule: WritePath | None, sent: dict) -> dict:
+    """The record in a response, with its fields named and scaled as a write sends them."""
+    mapped = (rule.field_map if rule else None) or {}
+    if rule and rule.read_root and _has_root(rule, response):
+        record = response[rule.read_root]
+    else:
+        record = _fields(response, {**sent, **{item.field: None for item in mapped.values()}})
+    found = {name: item for name, item in mapped.items() if item.field in record}
+    read_names = {item.field for item in found.values()}
+    view = {key: value for key, value in record.items() if key not in read_names}
+    view.update({name: _unscale(record[item.field], item.scale) for name, item in found.items()})
+    return view
+
+
+def summarize_change(row: ChangeRecord, company: Any = None) -> str:
     sent = row.request_body if isinstance(row.request_body, dict) else {}
     if row.tool == "email_send":
         return _short(f"email sent to {sent.get('to')}: {sent.get('subject')}")
@@ -149,7 +194,9 @@ def summarize_change(row: ChangeRecord) -> str:
     subject = _subject(row.path)
     if row.method == "DELETE":
         return f"{subject}: deleted"
-    old = _fields(row.before, sent)
+    rule = _rule(row, company)
+    sent = _sent(row, rule)
+    old = _view(row.before, rule, sent)
     changes = []
     for key, value in sent.items():
         if key in old and old[key] == value:
@@ -192,13 +239,14 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
     if not read:
         return "failed", "The read path for this change is no longer configured."
     current, problem = await _call(settings, "GET", read)
-    if problem or not current:
+    if problem or not current or not _has_root(match.rule, current):
         return "failed", problem or "The record could not be read."
-    sent = row.request_body if isinstance(row.request_body, dict) else {}
-    before, after, now = (_fields(item, sent) for item in (row.before, row.after, current))
+    sent = _sent(row, match.rule)
+    static = match.rule.static_body or {}
+    before, after, now = (_view(item, match.rule, sent) for item in (row.before, row.after, current))
     if before.get("id") is None or after.get("id") != before.get("id"):
         after = {}  # the response was not the record, so what was sent is what to expect
-    names = list(sent) or [key for key in after if key in before]
+    names = list(sent) or [key for key in after if key in before and key not in static]
     expected = {key: after[key] if key in after else sent[key] for key in names}
     changed = [key for key in names if key not in before or before[key] != expected[key]]
     if not changed:
@@ -209,13 +257,13 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
     body = {key: before.get(key) for key in changed}
     if row.method == "PUT":  # a PUT replaces the record, so keep the other fields as they are now
         body = {**now, **body}
-    _response, problem = await _call(settings, row.method, row.path, body)
+    _response, problem = await _call(settings, row.method, row.path, {**body, **static})
     return ("failed", problem) if problem else ("reverted", "")
 
 
-def _decision_line(row: ChangeRecord, outcome: str, note: str) -> str:
+def _decision_line(row: ChangeRecord, outcome: str, note: str, company: Any) -> str:
     """One change, in words, for the event the model reads after a decision."""
-    summary = summarize_change(row)
+    summary = summarize_change(row, company)
     if outcome == "accepted":
         return summary
     if outcome == "cant_undo":
@@ -226,8 +274,9 @@ def _decision_line(row: ChangeRecord, outcome: str, note: str) -> str:
         return f"{summary} (revert failed, it stays applied. {note})"
     if row.revert_method == "DELETE" and row.revert_path:
         return f"{_subject(row.revert_path)} removed (its creation was reverted)"
-    sent = row.request_body if isinstance(row.request_body, dict) else {}
-    old = _fields(row.before, sent)
+    rule = _rule(row, company)
+    sent = _sent(row, rule)
+    old = _view(row.before, rule, sent)
     restored = [
         f"{key} reverted" if any(word in str(key).lower() for word in _HIDDEN) else f"{key} reverted to {_short(old.get(key))}"
         for key, value in sent.items()
@@ -257,7 +306,7 @@ async def decide_changes(
         row.status = _STATUS.get(outcome, row.status)
         unfinished = unfinished or outcome == "failed"
         items[change_id].update(outcome=outcome, note=note)
-        lines.append(_decision_line(row, outcome, note))
+        lines.append(_decision_line(row, outcome, note, company))
         content["items"] = [dict(item) for item in items.values()]  # copies, so the change is saved
         message.content = dict(content)
         await session.commit()  # each result is kept even if a later call breaks
@@ -287,7 +336,8 @@ async def post_changes(session, *, run_id: str, conversation_id: str, only: list
     rows = list((await session.execute(query.order_by(ChangeRecord.created_at))).scalars())
     if not rows:
         return
-    items = [{"id": row.id, "summary": summarize_change(row), "reversible": row.reversible} for row in rows]
+    company = await session.get(CustomerConfig, rows[0].company_id)
+    items = [{"id": row.id, "summary": summarize_change(row, company), "reversible": row.reversible} for row in rows]
     await add_message(
         session,
         conversation_id=conversation_id,
