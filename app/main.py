@@ -28,6 +28,7 @@ from app.db.repositories import sync_agents
 from app.db.session import make_engine, make_session_factory
 from app.llm.gemini_client import GeminiClient
 from app.logging_config import setup_logging
+from app.security.reencrypt import reencrypt_stored_secrets
 from app.tools import register_all
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
         app.state.gemini = GeminiClient(app.state.settings)
+        await reencrypt_stored_secrets(app.state.session_factory, app.state.settings)
         async with app.state.session_factory() as session:
             await sync_agents(session)
             await seed_local_from_server(session, app.state.settings)

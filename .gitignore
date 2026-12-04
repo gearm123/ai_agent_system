@@ -6,6 +6,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .env
+encryption_key.local.txt
 *.db
 *.sqlite3
 .bot_system/
