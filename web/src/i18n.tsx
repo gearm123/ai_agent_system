@@ -48,6 +48,13 @@ const strings = {
     emptyReports: "Nothing here yet.", find: "Search",
     datingDrafts: "Dating drafts", skip: "Skip", dismiss: "Dismiss", endConversation: "End conversation", herMessages: "Her last messages", draft: "Draft", approveSend: "Approve & send", writeOwn: "Write my own", emptyDrafts: "No drafts are waiting.",
     kind_your_move: "Your move", kind_her_move: "Her move", kind_let_go: "Let it go",
+    wpTitle: "Write policy", wpMode: "Default mode", wpModeApprove: "Approve every write", wpModeAuto: "Auto (review after)",
+    wpDeletes: "Deletes always ask first", wpBulk: "Ask first when changing more than N records",
+    wpRules: "Rules", wpRulesHelp: "A specific rule can let email or Drive actions run automatically; these can't be undone.",
+    wpTool: "Tool", wpMethod: "Method", wpAnyMethod: "Any method", wpPath: "Path", wpDecision: "Decision",
+    wpAuto: "Auto", wpApprove: "Approve", wpBlock: "Block", wpAdd: "Add rule", wpRemove: "Remove",
+    wpPaths: "Write path mappings (JSON)", wpPathsHelp: "How a company API write can be undone: an update names its read path, a create names its delete path. Example:",
+    wpBadJson: "Invalid JSON", wpNotList: "Write path mappings must be a JSON list", wpSaved: "Saved",
   },
   he: {
     datingDrafts: "טיוטות היכרויות", skip: "דלג", dismiss: "הסתר", endConversation: "סיים שיחה", herMessages: "ההודעות האחרונות שלה", draft: "טיוטה", approveSend: "אישור ושליחה", writeOwn: "לכתוב בעצמי", emptyDrafts: "אין טיוטות שממתינות.",
@@ -96,6 +103,13 @@ const strings = {
     notifications: "התראות", noAccess: "האזור הזה לא זמין לתפקיד שלך.",
     emptyInbox: "אין פניות ברשימה הזו.", pickConversation: "בחרו שיחה.",
     emptyReports: "אין כאן עדיין כלום.", find: "חיפוש",
+    wpTitle: "מדיניות כתיבה", wpMode: "ברירת מחדל", wpModeApprove: "אישור לכל כתיבה", wpModeAuto: "אוטומטי (בדיקה לאחר מעשה)",
+    wpDeletes: "מחיקות תמיד דורשות אישור", wpBulk: "לבקש אישור כשמשנים יותר מ-N רשומות",
+    wpRules: "כללים", wpRulesHelp: "כלל מפורש יכול לאפשר לפעולות דוא״ל או Drive לרוץ אוטומטית; אי אפשר לבטל אותן.",
+    wpTool: "כלי", wpMethod: "מתודה", wpAnyMethod: "כל מתודה", wpPath: "נתיב", wpDecision: "החלטה",
+    wpAuto: "אוטומטי", wpApprove: "באישור", wpBlock: "חסום", wpAdd: "הוספת כלל", wpRemove: "הסרה",
+    wpPaths: "מיפוי נתיבי כתיבה (JSON)", wpPathsHelp: "איך אפשר לבטל כתיבה ל-API של החברה: עדכון מציין נתיב קריאה, יצירה מציינת נתיב מחיקה. דוגמה:",
+    wpBadJson: "JSON לא תקין", wpNotList: "מיפוי נתיבי הכתיבה חייב להיות רשימת JSON", wpSaved: "נשמר",
   },
 } as const;
 

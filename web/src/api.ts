@@ -31,7 +31,10 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   if (response.status === 204) return undefined as T;
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const detail = typeof body.detail === "string" ? body.detail : "Request failed";
+    const invalid: { loc?: unknown[]; msg?: string }[] = Array.isArray(body.detail) ? body.detail : [];
+    const detail = typeof body.detail === "string"
+      ? body.detail
+      : invalid.map((item) => `${(item.loc || []).slice(1).join(".")}: ${item.msg}`).join("; ") || "Request failed";
     throw new ApiError(response.status, detail);
   }
   return body as T;

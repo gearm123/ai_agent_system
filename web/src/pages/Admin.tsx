@@ -2,6 +2,7 @@ import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { NavLink, useOutletContext } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
+import { WritePolicy } from "./WritePolicy";
 
 export function Admin({ page }: { page: string }) {
   const { t } = useI18n();
@@ -29,6 +30,7 @@ export function Admin({ page }: { page: string }) {
       {page === "schedules" ? <Schedules /> : null}
       {page === "widgets" ? <Widgets /> : null}
       {page === "settings" ? <Settings /> : null}
+      {page === "settings" && (me.user.role === "admin" || me.platform_admin) ? <WritePolicy /> : null}
       {page === "companies" ? <Companies /> : null}
     </div>
   );
