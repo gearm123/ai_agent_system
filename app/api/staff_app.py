@@ -19,6 +19,7 @@ from app.security.crypto import decrypt_secrets
 from app.core.company_data import delete_company, export_company
 from app.core.approvals import apply_edits, approval_line, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
+from app.core.change_history import change_history
 from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
@@ -516,6 +517,50 @@ async def staff_stop(
     return {"stopping": changed.rowcount > 0}
 
 
+@router.get("/staff/changes")
+async def staff_change_history(
+    request: Request,
+    status: Literal["", "applied", "accepted", "reverted", "revert_conflict"] = Query(default=""),
+    date_from: str = Query(default=""),
+    date_to: str = Query(default=""),
+    page: int = Query(default=1, ge=1, le=100000),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """The company's changes, for managers and admins."""
+    actor, user = await _ready(request, session, "reports")
+    found = await change_history(
+        session, actor.customer_id, status=status,
+        start=_parse_day(date_from), end=_parse_day(date_to, end=True), page=page,
+    )
+    for item in found["items"]:
+        item["link"] = await _conversation_link(session, actor, item.pop("conversation"))
+    return found
+
+
+async def _conversation_link(session: AsyncSession, actor, conversation: Conversation) -> str:
+    """Where this person can read the chat, or nothing: another person's private chat stays private."""
+    from app.api.conversations import _readable
+
+    if conversation.user_id == actor.user_id:
+        return f"/chat?conversation={conversation.id}"
+    try:
+        await _readable(session, actor, conversation.id)
+    except HTTPException:
+        return ""
+    return f"/inbox?conversation={conversation.id}"
+
+
+async def _may_decide(session: AsyncSession, actor, user: User, conversation_id: str) -> None:
+    """Managers and admins decide any of their company's changes; others only in a chat they can read."""
+    from app.api.conversations import _readable
+
+    conversation = await session.get(Conversation, conversation_id)
+    if conversation is not None and conversation.customer_id == actor.customer_id:
+        if actor.platform_admin or "reports" in await sections_for(session, user, actor.customer_id):
+            return
+    await _readable(session, actor, conversation_id)
+
+
 @router.post("/staff/changes/{message_id}/{verdict}")
 async def staff_decide_changes(
     message_id: str,
@@ -523,16 +568,14 @@ async def staff_decide_changes(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    from app.api.conversations import _readable
-
-    actor, _user = await _ready(request, session, "chat")
+    actor, user = await _ready(request, session, "chat")
     if request.state.staff_session is None:
         raise HTTPException(status_code=403, detail="Sign in to the staff app to do this.")
     async with _changes_lock:  # one decision at a time, so nothing is reverted twice
         message = await session.get(Message, message_id, populate_existing=True)
         if message is None or message.type != "changes":
             raise HTTPException(status_code=404, detail="Changes not found.")
-        await _readable(session, actor, message.conversation_id)
+        await _may_decide(session, actor, user, message.conversation_id)
         if (message.content or {}).get("decision"):
             raise HTTPException(status_code=409, detail="These changes were already decided.")
         company = await load_company(session, request.app.state.settings, actor.customer_id)

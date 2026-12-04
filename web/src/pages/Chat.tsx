@@ -528,7 +528,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
 const CHANGE_OUTCOMES = { accepted: "changeAccepted", reverted: "changeReverted", conflict: "changeConflict", cant_undo: "changeCantUndo", failed: "changeFailed" } as const;
 interface ChangeLine { id: string; summary: string; reversible: boolean; outcome?: keyof typeof CHANGE_OUTCOMES; note?: string }
 
-function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (content: Record<string, unknown>) => void }) {
+export function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (content: Record<string, unknown>) => void }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");

@@ -86,6 +86,7 @@ export function Shell() {
             {sections.filter(([key]) => me.sections.includes(key)).map(([key, path]) => (
               <NavLink key={key} to={path}>{t(key)}</NavLink>
             ))}
+            {!me.sections.includes("admin") && me.sections.includes("reports") ? <NavLink to="/admin/changes">{t("changes")}</NavLink> : null}
             {me.dating_drafts ? <NavLink to="/drafts">{t("datingDrafts")}</NavLink> : null}
           </nav>
           <span className="company-name">{me.company?.name || me.branding.name}</span>

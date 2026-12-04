@@ -58,6 +58,10 @@ const strings = {
     extraInstructions: "Company instructions", extraInstructionsHelp: "Rules for all your assistants, e.g. tone, opening hours, what not to promise",
     dataTitle: "Data", dataExportHelp: "Download this company's data as a ZIP of JSON files. Passwords and tokens are not included.",
     dataExport: "Export", dataDelete: "Delete company", dataDeleteHelp: "Deletes the company, its users, chats and files. This cannot be undone. Type the company id to confirm:",
+    changes: "Change history", chTime: "Time", chUser: "User", chAgent: "Agent", chTool: "Tool", chTarget: "Target", chSummary: "Summary",
+    chStatus: "Status", chReversible: "Reversible", chChat: "Conversation", chAll: "All statuses", chApplied: "Applied", chAccepted: "Accepted",
+    chReverted: "Reverted", chConflict: "Revert conflict", chFrom: "From", chTo: "To", chYes: "Yes", chNo: "No", chPrev: "Previous", chNext: "Next",
+    chGroup: "This decides all {count} changes made together. Continue?",
   },
   he: {
     datingDrafts: "טיוטות היכרויות", skip: "דלג", dismiss: "הסתר", endConversation: "סיים שיחה", herMessages: "ההודעות האחרונות שלה", draft: "טיוטה", approveSend: "אישור ושליחה", writeOwn: "לכתוב בעצמי", emptyDrafts: "אין טיוטות שממתינות.",
@@ -116,6 +120,10 @@ const strings = {
     extraInstructions: "הנחיות החברה", extraInstructionsHelp: "כללים לכל העוזרים שלכם, למשל טון, שעות פתיחה, מה לא להבטיח",
     dataTitle: "נתונים", dataExportHelp: "הורדת נתוני החברה כקובץ ZIP של קובצי JSON. סיסמאות ואסימונים לא נכללים.",
     dataExport: "ייצוא", dataDelete: "מחיקת החברה", dataDeleteHelp: "מוחק את החברה, המשתמשים, השיחות והקבצים. אי אפשר לבטל. הקלידו את מזהה החברה לאישור:",
+    changes: "היסטוריית שינויים", chTime: "זמן", chUser: "משתמש", chAgent: "עוזר", chTool: "כלי", chTarget: "יעד", chSummary: "תקציר",
+    chStatus: "סטטוס", chReversible: "ניתן לביטול", chChat: "שיחה", chAll: "כל הסטטוסים", chApplied: "בוצע", chAccepted: "אושר",
+    chReverted: "בוטל", chConflict: "התנגשות בביטול", chFrom: "מתאריך", chTo: "עד תאריך", chYes: "כן", chNo: "לא", chPrev: "הקודם", chNext: "הבא",
+    chGroup: "הפעולה חלה על כל {count} השינויים שבוצעו יחד. להמשיך?",
   },
 } as const;
 

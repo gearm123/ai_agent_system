@@ -2,6 +2,7 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
 import { Markdown } from "../Markdown";
+import { ChangesCard } from "./Chat";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 
 interface Item {
@@ -123,7 +124,7 @@ export function Inbox() {
     }).catch((reason: Error) => setError(reason.message));
   }
 
-  const lines = (current?.messages || []).filter((message) => (message.type === "text" || message.type === "event" || message.type === "note") && message.content.text);
+  const lines = (current?.messages || []).filter((message) => (message.type === "text" || message.type === "event" || message.type === "note" || message.type === "changes") && message.content.text);
   const lastLine = lines.length ? lines[lines.length - 1].id : "";
 
   useEffect(() => {
@@ -168,6 +169,7 @@ export function Inbox() {
             {current.escalation_summary ? <div className="banner" dir="auto">{current.escalation_summary}</div> : null}
             <div className="messages">
               {lines.map((message) => {
+                if (message.type === "changes") return <ChangesCard key={message.id} message={{ ...message, content: message.content as Record<string, unknown> }} onDecided={() => refresh(current.id)} />;
                 if (message.type === "event") return <div key={message.id} className="inbox-event" dir="auto">{message.content.text}</div>;
                 const kind = message.type === "note" ? "note" : message.role === "staff" ? "team" : message.role === "model" ? "agent" : "visitor";
                 return (
