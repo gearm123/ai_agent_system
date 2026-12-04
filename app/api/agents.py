@@ -25,6 +25,8 @@ def build_agent_router(agents: dict[str, AgentConfig]) -> APIRouter:
         agents = request.app.state.agents
         if customer_id is None:
             return [_summary(agent) for agent in agents.values()]
+        if not request.state.actor.platform_admin:
+            same_company(request.state.actor, customer_id)
         enabled = await customer_agent_names(session, customer_id)
         if enabled is None:
             raise HTTPException(status_code=404, detail="Customer not found.")

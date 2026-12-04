@@ -16,6 +16,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.api.widgets import DisplayMode, HandoffMode, _branding, _origins, _public, _require_agent
 from app.companies import current_company, load_company, overlay, save_company_config
 from app.security.crypto import decrypt_secrets
+from app.core.company_data import delete_company, export_company
 from app.core.approvals import apply_edits, approval_line, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject
 from app.core.changes import decide_changes
@@ -1143,6 +1144,49 @@ async def staff_create_company(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"id": customer.id, "name": customer.name}
+
+
+class DeleteCompanyIn(BaseModel):
+    confirm: str
+
+
+@router.get("/staff/company-export")
+async def staff_company_export(
+    request: Request,
+    company_id: str = Query(default=""),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """One company's data as a ZIP. A company admin gets their own; a platform admin any."""
+    actor, _user = await _ready(request, session, "admin")
+    wanted = company_id.strip() or actor.customer_id
+    if not actor.platform_admin and wanted != actor.customer_id:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    if await session.get(Customer, wanted) is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    name = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "-_") else "_" for ch in wanted)
+    return Response(
+        content=await export_company(session, wanted),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{name}-export.zip"', "Cache-Control": "no-store"},
+    )
+
+
+@router.delete("/staff/companies/{company_id}")
+async def staff_company_delete(
+    company_id: str,
+    body: DeleteCompanyIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor = require_actor(request.state.actor)
+    if not actor.platform_admin:
+        raise HTTPException(status_code=403, detail="Platform admin role is required.")
+    if body.confirm != company_id:
+        raise HTTPException(status_code=400, detail="Type the company id to confirm.")
+    if await session.get(Customer, company_id) is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    await delete_company(session, company_id)
+    return {"deleted": company_id}
 
 
 class QuickSetupIn(BaseModel):

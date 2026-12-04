@@ -3,6 +3,7 @@ import { NavLink, useOutletContext } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
 import { WritePolicy } from "./WritePolicy";
+import { CompanyData } from "./CompanyData";
 
 export function Admin({ page }: { page: string }) {
   const { t } = useI18n();
@@ -31,6 +32,7 @@ export function Admin({ page }: { page: string }) {
       {page === "widgets" ? <Widgets /> : null}
       {page === "settings" ? <Settings /> : null}
       {page === "settings" && (me.user.role === "admin" || me.platform_admin) ? <WritePolicy /> : null}
+      {page === "settings" && me.company && (me.user.role === "admin" || me.platform_admin) ? <CompanyData company={me.company} platform={me.platform_admin} /> : null}
       {page === "companies" ? <Companies /> : null}
     </div>
   );

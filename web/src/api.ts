@@ -40,6 +40,22 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   return body as T;
 }
 
+export async function download(path: string, filename: string): Promise<void> {
+  const headers = new Headers();
+  if (staffSession) headers.set("X-Staff-Session", staffSession);
+  const response = await fetch(base + path, { headers, credentials: "include" });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new ApiError(response.status, typeof body.detail === "string" ? body.detail : "Request failed");
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export interface Me {
   user: { id: string; name: string; email: string; role: string };
   company: { id: string; name: string; logo: string; colors: Record<string, string> } | null;
