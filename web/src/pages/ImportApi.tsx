@@ -1,5 +1,6 @@
 import { ChangeEvent, useState } from "react";
 import { useI18n } from "../i18n";
+import { Button } from "../ui";
 import { block, muted, Problem, send, useAction } from "./setupShared";
 
 export interface ImportedSettings {
@@ -49,13 +50,13 @@ export function ImportApi({ current, check, apply }: { current: ImportedSettings
 
   function read(selection: { tags: string[]; paths: string[] }) {
     setDraft(null);
-    action.run(async () => {
+    action.submit(async () => {
       await check();
       const found = await send<Answer>("/staff/company-api/import", "POST", { ...(url.trim() ? { url } : { text }), ...selection });
       setAnswer(found);
       const made = found.proposal;
       if (made) setDraft({ base: made.base_url, auth: made.auth, guide: made.guide, paths: made.allowed_paths.join("\n"), mappings: JSON.stringify(made.write_paths, null, 2) });
-    });
+    }, t("done"));
   }
 
   function upload(event: ChangeEvent<HTMLInputElement>) {
@@ -63,14 +64,14 @@ export function ImportApi({ current, check, apply }: { current: ImportedSettings
     if (!file) return;
     reset();
     setUrl("");
-    action.run(async () => setText(await file.text()));
+    action.submit(async () => setText(await file.text()), "");
   }
 
   function save() {
     if (!draft) return;
     const mappings = parsed(draft.mappings);
-    if (!mappings) return action.setError(t("wpBadJson"));
-    action.run(async () => {
+    if (!mappings) return action.fail(t("wpBadJson"));
+    action.submit(async () => {
       await apply({ company_api_base_url: draft.base.trim(), company_api_auth: draft.auth.trim(), company_api_guide: draft.guide, company_api_paths: lines(draft.paths), company_api_write_paths: mappings });
       reset();
     });
@@ -109,7 +110,7 @@ export function ImportApi({ current, check, apply }: { current: ImportedSettings
       <label style={block}>{t("imUrl")}<input type="url" dir="ltr" value={url} onChange={(event) => { reset(); setUrl(event.target.value); }} /></label>
       <label style={block}>{t("imFile")}<input type="file" accept=".json,.yaml,.yml,.txt,.md" onChange={upload} /></label>
       <label style={block}>{t("imText")}<textarea dir="ltr" rows={5} spellCheck={false} disabled={Boolean(url.trim())} value={text} onChange={(event) => { reset(); setText(event.target.value); }} /></label>
-      <button type="button" disabled={action.busy || !(url.trim() || text.trim())} onClick={() => { reset(); read({ tags: [], paths: [] }); }}>{t("imRead")}</button>
+      <Button busy={action.busy} busyText={t("inProgress")} disabled={!(url.trim() || text.trim())} onClick={() => { reset(); read({ tags: [], paths: [] }); }}>{t("imRead")}</Button>
       <Problem text={action.error} />
       {endpoints.length ? (
         <fieldset style={{ marginBlock: 12 }}>
@@ -123,7 +124,7 @@ export function ImportApi({ current, check, apply }: { current: ImportedSettings
             </div>
           </details>
           <p role="status">{t("imSelected")}: {chosen} / {answer?.limit}</p>
-          <button type="button" disabled={action.busy || !chosen || chosen > (answer?.limit || 0)} onClick={() => read({ tags, paths })}>{t("imGenerate")}</button>
+          <Button busy={action.busy} busyText={t("inProgress")} disabled={!chosen || chosen > (answer?.limit || 0)} onClick={() => read({ tags, paths })}>{t("imGenerate")}</Button>
         </fieldset>
       ) : null}
       {draft && answer ? (
@@ -141,7 +142,7 @@ export function ImportApi({ current, check, apply }: { current: ImportedSettings
           {!diff.length && !guideChanged ? <p>{t("imSame")}</p> : null}
           {current.company_api_base_url && draft.base.trim() !== current.company_api_base_url ? <p className="error">{t("imHost")}</p> : null}
           <div className="row">
-            <button type="button" disabled={action.busy} onClick={save}>{t("imApply")}</button>
+            <Button busy={action.busy} onClick={save}>{t("imApply")}</Button>
             <button type="button" className="ghost" onClick={reset}>{t("imDiscard")}</button>
           </div>
         </div>

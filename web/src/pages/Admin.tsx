@@ -1,8 +1,8 @@
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { NavLink, useOutletContext } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
-import { Toast } from "../ui";
+import { ActionButton, Button, notify, useRun } from "../ui";
 import { WritePolicy } from "./WritePolicy";
 import { CompanyData } from "./CompanyData";
 import { ChangeHistory } from "./ChangeHistory";
@@ -67,23 +67,26 @@ function Users() {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("staff");
   const [link, setLink] = useState("");
+  const invite = useSave();
+  const change = useSave();
+  const patch = (id: string, body: object) => api(`/staff/users/${id}`, { method: "PATCH", body: JSON.stringify(body) });
   function load() { api<typeof data>("/staff/users").then(setData).catch(() => undefined); }
   useEffect(load, []);
   return (
     <div className="cards">
-      <form className="card row" onSubmit={(event) => { event.preventDefault(); api<{ link: string }>("/staff/users/invite", { method: "POST", body: JSON.stringify({ email, role }) }).then((result) => { setLink(result.link); load(); }); }}>
+      <form className="card row" onSubmit={(event) => { event.preventDefault(); invite.run(() => api<{ link: string }>("/staff/users/invite", { method: "POST", body: JSON.stringify({ email, role }) }), (result) => { setLink(result.link); load(); }, t("invited")); }}>
         <input type="email" placeholder={t("email")} value={email} onChange={(event) => setEmail(event.target.value)} required />
         <select value={role} onChange={(event) => setRole(event.target.value)}>{data.roles.map((item) => <option key={item}>{item}</option>)}</select>
-        <button type="submit">{t("invite")}</button>
+        <Button type="submit" busy={invite.saving} busyText={t("inProgress")}>{t("invite")}</Button>
       </form>
       {link ? <p>{link}</p> : null}
       {data.users.map((user) => (
         <article key={user.id} className="card row">
           <span>{user.name} · {user.email}</span>
-          <select value={user.role} onChange={(event) => api(`/staff/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ role: event.target.value }) }).then(load)}>
+          <select value={user.role} disabled={change.saving} onChange={(event) => { const next = event.target.value; change.run(() => patch(user.id, { role: next }), load); }}>
             {data.roles.map((item) => <option key={item}>{item}</option>)}
           </select>
-          <button className="ghost" type="button" onClick={() => api(`/staff/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ active: !user.active }) }).then(load)}>{user.active ? "Deactivate" : "Activate"}</button>
+          <ActionButton className="ghost" action={() => patch(user.id, { active: !user.active }).then(load)}>{user.active ? "Deactivate" : "Activate"}</ActionButton>
         </article>
       ))}
       <AccessKeys />
@@ -92,53 +95,37 @@ function Users() {
 }
 
 function AccessKeys() {
+  const { t } = useI18n();
   const [keys, setKeys] = useState<{ id: string; prefix: string; created_at: string }[]>([]);
   const [created, setCreated] = useState("");
   const [error, setError] = useState("");
   function load() { api<typeof keys>("/staff/access-keys").then(setKeys).catch((reason: Error) => setError(reason.message)); }
   useEffect(load, []);
-  function act(path: string, method: string) {
-    setError("");
-    api<{ key?: string }>(path, { method }).then((result) => { setCreated(result.key || ""); load(); }).catch((reason: Error) => setError(reason.message));
-  }
+  const act = (path: string, method: string) => api<{ key?: string }>(path, { method }).then((result) => { setCreated(result.key || ""); load(); });
   return (
     <section className="card">
       <strong>Access keys</strong>
       <small style={helpStyle}>A personal key acts as you in this company. Keep it private.</small>
-      <button type="button" onClick={() => act("/staff/access-keys", "POST")}>Create access key</button>
+      <ActionButton success={t("created")} action={() => act("/staff/access-keys", "POST")}>Create access key</ActionButton>
       {created ? <><CopyBox label="New key (shown only once)" value={created} /></> : null}
       {error ? <p role="alert">{error}</p> : null}
       {keys.map((item) => (
         <div key={item.id} className="row">
           <span>{item.prefix}… · created {localTime(item.created_at)}</span>
-          <button className="ghost" type="button" onClick={() => act(`/staff/access-keys/${item.id}`, "DELETE")}>Revoke</button>
+          <ActionButton className="ghost" success={t("revoked")} action={() => act(`/staff/access-keys/${item.id}`, "DELETE")}>Revoke</ActionButton>
         </div>
       ))}
     </section>
   );
 }
 
-type SaveState = { kind: "idle" | "saving" | "saved" | "error"; text: string };
-
+/** A save with a spinner on its button and a message when it ends. */
 function useSave() {
-  const { t } = useI18n();
-  const [status, setStatus] = useState<SaveState>({ kind: "idle", text: "" });
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  function run<T>(request: () => Promise<T>, done?: (result: T) => void, success = t("suSaved")) {
-    window.clearTimeout(timer.current);
-    setStatus({ kind: "saving", text: t("saving") });
-    request().then((result) => {
-      done?.(result);
-      setStatus({ kind: "saved", text: success });
-      timer.current = window.setTimeout(() => setStatus({ kind: "idle", text: "" }), 3000);
-    }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message || t("couldNotSave") }));
+  const { busy, run } = useRun();
+  function save<T>(request: () => Promise<T>, done?: (result: T) => void, success?: string) {
+    return run(async () => { done?.(await request()); }, success);
   }
-  return { status, saving: status.kind === "saving", run };
-}
-
-function SaveNote({ status }: { status: SaveState }) {
-  return status.kind === "idle" ? null : <Toast kind={status.kind} text={status.text} />;
+  return { saving: busy, run: save };
 }
 
 export function localTime(value: string) {
@@ -180,12 +167,11 @@ function Agents() {
 function Playbook({ initial }: { initial: string }) {
   const { t } = useI18n();
   const [text, setText] = useState(initial);
-  const { status, saving, run } = useSave();
+  const { saving, run } = useSave();
   return (
     <form style={{ marginTop: 8 }} onSubmit={(event) => { event.preventDefault(); run(() => api("/staff/agents/dating-coach/playbook", { method: "PUT", body: JSON.stringify({ playbook: text }) })); }}>
       <label>Playbook<textarea rows={10} maxLength={20000} dir="auto" style={{ width: "100%" }} value={text} onChange={(event) => setText(event.target.value)} /></label>
-      <button type="submit" disabled={saving}>{t("save")}</button>
-      <SaveNote status={status} />
+      <Button type="submit" busy={saving}>{t("save")}</Button>
       <small style={helpStyle}>How the coach should approach conversations and in what style.</small>
     </form>
   );
@@ -193,7 +179,7 @@ function Playbook({ initial }: { initial: string }) {
 
 function AgentCard({ row, onSaved }: { row: AgentRow; onSaved: () => void }) {
   const [open, setOpen] = useState(false);
-  const { status, saving, run } = useSave();
+  const { saving, run } = useSave();
   return (
     <article className="card">
       <strong>{row.title}</strong>
@@ -206,7 +192,6 @@ function AgentCard({ row, onSaved }: { row: AgentRow; onSaved: () => void }) {
           <input type="checkbox" role="switch" style={checkStyle} checked={row.enabled} disabled={saving} onChange={() => run(() => api(`/staff/agents/${row.name}`, { method: "PUT", body: JSON.stringify({ enabled: !row.enabled }) }), onSaved)} />
           <strong style={{ color: row.enabled ? "#1a7f37" : "#777" }}>{row.enabled ? "Enabled" : "Disabled"}</strong>
         </label>
-        <SaveNote status={status} />
         <small style={helpStyle}>Only enabled agents can be used by your company.</small>
       </div>
       <button className="ghost" type="button" onClick={() => setOpen(!open)}>{open ? "Hide instructions" : "View instructions"}</button>
@@ -217,7 +202,7 @@ function AgentCard({ row, onSaved }: { row: AgentRow; onSaved: () => void }) {
 }
 
 const STATUS_COLORS: Record<string, [string, string]> = {
-  ready: ["#e3f4e6", "#1a7f37"], failed: ["#fbe7e5", "#c62828"], running: ["#e6effb", "#1d5fb4"], queued: ["#fbf3dc", "#7a5a00"],
+  pending: ["#fbf3dc", "#7a5a00"], partial: ["#fbf3dc", "#7a5a00"], ready: ["#e3f4e6", "#1a7f37"], failed: ["#fbe7e5", "#c62828"], running: ["#e6effb", "#1d5fb4"], queued: ["#fbf3dc", "#7a5a00"],
 };
 
 function folderError(text: string) {
@@ -236,11 +221,19 @@ function Sources() {
   const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string; enabled: boolean; sitemap_pages?: number; page_limit?: number }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
   const [folders, setFolders] = useState("{}");
   const [loaded, setLoaded] = useState(false);
-  const sync = useSave();
   const limits = useSave();
   const invalid = folderError(folders);
-  function load() { api<typeof data>("/staff/sources").then((result) => { setData(result); setLoaded(true); setFolders(JSON.stringify(result.drive_folders || {}, null, 2)); }).catch(() => undefined); }
+  function load() { api<typeof data>("/staff/sources").then((result) => { setData(result); setLoaded(true); }).catch(() => undefined); }
   useEffect(load, []);
+  // Fill the folder limits once, so a refresh never overwrites what is being typed.
+  useEffect(() => { if (loaded) setFolders(JSON.stringify(data.drive_folders || {}, null, 2)); }, [loaded]);
+  const syncing = data.sources.some((item) => item.status === "pending" || item.status === "running");
+  useEffect(() => {
+    if (!syncing) return;
+    const timer = window.setInterval(load, 3000);
+    return () => window.clearInterval(timer);
+  }, [syncing]);
+  const queue = (query = "") => api(`/staff/sources/sync${query}`, { method: "POST" }).then(load);
   return (
     <div className="cards">
       <p>Synced content agents can search. Live records come from Settings → Company API.</p>
@@ -249,7 +242,7 @@ function Sources() {
         return (
           <article key={item.platform} className="card row">
             <span>{item.platform} · {item.needs_reconnect ? "Needs reconnect" : item.connected ? item.account_email || "Connected" : "Not connected"}{item.platform === "google" && item.connected ? (item.can_send ? " · send permission: yes" : " · send permission: no") : ""}</span>
-            {needsConnect ? <button type="button" onClick={() => api<{ url: string }>(`/staff/sources/${item.platform}/connect`, { method: "POST" }).then((result) => { location.href = result.url; }).catch((reason: Error) => window.alert(reason.message))}>{t("connect")}</button> : null}
+            {needsConnect ? <ActionButton success="" action={() => api<{ url: string }>(`/staff/sources/${item.platform}/connect`, { method: "POST" }).then((result) => { location.href = result.url; })}>{t("connect")}</ActionButton> : null}
           </article>
         );
       })}
@@ -260,22 +253,21 @@ function Sources() {
           <article key={item.source} className="card">
             <strong>{item.label}</strong> <span style={{ ...tagStyle, background, color, marginInlineStart: 8 }}>{item.status}</span>
             <p>{item.source === "website" ? "" : `${item.processed || 0} of ${item.items || 0} files, `}{item.failed || 0} failed · Last sync: {localTime(item.finished_at)}</p>
-            {item.source === "website" && item.enabled ? <WebsitePages source={item} saved={load} /> : null}
+            {item.source === "website" ? <WebsitePages source={item} saved={load} /> : null}
             {item.error ? <p style={{ color: "#c62828" }}>{item.error}</p> : null}
+            {item.enabled ? <ActionButton className="ghost" success={t("syncQueued")} action={() => queue(`?source=${item.source}`)}>{t("syncNow")}</ActionButton> : null}
           </article>
         );
       })}
       <div>
-        <button type="button" disabled={sync.saving} onClick={() => sync.run(() => api("/staff/sources/sync", { method: "POST" }), load)}>Sync all sources</button>
-        <SaveNote status={sync.status} />
+        <ActionButton success={t("syncQueued")} action={() => queue()}>{t("syncAll")}</ActionButton>
         <small style={helpStyle}>Queues a fresh sync of every source.</small>
       </div>
       <details>
         <summary><strong>Advanced: Drive folder limits</strong></summary>
         <Field label="Drive folders (JSON)" help='Folder names and their Drive folder IDs, e.g. {"invoices": "1AbC..."}'><textarea rows={5} value={folders} aria-invalid={!!invalid} onChange={(event) => setFolders(event.target.value)} /></Field>
         {invalid ? <p role="alert" style={{ color: "#c62828" }}>{invalid}</p> : null}
-        <button type="button" disabled={!!invalid || limits.saving} onClick={() => limits.run(() => api("/staff/sources/folders", { method: "PUT", body: JSON.stringify({ drive_folders: JSON.parse(folders || "{}") }) }), load)}>{t("save")}</button>
-        <SaveNote status={limits.status} />
+        <Button busy={limits.saving} disabled={!!invalid} onClick={() => limits.run(() => api("/staff/sources/folders", { method: "PUT", body: JSON.stringify({ drive_folders: JSON.parse(folders || "{}") }) }), load)}>{t("save")}</Button>
       </details>
     </div>
   );
@@ -299,7 +291,6 @@ function Policies() {
   const [action, setAction] = useState("");
   const [role, setRole] = useState("");
   const create = useSave();
-  const remove = useSave();
   function load() { api<typeof rows>("/staff/policies").then((result) => { setRows(result); setLoaded(true); }).catch(() => undefined); }
   useEffect(load, []);
   useEffect(() => { api<{ roles: string[] }>("/staff/users").then((result) => setRoles(result.roles)).catch(() => undefined); }, []);
@@ -320,12 +311,10 @@ function Policies() {
             {roles.map((item) => <option key={item} value={item}>{item}</option>)}
           </select>
         </Field>
-        <button type="submit" disabled={create.saving}>{t("save")}</button>
-        <SaveNote status={create.status} />
+        <Button type="submit" busy={create.saving}>{t("save")}</Button>
       </form>
-      <SaveNote status={remove.status} />
       {loaded && !rows.length ? <Empty text="noPolicies" /> : null}
-      {rows.map((row) => <article key={row.id} className="card row"><span>{actionName(row.action)} · {row.approver_role}</span><button className="danger" type="button" onClick={() => remove.run(() => api(`/staff/policies/${row.id}`, { method: "DELETE" }), load, t("deleted"))}>{t("delete")}</button></article>)}
+      {rows.map((row) => <article key={row.id} className="card row"><span>{actionName(row.action)} · {row.approver_role}</span><ActionButton className="danger" success={t("deleted")} action={() => api(`/staff/policies/${row.id}`, { method: "DELETE" }).then(load)}>{t("delete")}</ActionButton></article>)}
     </div>
   );
 }
@@ -348,7 +337,6 @@ function Schedules() {
   const agent = chosen || (agents.find((item) => item.name === "orchestrator") || agents[0])?.name || "";
   const cron = timing === "custom" ? custom : timing;
   const create = useSave();
-  const remove = useSave();
   function load() { api<typeof rows>("/staff/schedules").then((result) => { setRows(result); setLoaded(true); }).catch(() => undefined); }
   useEffect(load, []);
   return (
@@ -367,12 +355,10 @@ function Schedules() {
         </Field>
         {timing === "custom" ? <Field label="Cron expression" help="Minute, hour, day of month, month, day of week."><input value={custom} onChange={(event) => setCustom(event.target.value)} required /></Field> : null}
         <Field label="Task" help="What the agent should do on each run."><input value={task} onChange={(event) => setTask(event.target.value)} /></Field>
-        <button type="submit" disabled={create.saving || !agent}>{t("save")}</button>
-        <SaveNote status={create.status} />
+        <Button type="submit" busy={create.saving} disabled={!agent}>{t("save")}</Button>
       </form>
-      <SaveNote status={remove.status} />
       {loaded && !rows.length ? <Empty text="noSchedules" /> : null}
-      {rows.map((row) => <article key={row.id} className="card row"><span>{row.agent_name || row.job_kind} · {TIMINGS.find((item) => item[0] === row.cron)?.[1] || row.cron} · Next run: {row.next_run_at ? localTime(row.next_run_at) : "not scheduled"}{row.task ? ` · ${row.task}` : ""}</span><button className="danger" type="button" onClick={() => remove.run(() => api(`/staff/schedules/${row.id}`, { method: "DELETE" }), load, t("deleted"))}>{t("delete")}</button></article>)}
+      {rows.map((row) => <article key={row.id} className="card row"><span>{row.agent_name || row.job_kind} · {TIMINGS.find((item) => item[0] === row.cron)?.[1] || row.cron} · Next run: {row.next_run_at ? localTime(row.next_run_at) : "not scheduled"}{row.task ? ` · ${row.task}` : ""}</span><ActionButton className="danger" success={t("deleted")} action={() => api(`/staff/schedules/${row.id}`, { method: "DELETE" }).then(load)}>{t("delete")}</ActionButton></article>)}
     </div>
   );
 }
@@ -397,8 +383,7 @@ function Widgets() {
           </select>
         </Field>
         <Field label="Allowed website(s)" help="Sites that may show the widget, comma-separated."><input placeholder="https://shop.example" value={origins} onChange={(event) => setOrigins(event.target.value)} /></Field>
-        <button type="submit" disabled={create.saving || !agent}>{t("save")}</button>
-        <SaveNote status={create.status} />
+        <Button type="submit" busy={create.saving} disabled={!agent}>{t("save")}</Button>
       </form>
       {loaded && !rows.length ? <Empty text="noWidgets" /> : null}
       {rows.map((row) => (
@@ -425,12 +410,11 @@ function CopyBox({ label, value }: { label: string; value: string }) {
 }
 
 function RotateSecret({ id, onSaved }: { id: string; onSaved: () => void }) {
-  const { status, saving, run } = useSave();
+  const { saving, run } = useSave();
   const [secret, setSecret] = useState("");
   return (
     <div style={{ margin: "10px 0" }}>
-      <button type="button" disabled={saving} onClick={() => run(() => api<{ identity_secret: string }>(`/staff/widgets/${id}`, { method: "PATCH", body: JSON.stringify({ rotate_identity_secret: true }) }), (result) => { setSecret(result.identity_secret); onSaved(); })}>Rotate identity secret (for signed-in visitors)</button>
-      <SaveNote status={status} />
+      <Button busy={saving} onClick={() => run(() => api<{ identity_secret: string }>(`/staff/widgets/${id}`, { method: "PATCH", body: JSON.stringify({ rotate_identity_secret: true }) }), (result) => { setSecret(result.identity_secret); onSaved(); })}>Rotate identity secret (for signed-in visitors)</Button>
       <small style={helpStyle}>Replaces the secret your site uses to sign in visitors.</small>
       {secret ? (
         <div style={{ marginTop: 8 }}>
@@ -456,7 +440,7 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
     teaser_text: row.teaser_text || "", auto_open: !!row.auto_open, auto_open_delay: row.auto_open_delay ?? 5,
     customer_signin: !!row.customer_signin, handoff_mode: row.handoff_mode || "team", handoff_email: row.handoff_email || "",
   });
-  const { status, saving, run } = useSave();
+  const { saving, run } = useSave();
   const set = (patch: Partial<typeof f>) => setF({ ...f, ...patch });
   const bubble = row.snippets?.bubble || "";
   const snippet = f.display_mode === "inline"
@@ -488,7 +472,7 @@ function WidgetSettings({ row, onSaved }: { row: WidgetRow; onSaved: () => void 
       <Field label="Customer sign-in" help="Let visitors sign in as customers."><input type="checkbox" style={checkStyle} checked={f.customer_signin} onChange={(e) => set({ customer_signin: e.target.checked })} /></Field>
       <Field label="Handoff mode" help="What happens when a person is needed."><select value={f.handoff_mode} onChange={(e) => set({ handoff_mode: e.target.value })}><option value="team">Team</option><option value="notify">Notify</option></select></Field>
       <Field label="Handoff email" help="Address that receives handoff messages."><input type="email" value={f.handoff_email} onChange={(e) => set({ handoff_email: e.target.value })} /></Field>
-      <div><button type="submit" disabled={saving}>{t("save")}</button><SaveNote status={status} /></div>
+      <div><Button type="submit" busy={saving}>{t("save")}</Button></div>
       {bubble ? <CopyBox label="Embed code" value={snippet} /> : null}
       {row.snippets?.hosted ? <CopyBox label="Hosted chat link" value={row.snippets.hosted} /> : null}
       {row.snippets?.iframe ? <CopyBox label="Iframe snippet" value={row.snippets.iframe} /> : null}
@@ -514,9 +498,7 @@ function Settings() {
   const [secret, setSecret] = useState("");
   const [secretSet, setSecretSet] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [status, setStatus] = useState<{ kind: "idle" | "saving" | "saved" | "error"; text: string }>({ kind: "idle", text: "" });
-  const savedTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(savedTimer.current), []);
+  const settings = useSave();
   useEffect(() => {
     api<{ name: string; description: string; extra_instructions?: string; website_url?: string; timezone: string; business_hours: object; branding: object; custom_domains: string[]; embed_origins: string[]; embed_agent?: string; embed_secret_set?: boolean; company_api_mode?: string; company_api_base_url?: string; company_api_auth?: string; company_api_guide?: string; company_api_paths?: string[]; company_api_token_set?: boolean }>("/staff/settings").then((row) => {
       const auth = row.company_api_auth || "bearer";
@@ -540,7 +522,7 @@ function Settings() {
   }, []);
 
   function parseJson(text: string, label: string): object | null {
-    try { return JSON.parse(text || "{}"); } catch { setStatus({ kind: "error", text: `Invalid JSON in ${label}` }); return null; }
+    try { return JSON.parse(text || "{}"); } catch { notify("error", `Invalid JSON in ${label}`); return null; }
   }
 
   function save() {
@@ -548,9 +530,7 @@ function Settings() {
     if (hours === null) return;
     const brand = parseJson(form.branding, "Branding");
     if (brand === null) return;
-    setStatus({ kind: "saving", text: t("saving") });
-    window.clearTimeout(savedTimer.current);
-    api("/staff/settings", { method: "PUT", body: JSON.stringify({
+    settings.run(() => api("/staff/settings", { method: "PUT", body: JSON.stringify({
       name: form.name,
       description: form.description,
       extra_instructions: form.extra_instructions,
@@ -567,11 +547,9 @@ function Settings() {
       company_api_guide: api_.guide,
       company_api_paths: api_.paths.split("\n").map((item) => item.trim()).filter(Boolean),
       ...(api_.token ? { company_api_token: api_.token } : {}),
-    }) }).then(() => {
+    }) }), () => {
       setApi((current) => ({ ...current, token: "", token_set: current.token_set || !!current.token }));
-      setStatus({ kind: "saved", text: t("suSaved") });
-      savedTimer.current = window.setTimeout(() => setStatus({ kind: "idle", text: "" }), 3000);
-    }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message || t("couldNotSave") }));
+    });
   }
 
   const section = { marginBottom: 28 } as const;
@@ -580,7 +558,7 @@ function Settings() {
       <form className="cards" onSubmit={(event) => { event.preventDefault(); save(); }}
         onInvalid={(event) => {
           const field = event.target as HTMLInputElement;
-          setStatus({ kind: "error", text: field.validationMessage || "Please check the highlighted field" });
+          notify("error", field.validationMessage || "Please check the highlighted field");
         }}>
         <section style={section}>
           <h3>Company</h3>
@@ -601,7 +579,7 @@ function Settings() {
             </select>
           </Field>
           <p><strong>Embed secret: {secretSet || secret ? "set" : "not set"}</strong></p>
-          <button type="button" onClick={() => api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" }).then((result) => { setSecret(result.embed_secret); setSecretSet(true); setCopied(false); }).catch((reason: Error) => setStatus({ kind: "error", text: reason.message }))}>Rotate embed secret</button>
+          <ActionButton success={t("done")} action={() => api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" }).then((result) => { setSecret(result.embed_secret); setSecretSet(true); setCopied(false); })}>Rotate embed secret</ActionButton>
           <small style={{ display: "block", color: "#777", marginTop: 3 }}>Copy the new secret to your app's server. Rotating breaks the old one.</small>
           {secret ? (
             <div style={{ marginTop: 8 }}>
@@ -643,8 +621,7 @@ function Settings() {
           <Field label="Custom domains" help="Comma-separated, e.g. ai.example.com"><input placeholder="ai.example.com" value={form.custom_domains} onChange={(event) => setForm({ ...form, custom_domains: event.target.value })} /></Field>
         </details>
 
-        <button type="submit" disabled={status.kind === "saving"}>{status.kind === "saving" ? t("saving") : t("save")}</button>
-        <SaveNote status={status} />
+        <Button type="submit" busy={settings.saving}>{t("save")}</Button>
       </form>
       <EmbedDocs />
     </>

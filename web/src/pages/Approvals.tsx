@@ -1,3 +1,4 @@
+import { ActionButton } from "../ui";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
@@ -46,10 +47,8 @@ export function Approvals() {
     return () => window.clearInterval(timer);
   }, [scope, focus]);
 
-  function decide(id: string, path: "approve" | "reject", body: unknown) {
-    api(`/staff/approvals/${id}/${path}`, { method: "POST", body: JSON.stringify(body) })
-      .then(load)
-      .catch((reason: Error) => setError(reason.message));
+  function decide(id: string, path: "approve" | "reject" | "retry", body: unknown) {
+    return api(`/staff/approvals/${id}/${path}`, { method: "POST", body: JSON.stringify(body) }).then(load);
   }
 
   return (
@@ -87,20 +86,20 @@ export function Approvals() {
               ))}
               {row.status === "pending" ? (
                 <div className="row">
-                  <button type="button" onClick={() => decide(row.id, "approve", { edits: {} })}>{t("approve")}</button>
-                  <button type="button" onClick={() => decide(row.id, "approve", { edits: fields.reduce<Record<string, string>>((kept, [key, value]) => {
+                  <ActionButton success={t("approvedDone")} action={() => decide(row.id, "approve", { edits: {} })}>{t("approve")}</ActionButton>
+                  <ActionButton success={t("approvedDone")} action={() => decide(row.id, "approve", { edits: fields.reduce<Record<string, string>>((kept, [key, value]) => {
                     kept[key] = currentEdits[key] ?? String(value);
                     return kept;
-                  }, {}) })}>{t("editApprove")}</button>
+                  }, {}) })}>{t("editApprove")}</ActionButton>
                   <input placeholder={t("reason")} value={reasons[row.id] || ""} onChange={(event) => setReasons({ ...reasons, [row.id]: event.target.value })} />
-                  <button className="danger" type="button" onClick={() => decide(row.id, "reject", { reason: reasons[row.id] || "" })}>{t("reject")}</button>
+                  <ActionButton className="danger" success={t("rejectedDone")} action={() => decide(row.id, "reject", { reason: reasons[row.id] || "" })}>{t("reject")}</ActionButton>
                 </div>
               ) : <p>{row.status}{row.decided_by ? ` · ${row.decided_by}` : ""}</p>}
               {row.status === "approved" ? <p>Waiting for the worker.</p> : null}
               {row.status === "failed" ? (
                 <div className="row">
                   <p className="error">{String(row.result?.error || "The send failed")}</p>
-                  <button type="button" onClick={() => api(`/staff/approvals/${row.id}/retry`, { method: "POST", body: "{}" }).then(load).catch((reason: Error) => setError(reason.message))}>{t("retry")}</button>
+                  <ActionButton success={t("done")} action={() => decide(row.id, "retry", {})}>{t("retry")}</ActionButton>
                 </div>
               ) : null}
               {row.status === "executed" && row.result ? <pre>{JSON.stringify(row.result, null, 2)}</pre> : null}

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import { Company, openSetup, PURPOSES, useAction } from "./setupShared";
-import { Toast } from "../ui";
+import { Company, openSetup, Problem, PURPOSES, useAction } from "./setupShared";
+import { Button } from "../ui";
 
 export function Customers() {
   const { t } = useI18n();
@@ -14,18 +14,16 @@ export function Customers() {
   useEffect(() => { action.run(load); }, []);
   function resetDemo() {
     if (!window.confirm(t("demoConfirm"))) return;
-    demo.run(async () => {
+    demo.submit(async () => {
       await api("/staff/onboarding/demo", { method: "POST" });
       action.run(load);
-    });
+    }, t("demoDone"));
   }
   return (
     <div className="cards">
       <button type="button" onClick={() => window.location.assign("/app/admin/setup?new=1")}>{t("suNew")}</button>
-      <button className="ghost" type="button" disabled={demo.busy} onClick={resetDemo}>{t(demo.busy ? "demoWorking" : "demoButton")}</button>
-      {demo.done ? <Toast kind="saved" text={t("demoDone")} /> : null}
-      {demo.error ? <Toast kind="error" text={`${t("demoFailed")}: ${demo.error}`} /> : null}
-      {action.error ? <Toast kind="error" text={action.error} /> : null}
+      <Button className="ghost" busy={demo.busy} busyText={t("demoWorking")} onClick={resetDemo}>{t("demoButton")}</Button>
+      <Problem text={demo.error ? `${t("demoFailed")}: ${demo.error}` : action.error} />
       {loaded && !rows.length ? <p className="empty">{t("noCustomers")}</p> : null}
       {rows.map((row) => {
         const configured = [
@@ -51,10 +49,10 @@ export function Customers() {
         return (
           <article key={row.company_id} className="card row" style={{ flexWrap: "wrap" }}>
             <span><strong dir="auto">{row.name}</strong> <small>({row.company_id})</small><br />{configured.join(" · ") || t("suNone")}</span>
-            <button className="ghost" type="button" disabled={action.busy} onClick={() => action.run(() => openSetup(row.company_id))}>{t("suEdit")}</button>
+            <button className="ghost" type="button" disabled={action.busy} onClick={() => action.submit(() => openSetup(row.company_id), "")}>{t("suEdit")}</button>
             <div className="row" style={{ flexBasis: "100%", flexWrap: "wrap" }}>
               {numbers.map(([label, value, page]) => (
-                <button key={label} className="ghost" type="button" disabled={action.busy} onClick={() => action.run(() => openSetup(row.company_id, page))}>
+                <button key={label} className="ghost" type="button" disabled={action.busy} onClick={() => action.submit(() => openSetup(row.company_id, page), "")}>
                   {t(label)}: <bdi><strong>{value}</strong></bdi>
                 </button>
               ))}

@@ -1,3 +1,4 @@
+import { notify } from "../ui";
 import { DragEvent, FormEvent, KeyboardEvent,useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
@@ -542,8 +543,11 @@ export function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (
     try {
       const done = await api<{ content: Record<string, unknown> }>(`/staff/changes/${message.id}/${verdict}`, { method: "POST" });
       onDecided(done.content);
+      notify("saved", t("done"));
     } catch (reason) {
-      setProblem(reason instanceof Error ? reason.message : "Request failed");
+      const text = reason instanceof Error ? reason.message : "Request failed";
+      setProblem(text);
+      notify("error", text);
     } finally {
       setBusy(false);
     }

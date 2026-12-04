@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import { Toast } from "../ui";
+import { Button, notify, useRun } from "../ui";
 
 export interface Company {
   company_id: string; name: string; description: string; business_type: string; extra_instructions: string; website_url: string;
@@ -24,17 +24,25 @@ export function openSetup(id: string, page = "/app/admin/setup") {
   return send("/auth/switch", "POST", { company_id: id }).then(() => window.location.assign(page));
 }
 
+/** `run` is for loading: an error shows inline. `submit` is for a user's action: it also says how it went. */
 export function useAction() {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [done, setDone] = useState(false);
-  function run(work: () => Promise<unknown>) {
+  function start(work: () => Promise<unknown>) {
     setBusy(true);
     setError("");
-    setDone(false);
-    work().then(() => setDone(true)).catch((reason: Error) => setError(reason.message)).finally(() => setBusy(false));
+    return work().catch((reason: Error) => { setError(reason.message); throw reason; }).finally(() => setBusy(false));
   }
-  return { busy, error, done, setError, run };
+  const run = (work: () => Promise<unknown>) => { start(work).catch(() => undefined); };
+  function submit(work: () => Promise<unknown>, success: string = t("suSaved")) {
+    start(work).then((result) => { if (result !== false && success) notify("saved", success); }).catch((reason: Error) => notify("error", reason.message || t("couldNotSave")));
+  }
+  function fail(text: string) {
+    setError(text);
+    notify("error", text);
+  }
+  return { busy, error, setError, fail, run, submit };
 }
 
 export function Problem({ text }: { text: string }) {
@@ -44,34 +52,33 @@ export function Problem({ text }: { text: string }) {
 export function SaveRow({ action }: { action: ReturnType<typeof useAction> }) {
   const { t } = useI18n();
   return (
-    <>
-      {action.error ? <Toast kind="error" text={action.error} /> : null}
-      <div className="row">
-        <button type="submit" disabled={action.busy}>{t("save")}</button>
-        {action.done ? <Toast kind="saved" text={t("suSaved")} /> : null}
-      </div>
-    </>
+    <div className="row">
+      <Button type="submit" busy={action.busy}>{t("save")}</Button>
+    </div>
   );
 }
 
-export interface WebsiteSync { processed: number; sitemap_pages?: number; page_limit?: number }
+export interface WebsiteSync { enabled: boolean; processed: number; sitemap_pages?: number; page_limit?: number }
 
 /** "Pages read / in sitemap / limit" and the editable limit. Saving queues a sync. */
 export function WebsitePages({ source, saved }: { source: WebsiteSync; saved?: () => void }) {
   const { t } = useI18n();
   const [value, setValue] = useState<string | null>(null);
-  const action = useAction();
+  const { busy, run } = useRun();
   const limit = value ?? String(source.page_limit || 50);
   const valid = /^\d+$/.test(limit) && Number(limit) >= 1 && Number(limit) <= 500;
+  const save = () => run(async () => {
+    await send("/staff/sources/website/limit", "PUT", { page_limit: Number(limit) });
+    saved?.();
+  }, `${t("suSaved")} · ${t("syncQueued")}`);
   return (
     <div style={block}>
       <p>{t("suPageCounts")}: <bdi dir="ltr">{source.processed || 0} / {source.sitemap_pages || 0} / {source.page_limit || 50}</bdi></p>
       <div className="row">
-        <label>{t("suPageLimit")} <input type="number" min={1} max={500} value={limit} aria-invalid={!valid} onChange={(event) => setValue(event.target.value)} /></label>
-        <button className="ghost" type="button" disabled={!valid || action.busy} onClick={() => action.run(() => send("/staff/sources/website/limit", "PUT", { page_limit: Number(limit) }).then(() => saved?.()))}>{t("suSaveLimit")}</button>
-        {action.done ? <Toast kind="saved" text={t("suSaved")} /> : null}
+        <label>{t("suPageLimit")} <input type="number" min={1} max={500} disabled={!source.enabled} value={limit} aria-invalid={!valid} onChange={(event) => setValue(event.target.value)} /></label>
+        <Button className="ghost" busy={busy} disabled={!valid || !source.enabled} onClick={save}>{t("suSaveLimit")}</Button>
       </div>
-      <Problem text={action.error} />
+      {source.enabled ? null : <small style={muted}>{t("websiteOff")}</small>}
     </div>
   );
 }

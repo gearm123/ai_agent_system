@@ -21,7 +21,7 @@ export function Setup({ me }: { me: Me }) {
     if (!id) return;
     action.run(async () => setCompany(await api<Company>(`/staff/onboarding/${id}`)));
     const refused = params.get("connection_error");
-    if (refused) purposes.setError(refused);
+    if (refused) purposes.fail(refused);
   }, [id]);
 
   /** The sections write to the selected company, which another tab may have changed. */
@@ -34,7 +34,7 @@ export function Setup({ me }: { me: Me }) {
   function toggle(key: string, on: boolean) {
     if (!company) return;
     const chosen = on ? [...company.purposes, key] : company.purposes.filter((item) => item !== key);
-    purposes.run(async () => {
+    purposes.submit(async () => {
       setCompany(await send<Company>(`/staff/onboarding/${id}/purposes`, "PUT", { purposes: chosen }));
       saved();
     });
@@ -83,7 +83,7 @@ function Basics({ company, check, onSaved }: { company: Company | null; check: (
 
   function save(event: FormEvent) {
     event.preventDefault();
-    action.run(async () => {
+    action.submit(async () => {
       if (company) {
         await check();
         onSaved(await send<Company>(`/staff/onboarding/${company.company_id}`, "PATCH", form));

@@ -1,3 +1,4 @@
+import { ActionButton } from "../ui";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -37,9 +38,7 @@ export function DatingDrafts() {
 
   function decide(id: string, path: "approve" | "skip" | "end", body?: unknown) {
     setError("");
-    api(`/staff/drafts/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined })
-      .then(load)
-      .catch((reason: Error) => setError(reason.message));
+    return api(`/staff/drafts/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined }).then(load);
   }
 
   const matches = new Map<string, Draft[]>();
@@ -82,21 +81,21 @@ export function DatingDrafts() {
                           document.getElementById(`draft-${row.id}`)?.focus();
                         }}>{t("writeOwn")}</a>
                         <div className="row">
-                          <button type="button" disabled={!text.trim()} onClick={() => decide(row.id, "approve", { draft_text: text })}>{t("approveSend")}</button>
-                          <button className="ghost" type="button" onClick={() => decide(row.id, "skip")}>{t("skip")}</button>
+                          <ActionButton success={t("approvedDone")} disabled={!text.trim()} action={() => decide(row.id, "approve", { draft_text: text })}>{t("approveSend")}</ActionButton>
+                          <ActionButton className="ghost" success={t("done")} action={() => decide(row.id, "skip")}>{t("skip")}</ActionButton>
                         </div>
                       </>
                     ) : (
                       <div className="row">
                         <span dir="auto" style={{ whiteSpace: "pre-wrap" }}>{t(`kind_${row.kind}` as "kind_your_move")}: {row.draft_text.replace(/^[^:]*:\s*/, "")}</span>
-                        <button className="ghost" type="button" onClick={() => decide(row.id, "skip")}>{t("dismiss")}</button>
+                        <ActionButton className="ghost" success={t("done")} action={() => decide(row.id, "skip")}>{t("dismiss")}</ActionButton>
                       </div>
                     )}
                   </div>
                 );
               })}
               <div className="row">
-                <button className="ghost" type="button" onClick={() => decide(latest.id, "end")}>{t("endConversation")}</button>
+                <ActionButton className="ghost" success={t("done")} action={() => decide(latest.id, "end")}>{t("endConversation")}</ActionButton>
               </div>
             </article>
           );

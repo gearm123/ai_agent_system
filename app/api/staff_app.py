@@ -1460,11 +1460,14 @@ async def staff_connect(
 
 
 @router.post("/staff/sources/sync")
-async def staff_sync(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+async def staff_sync(request: Request, source: str | None = None, session: AsyncSession = Depends(get_session)) -> dict:
+    """Queue a sync of one enabled source, or of all of them."""
     actor, _user = await _ready(request, session, "admin")
     from app.knowledge.trigger import request_sync
 
-    await request_sync(session, actor.customer_id)
+    if source is not None and source not in (await customer_source_names(session, actor.customer_id) or []):
+        raise HTTPException(status_code=404, detail="That source is not enabled.")
+    await request_sync(session, actor.customer_id, [source] if source else None)
     return {"status": "queued"}
 
 

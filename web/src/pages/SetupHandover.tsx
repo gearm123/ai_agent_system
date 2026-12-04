@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
+import { ActionButton } from "../ui";
 import { CopyBlock, muted, Problem, useAction } from "./setupShared";
 
 interface Invite { id: string; email: string; role: string; link: string; expired: boolean }
@@ -28,20 +29,16 @@ export function Handover({ companyId, check, version, website, admin, saved }: P
     });
   }, [version, website, admin]);
 
-  function reveal() {
-    if (secretSet && !window.confirm(t("suRotate"))) return;
-    action.run(async () => {
-      await check();
-      setSecret((await api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" })).embed_secret);
-      setSecretSet(true);
-    });
+  async function reveal() {
+    if (secretSet && !window.confirm(t("suRotate"))) return false;
+    await check();
+    setSecret((await api<{ embed_secret: string }>("/staff/settings/embed-secret", { method: "POST" })).embed_secret);
+    setSecretSet(true);
   }
 
-  function revoke(id: string) {
-    action.run(async () => {
-      await api(`/staff/onboarding/${companyId}/invites/${id}`, { method: "DELETE" });
-      saved();
-    });
+  async function revoke(id: string) {
+    await api(`/staff/onboarding/${companyId}/invites/${id}`, { method: "DELETE" });
+    saved();
   }
 
   return (
@@ -54,7 +51,7 @@ export function Handover({ companyId, check, version, website, admin, saved }: P
           <small style={muted}>{t("suTokenHelp")}</small>
           <CopyBlock label={t("suTokenNode")} value={embedNode(companyId)} />
           <CopyBlock label={t("suTokenPython")} value={embedPython(companyId)} />
-          <button type="button" disabled={action.busy} onClick={reveal}>{t("suShowSecret")}</button>
+          <ActionButton action={reveal} success={t("done")}>{t("suShowSecret")}</ActionButton>
           {secret ? <><p className="warning">{t("suSecretWarning")}</p><CopyBlock key={secret} label="EMBED_SECRET" value={secret} /></> : null}
         </>
       ) : null}
@@ -66,7 +63,7 @@ export function Handover({ companyId, check, version, website, admin, saved }: P
               {item.link
                 ? <CopyBlock label={`${t("suLinks")}: ${item.email} · ${item.role}`} value={item.link} />
                 : <p><bdi>{item.email}</bdi> · {item.role} · {t(item.expired ? "suExpired" : "suNoLink")}</p>}
-              <button className="ghost" type="button" disabled={action.busy} onClick={() => revoke(item.id)}>{t("suRevokeInvite")}</button>
+              <ActionButton className="ghost" action={() => revoke(item.id)} success={t("revoked")}>{t("suRevokeInvite")}</ActionButton>
             </div>
           ))}
         </>

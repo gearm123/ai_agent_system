@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import { Toast } from "../ui";
+import { Button, notify } from "../ui";
 
 const TOOLS = ["company_api_request", "email_send", "drive_upload_file", "drive_move_file", "drive_create_draft_document"];
 const METHODS = ["POST", "PUT", "PATCH", "DELETE"];
@@ -29,7 +29,6 @@ export function WritePolicy() {
   const [paths, setPaths] = useState("[]");
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
 
   function show(row: Stored) {
@@ -46,13 +45,11 @@ export function WritePolicy() {
   }, []);
 
   function edit(index: number, change: Partial<Rule>) {
-    setSaved(false);
     setRules((rows) => rows.map((row, at) => (at === index ? { ...row, ...change } : row)));
   }
 
   function save(event: FormEvent) {
     event.preventDefault();
-    setSaved(false);
     let mapping: unknown;
     try {
       mapping = JSON.parse(paths.trim() || "[]");
@@ -80,8 +77,8 @@ export function WritePolicy() {
         }),
       },
       company_api_write_paths: mapping,
-    }) }).then((row) => { show(row); setSaved(true); })
-      .catch((reason: Error) => setError(reason.message))
+    }) }).then((row) => { show(row); notify("saved", t("wpSaved")); })
+      .catch((reason: Error) => { setError(reason.message); notify("error", reason.message); })
       .finally(() => setSaving(false));
   }
 
@@ -89,7 +86,7 @@ export function WritePolicy() {
   const block = { display: "block", marginBottom: 12 } as const;
   const narrow = { width: "auto" } as const;
   return (
-    <form className="cards" onSubmit={save} onChange={() => setSaved(false)}>
+    <form className="cards" onSubmit={save}>
       <section>
         <h3>{t("wpTitle")}</h3>
         <small style={{ ...help, marginBottom: 12 }}>{t("helpPolicy")}</small>
@@ -125,10 +122,10 @@ export function WritePolicy() {
               <option value="approve">{t("wpApprove")}</option>
               <option value="block">{t("wpBlock")}</option>
             </select>
-            <button className="ghost" type="button" onClick={() => { setSaved(false); setRules((rows) => rows.filter((_, at) => at !== index)); }}>{t("wpRemove")}</button>
+            <button className="ghost" type="button" onClick={() => { setRules((rows) => rows.filter((_, at) => at !== index)); }}>{t("wpRemove")}</button>
           </div>
         ))}
-        <button className="ghost" type="button" onClick={() => { setSaved(false); setRules((rows) => [...rows, { tool: TOOLS[0], method: "", path: "", decision: "approve" }]); }}>{t("wpAdd")}</button>
+        <button className="ghost" type="button" onClick={() => { setRules((rows) => [...rows, { tool: TOOLS[0], method: "", path: "", decision: "approve" }]); }}>{t("wpAdd")}</button>
         <label style={{ ...block, marginTop: 16 }}>
           <strong style={{ display: "block", marginBottom: 4 }}>{t("wpPaths")}</strong>
           <textarea rows={10} dir="ltr" spellCheck={false} style={{ fontFamily: "monospace" }} value={paths} onChange={(event) => setPaths(event.target.value)} />
@@ -136,9 +133,8 @@ export function WritePolicy() {
           <pre dir="ltr" style={{ ...help, overflowX: "auto" }}>{EXAMPLE}</pre>
         </label>
       </section>
-      <button type="submit" disabled={!loaded || saving}>{t("save")}</button>
-      {saved ? <Toast kind="saved" text={t("wpSaved")} /> : null}
-      {error ? <Toast kind="error" text={error} /> : null}
+      <Button type="submit" busy={saving} disabled={!loaded}>{t("save")}</Button>
+      {error ? <p className="error" role="alert">{error}</p> : null}
     </form>
   );
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import { Toast } from "../ui";
+import { Button, notify } from "../ui";
 
 interface Change {
   id: string; created_at: string; user: string; agent: string; tool: string; target: string; summary: string;
@@ -17,9 +17,8 @@ export function ChangeHistory() {
   const [filter, setFilter] = useState({ status: "", date_from: "", date_to: "", page: 1 });
   const [data, setData] = useState<Page>({ items: [], total: 0, page: 1, page_size: 50 });
   const [reload, setReload] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [done, setDone] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -36,17 +35,16 @@ export function ChangeHistory() {
 
   function decide(row: Change, verdict: "accept" | "reject") {
     if (row.group_size > 1 && !window.confirm(t("chGroup").replace("{count}", String(row.group_size)))) return;
-    setBusy(true);
+    setBusy(`${row.message_id}:${verdict}`);
     setError("");
-    setDone(false);
     api<{ content: { items?: { outcome?: string; note?: string; summary: string }[] } }>(`/staff/changes/${row.message_id}/${verdict}`, { method: "POST" })
       .then((result) => {
         const problems = (result.content.items || []).filter((item) => item.outcome === "failed" || item.outcome === "conflict").map((item) => `${item.summary}: ${item.note}`).join("; ");
-        setError(problems);
-        setDone(!problems);
+        if (problems) notify("error", problems);
+        else notify("saved", t("done"));
       })
-      .catch((reason: Error) => setError(reason.message))
-      .finally(() => { setBusy(false); setReload((count) => count + 1); });
+      .catch((reason: Error) => notify("error", reason.message))
+      .finally(() => { setBusy(""); setReload((count) => count + 1); });
   }
 
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
@@ -61,8 +59,7 @@ export function ChangeHistory() {
         <label>{t("chFrom")} <input style={narrow} type="date" value={filter.date_from} onChange={(event) => change({ date_from: event.target.value })} /></label>
         <label>{t("chTo")} <input style={narrow} type="date" value={filter.date_to} onChange={(event) => change({ date_to: event.target.value })} /></label>
       </div>
-      {error ? <Toast kind="error" text={error} /> : null}
-      {done ? <Toast kind="saved" text={t("done")} /> : null}
+      {error ? <p className="error" role="alert">{error}</p> : null}
       <div style={{ overflowX: "auto" }}>
         <table>
           <thead>
@@ -83,8 +80,8 @@ export function ChangeHistory() {
                 <td>
                   {row.message_id ? (
                     <div className="row">
-                      <button type="button" disabled={busy} onClick={() => decide(row, "accept")}>{t("changeAccept")}</button>
-                      <button className="ghost" type="button" disabled={busy} onClick={() => decide(row, "reject")}>{t("reject")}</button>
+                      <Button busy={busy === `${row.message_id}:accept`} busyText={t("inProgress")} disabled={Boolean(busy)} onClick={() => decide(row, "accept")}>{t("changeAccept")}</Button>
+                      <Button className="ghost" busy={busy === `${row.message_id}:reject`} busyText={t("inProgress")} disabled={Boolean(busy)} onClick={() => decide(row, "reject")}>{t("reject")}</Button>
                     </div>
                   ) : null}
                 </td>

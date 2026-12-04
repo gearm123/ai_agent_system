@@ -1,3 +1,4 @@
+import { ActionButton } from "../ui";
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
@@ -99,6 +100,16 @@ export function Inbox() {
       });
   }
 
+  /** For the action buttons: a failed action throws, so the button reports it. */
+  async function press(path: string) {
+    if (!current) return false;
+    const id = current.id;
+    setError("");
+    await api(path, { method: "POST", body: "{}" });
+    await refresh(id);
+    await load();
+  }
+
   const draft = mode === "note" ? note : text;
   const setDraft = mode === "note" ? setNote : setText;
 
@@ -115,13 +126,13 @@ export function Inbox() {
   }
 
   function suggest() {
-    if (!current) return;
+    if (!current) return false;
     const id = current.id;
-    api<{ text: string }>(`/conversations/${id}/suggest-reply`, { method: "POST" }).then((result) => {
+    return api<{ text: string }>(`/conversations/${id}/suggest-reply`, { method: "POST" }).then((result) => {
       if (currentId.current !== id) return;
       setText(result.text);
       setMode("reply");
-    }).catch((reason: Error) => setError(reason.message));
+    });
   }
 
   const lines = (current?.messages || []).filter((message) => (message.type === "text" || message.type === "event" || message.type === "note" || message.type === "changes") && message.content.text);
@@ -159,11 +170,11 @@ export function Inbox() {
             <div className="thread-head inbox-head">
               <strong dir="auto">{current.title || current.agent_name}</strong>
               <div className="inbox-actions">
-                <button type="button" onClick={() => act(`/conversations/${current.id}/claim`)}>{t("claim")}</button>
-                <button type="button" onClick={() => act(`/conversations/${current.id}/release`)}>{t("release")}</button>
-                <button type="button" onClick={() => act(`/conversations/${current.id}/return-to-agent`)}>{t("returnAgent")}</button>
-                <button type="button" onClick={suggest}>{t("suggest")}</button>
-                <button className="danger" type="button" onClick={() => act(`/conversations/${current.id}/close`)}>{t("close")}</button>
+                <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/claim`)}>{t("claim")}</ActionButton>
+                <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/release`)}>{t("release")}</ActionButton>
+                <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/return-to-agent`)}>{t("returnAgent")}</ActionButton>
+                <ActionButton success="" action={suggest}>{t("suggest")}</ActionButton>
+                <ActionButton className="danger" success={t("done")} action={() => press(`/conversations/${current.id}/close`)}>{t("close")}</ActionButton>
               </div>
             </div>
             {current.escalation_summary ? <div className="banner" dir="auto">{current.escalation_summary}</div> : null}

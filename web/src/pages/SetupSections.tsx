@@ -2,6 +2,7 @@ import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { localTime } from "./Admin";
+import { ActionButton, Button } from "../ui";
 import { ImportApi, ImportedSettings } from "./ImportApi";
 import { block, Company, muted, Problem, SaveRow, send, useAction, WebsitePages } from "./setupShared";
 
@@ -23,7 +24,6 @@ export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websi
   const [source, setSource] = useState<Source | null>(null);
   const [loaded, setLoaded] = useState(false);
   const action = useAction();
-  const sync = useAction();
 
   useEffect(() => {
     action.run(async () => {
@@ -51,8 +51,8 @@ export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websi
   function save(event: FormEvent) {
     event.preventDefault();
     const email = form.handoff_email.trim();
-    if (form.handoff_mode === "notify" && !EMAIL.test(email)) return action.setError(t("suNeedEmail"));
-    action.run(async () => {
+    if (form.handoff_mode === "notify" && !EMAIL.test(email)) return action.fail(t("suNeedEmail"));
+    action.submit(async () => {
       await check();
       const site = url !== stored || !source || source.status === "idle" ? await startSync() : stored;
       const origins = list(form.origins, ",").map((item) => item.replace(/\/+$/, ""));
@@ -73,9 +73,9 @@ export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websi
       <h4>{t("suWebsite")}</h4>
       <label style={block}>{t("suUrl")}<input dir="ltr" placeholder="https://www.example.com" value={url} onChange={(event) => setUrl(event.target.value)} /></label>
       <p role="status">{t("suStatus")}: {t(SYNC[status])} · {t("suFailed")}: {source?.failed || 0} · {t("suLastSync")}: {source?.finished_at ? localTime(source.finished_at) : "—"}</p>
-      {source?.enabled ? <WebsitePages source={source} /> : null}
-      <Problem text={source?.error || sync.error} />
-      {stored ? <button className="ghost" type="button" disabled={sync.busy} onClick={() => sync.run(async () => { await check(); await startSync(); })}>{t("suSyncAgain")}</button> : null}
+      {source ? <WebsitePages source={source} /> : null}
+      <Problem text={source?.error || ""} />
+      {stored ? <ActionButton className="ghost" success={t("syncQueued")} action={async () => { await check(); await startSync(); }}>{t("suSyncAgain")}</ActionButton> : null}
       <label style={block}>{t("suDisplay")}
         <select value={form.display_mode} onChange={(event) => setForm({ ...form, display_mode: event.target.value })}>
           <option value="bubble">{t("suBubble")}</option><option value="panel">{t("suPanel")}</option><option value="inline">{t("suInline")}</option>
@@ -147,7 +147,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
     event.preventDefault();
     if (!stored) return;
     setResult("");
-    action.run(async () => {
+    action.submit(async () => {
       const [mappings, rules] = [form.mappings, form.rules].map((text) => {
         try {
           const value = JSON.parse(text.trim() || "[]");
@@ -182,12 +182,12 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
 
   function tryPath() {
     setResult("");
-    test.run(async () => {
+    test.submit(async () => {
       await check();
       const done = await send<{ ok: boolean; mode: string; detail: string }>("/staff/company-api/test", "POST", { path });
       if (!done.ok) throw new Error(done.detail);
       setResult(t(done.mode === "live" ? "suTestOk" : "suTestMock"));
-    });
+    }, t("done"));
   }
 
   return (
@@ -226,7 +226,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
         <div className="row">
           <input dir="ltr" list="allowed-paths" aria-label={t("suPaths")} value={path} onChange={(event) => setPath(event.target.value)} />
           <datalist id="allowed-paths">{stored?.company_api_paths.map((item) => <option key={item} value={item} />)}</datalist>
-          <button type="button" disabled={test.busy || !path} onClick={tryPath}>{t("suTest")}</button>
+          <Button busy={test.busy} busyText={t("inProgress")} disabled={!path} onClick={tryPath}>{t("suTest")}</Button>
         </div>
         {result ? <p role="status" style={{ color: "#1a7f37" }}>{result}</p> : null}
         <Problem text={test.error} />
@@ -255,29 +255,25 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
   useEffect(() => { action.run(load); }, []);
 
   /** Only for a company the signed-in admin is a member of: their own Google account is the right one. */
-  function connectMine() {
-    action.run(async () => {
-      await check();
-      window.location.assign((await send<{ url: string }>("/staff/sources/google/connect", "POST", { return_to: "setup" })).url);
-    });
+  async function connectMine() {
+    await check();
+    window.location.assign((await send<{ url: string }>("/staff/sources/google/connect", "POST", { return_to: "setup" })).url);
   }
 
-  function copyLink() {
+  async function copyLink() {
     setCopied(false);
-    action.run(async () => {
-      const made = await send<typeof link>(`/staff/onboarding/${id}/google-link`, "POST", {});
-      setLink(made);
-      await navigator.clipboard?.writeText(made.url).then(() => setCopied(true)).catch(() => undefined);
-    });
+    const made = await send<typeof link>(`/staff/onboarding/${id}/google-link`, "POST", {});
+    setLink(made);
+    await navigator.clipboard?.writeText(made.url).then(() => setCopied(true)).catch(() => undefined);
   }
 
-  function revoke() {
+  async function revoke() {
     setCopied(false);
-    action.run(async () => setLink(await api<typeof link>(`/staff/onboarding/${id}/google-link`, { method: "DELETE" })));
+    setLink(await api<typeof link>(`/staff/onboarding/${id}/google-link`, { method: "DELETE" }));
   }
 
   function upload(chosen: File[]) {
-    action.run(async () => {
+    action.submit(async () => {
       await check();
       try {
         for (const file of chosen) {
@@ -297,12 +293,12 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
     <div className="card">
       <h4>{t("suInternal")}</h4>
       <p>{google?.google ? <>{t("suConnected")}: <bdi>{google.google_email}</bdi> · {new Date(google.google_connected_at).toLocaleString()}</> : t("suNotConnected")}</p>
-      {direct ? <button type="button" disabled={action.busy} onClick={connectMine}>{t("suConnectMine")}</button> : null}
+      {direct ? <ActionButton action={connectMine} success="">{t("suConnectMine")}</ActionButton> : null}
       <small style={muted}>{t("suLinkHelp")}</small>
       <div className="row">
-        <button type="button" disabled={action.busy} onClick={copyLink}>{t("suCopyLink")}</button>
-        {link.url ? <button className="ghost" type="button" disabled={action.busy} onClick={revoke}>{t("suRevoke")}</button> : null}
-        <button className="ghost" type="button" disabled={action.busy} onClick={() => action.run(load)}>{t("suRefresh")}</button>
+        <ActionButton action={copyLink} success={t("created")}>{t("suCopyLink")}</ActionButton>
+        {link.url ? <ActionButton className="ghost" action={revoke} success={t("revoked")}>{t("suRevoke")}</ActionButton> : null}
+        <ActionButton className="ghost" action={load} success={t("done")}>{t("suRefresh")}</ActionButton>
         {copied ? <span role="status">{t("suCopied")}</span> : null}
       </div>
       {link.url ? <><pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{link.url}</pre><small style={muted}>{t("suExpires")}: {new Date(link.expires_at).toLocaleString()}</small></> : null}
@@ -334,12 +330,12 @@ export function People({ check, saved, version }: { check: () => Promise<void>; 
     event.preventDefault();
     const address = email.trim();
     if (!EMAIL.test(address)) return action.setError(`${t("email")}?`);
-    action.run(async () => {
+    action.submit(async () => {
       await check();
       await send("/staff/users/invite", "POST", { email: address, role });
       setEmail("");
       saved();
-    });
+    }, t("invited"));
   }
 
   return (
@@ -348,7 +344,7 @@ export function People({ check, saved, version }: { check: () => Promise<void>; 
       <div className="row">
         <input type="email" dir="ltr" aria-label={t("email")} placeholder={t("email")} value={email} onChange={(event) => setEmail(event.target.value)} />
         <select style={{ width: "auto" }} aria-label={t("role")} value={role} onChange={(event) => setRole(event.target.value)}>{["staff", "support", "manager", "admin"].map((item) => <option key={item}>{item}</option>)}</select>
-        <button type="submit" disabled={action.busy}>{t("suInvite")}</button>
+        <Button type="submit" busy={action.busy} busyText={t("inProgress")}>{t("suInvite")}</Button>
       </div>
       <ul>{people.map((person) => <li key={person.id}><bdi>{person.email || person.name}</bdi> · {person.role} · {t(person.active ? "suActive" : "suInvited")}</li>)}</ul>
       <Problem text={action.error} />
