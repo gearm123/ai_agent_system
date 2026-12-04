@@ -5,12 +5,13 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from app.db.models import CustomerConfig, Job, Widget
+from app.db.models import Customer, CustomerConfig, Job, Widget
 from app.db.session import make_session_factory
 from app.queue.handlers import WorkerContext
 from app.queue.jobs import SIGNIN_EMAIL, enqueue
 from app.worker import run_signin_email
 from tests.support.factory import seed_companies
+from tests.test_onboarding import _session
 
 PLATFORM = {"smtp_host": "smtp.platform.test", "smtp_from": "bot@platform.test"}
 
@@ -19,8 +20,8 @@ PLATFORM = {"smtp_host": "smtp.platform.test", "smtp_from": "bot@platform.test"}
 def sent(monkeypatch) -> list[dict]:
     mails: list[dict] = []
 
-    def fake_send(self, *, to, subject, body, cc=None):
-        mails.append({"host": self.settings.smtp_host, "to": to, "subject": subject, "body": body})
+    def fake_send(self, *, to, subject, body, cc=None, html=None):
+        mails.append({"host": self.settings.smtp_host, "to": to, "subject": subject, "body": body, "html": html})
 
     monkeypatch.setattr("app.channels.adapters.MailClient.send", fake_send)
     return mails
@@ -109,3 +110,44 @@ async def test_the_sign_in_lane_takes_only_sign_in_emails(api, sent):
     await client.post("/auth/email", json={"email": "dana@acme.test"})
     assert await run_signin_email(factory, ctx)
     assert len(sent) == 1
+
+
+async def _invite(client, application, email: str) -> str:
+    admin = await _session(application, "boss", "admin", "acme_test")
+    response = await client.post("/staff/users/invite", headers=admin, json={"email": email, "role": "staff"})
+    assert response.status_code == 200
+    return response.json()["link"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language, subject, button", [
+    ("en", "You've been invited to {} on Staff App", "Sign in"),
+    ("he", "הוזמנתם להצטרף אל {} ב-Staff App", "התחברות"),
+])
+async def test_an_invite_is_emailed_in_the_companys_language(api, sent, language, subject, button):
+    client, application = api
+    factory, ctx = await _prepare(application, **PLATFORM)
+    async with factory() as session:
+        (await session.scalar(select(Widget))).language = language
+        company = (await session.get(Customer, "acme_test")).name
+        await session.commit()
+    link = await _invite(client, application, "new@acme.test")
+    assert sent == []
+    [job] = await _jobs(factory)
+    assert "token=" not in job.payload["body"] + job.payload["html"]
+    assert await run_signin_email(factory, ctx)
+    [mail] = sent
+    assert (mail["host"], mail["to"], mail["subject"]) == ("smtp.acme.test", "new@acme.test", subject.format(company))
+    assert link in mail["body"]
+    assert f'href="{link}"' in mail["html"] and f">{button}</a>" in mail["html"]
+
+
+@pytest.mark.asyncio
+async def test_without_smtp_an_invite_is_only_logged(api, sent, caplog):
+    client, application = api
+    factory, _ctx = await _prepare(application)
+    assert "token=" in await _invite(client, application, "new@acme.test")
+    assert await _jobs(factory) == []
+    assert "invitation email was not sent" in caplog.text
+    assert "token=" not in caplog.text.split("invitation email was not sent")[1].splitlines()[0]
+

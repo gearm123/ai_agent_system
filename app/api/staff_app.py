@@ -75,6 +75,7 @@ from app.queue.jobs import EXECUTE_APPROVAL, enqueue
 from app.queue.schedules import next_cron
 from app.schemas import InputDocument
 from app.staff.access import COMPANY_ROLES, PLATFORM_ROLE, require_section, sections_for
+from app.staff.invite_mail import queue_invite_email
 from app.staff.login import INVITE_DAYS, ensure_embed_secret, issue_token
 from app.staff.access import is_member
 from app.staff.sessions import request_is_https, revoke_user_sessions
@@ -1162,7 +1163,9 @@ async def staff_invite(body: InviteIn, request: Request, session: AsyncSession =
         name=user.name,
         secret=request.app.state.settings.api_key,
     )
-    return {"status": "invited", "link": _origin(request) + "/app/sign-in?token=" + raw}
+    link = _origin(request) + "/app/sign-in?token=" + raw
+    await queue_invite_email(session, request.app.state.settings, company_id=actor.customer_id, to=email, link=link)
+    return {"status": "invited", "link": link}
 
 
 @router.patch("/staff/users/{user_id}")

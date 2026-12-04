@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = ""
+    app_name: str = "Staff App"  # named in invitations when a company has no app name of its own
     backup_s3_endpoint: str = ""
     backup_s3_bucket: str = ""
     backup_s3_key_id: str = ""

@@ -101,7 +101,7 @@ class MailClient:
                     return {"name": attachment_name, "text": text[:20000]}
         return {"error": f"Attachment '{attachment_name}' was not found."}
 
-    def send(self, *, to: str, subject: str, body: str, cc: str | None) -> dict[str, Any]:
+    def send(self, *, to: str, subject: str, body: str, cc: str | None, html: str | None = None) -> dict[str, Any]:
         if not self.settings.smtp_configured:
             raise MailNotConfigured("Email sending is not configured")
         message = EmailMessage()
@@ -113,6 +113,8 @@ class MailClient:
         if cc:
             message["Cc"] = cc
         message.set_content(body)
+        if html:
+            message.add_alternative(html, subtype="html")
         with smtplib.SMTP(self.settings.smtp_host, self.settings.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as client:
             client.starttls()
             if self.settings.smtp_user:

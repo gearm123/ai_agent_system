@@ -19,12 +19,14 @@ async def send_email(settings: Settings, to: str, body: str, data: dict) -> None
     if not address or not settings.smtp_configured:
         raise ChannelNotConfigured("Email is not configured for this user.")
     subject = str(data.get("subject") or "Message")
+    extra = {"html": str(data["html"])} if data.get("html") else {}
     await asyncio.to_thread(
         MailClient(settings).send,
         to=address,
         subject=subject,
         body=body,
         cc=None,
+        **extra,
     )
 
 

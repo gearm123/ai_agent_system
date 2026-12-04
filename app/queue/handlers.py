@@ -49,7 +49,10 @@ async def handle_signin_email(session: AsyncSession, payload: dict, ctx: WorkerC
     if payload.get("company_id"):
         bound = overlay(ctx.settings, await load_company(session, ctx.settings, payload["company_id"]))
     body = decrypt_text(ctx.settings, payload["body"])
-    await send_email(bound, payload["to"], body, {"subject": payload["subject"]})
+    data = {"subject": payload["subject"]}
+    if payload.get("html"):
+        data["html"] = decrypt_text(ctx.settings, payload["html"])
+    await send_email(bound, payload["to"], body, data)
 
 
 async def dispatch(session: AsyncSession, job, ctx: WorkerContext) -> None:

@@ -72,12 +72,15 @@ async def enqueue_signin_email(
     subject: str,
     body: str,
     company_id: str | None = None,
+    html: str | None = None,
 ) -> None:
-    """Queue a sign-in code or link. company_id sends through that company's SMTP.
+    """Queue a sign-in code, link or invitation. company_id sends through that company's SMTP.
 
     The body is encrypted: the jobs table must not hold a usable code or link.
     """
     payload = {"to": to, "subject": subject, "body": encrypt_text(settings, body), "company_id": company_id}
+    if html:
+        payload["html"] = encrypt_text(settings, html)
     await enqueue(session, SIGNIN_EMAIL, payload, customer_id=company_id)
 
 
