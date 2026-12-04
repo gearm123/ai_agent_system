@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies import save_company_config
-from app.db.models import Customer, CustomerConfig
+from app.db.models import Customer, CustomerConfig, UploadedItem
 from app.db.repositories import enable_customer_sources, save_customer
 from app.deps import get_session, identify, require_actor
 from app.knowledge.trigger import request_sync
@@ -23,7 +23,7 @@ from app.knowledge.trigger import request_sync
 router = APIRouter(prefix="/staff/onboarding", dependencies=[Depends(identify)])
 
 Language = Literal["en", "he"]
-Step = Literal["website", "widget", "summary", "done"]
+Step = Literal["website", "widget", "instructions", "sources", "staff", "summary", "done"]
 
 
 class NewCompanyIn(BaseModel):
@@ -38,6 +38,7 @@ class ProgressIn(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     languages: list[Language] | None = Field(default=None, min_length=1)
     website_skipped: bool | None = None
+    business_type: str | None = Field(default=None, max_length=40)  # the starter texts live in the staff app
 
 
 class WebsiteIn(BaseModel):
@@ -80,6 +81,7 @@ async def _state(session: AsyncSession, config: CustomerConfig) -> dict:
         "step": progress.get("step", "website"),
         "languages": progress.get("languages") or ["en"],
         "website_skipped": bool(progress.get("website_skipped")),
+        "business_type": progress.get("business_type", ""),
     }
 
 
@@ -136,6 +138,20 @@ async def save_progress(
     config.onboarding = {**config.onboarding, **changes}
     await session.commit()
     return await _state(session, config)
+
+
+@router.get("/{company_id}/uploads")
+async def list_uploads(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    """The documents uploaded for this company, newest first. Names only."""
+    _platform_admin(request)
+    await _onboarded(session, company_id)
+    query = (
+        select(UploadedItem.id, UploadedItem.name)
+        .where(UploadedItem.customer_id == company_id)
+        .order_by(UploadedItem.created_at.desc())
+        .limit(100)
+    )
+    return [{"id": item_id, "name": name} for item_id, name in await session.execute(query)]
 
 
 @router.post("/{company_id}/website")

@@ -115,7 +115,8 @@ async def connection_callback(
     if platform not in PLATFORM_SOURCES:
         raise HTTPException(status_code=404, detail="Unknown platform.")
     if error:
-        return RedirectResponse(f"/app/admin/sources?connection_error={quote(error)}", status_code=302)
+        page = _return_page(request.app.state.settings.api_key, state, platform)
+        return RedirectResponse(f"{page}?connection_error={quote(error)}", status_code=302)
     if not code or not state:
         raise HTTPException(status_code=400, detail="The consent screen did not return a code.")
     settings = request.app.state.settings
@@ -123,13 +124,14 @@ async def connection_callback(
         payload = read_state(settings.api_key, state, platform=platform)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    page = _return_page(settings.api_key, state, platform)
     customer_id = str(payload["customer_id"])
     sources = list(payload.get("sources") or [])
     await _require_customer(session, customer_id)
     try:
         granted = await exchange_code(settings, platform, code)
     except RuntimeError as exc:
-        return RedirectResponse(f"/app/admin/sources?connection_error={quote(str(exc))}", status_code=302)
+        return RedirectResponse(f"{page}?connection_error={quote(str(exc))}", status_code=302)
     if not granted.refresh_token:
         stored = {row.platform: row for row in await connection_rows(session, customer_id)}
         previous = stored.get(platform)
@@ -141,7 +143,7 @@ async def connection_callback(
             )
         else:
             return RedirectResponse(
-                f"/app/admin/sources?connection_error={quote('The consent screen did not return a refresh token.')}",
+                f"{page}?connection_error={quote('The consent screen did not return a refresh token.')}",
                 status_code=302,
             )
     await save_connection(
@@ -154,9 +156,18 @@ async def connection_callback(
     )
     await enable_customer_sources(session, customer_id, sources)
     return RedirectResponse(
-        f"/app/admin/sources?connected={quote(platform)}",
+        f"{page}?connected={quote(platform)}",
         status_code=302,
     )
+
+
+def _return_page(secret: str, state: str | None, platform: str) -> str:
+    """The staff page that started the connection, taken only from a state this server signed."""
+    try:
+        wanted = read_state(secret, state or "", platform=platform).get("return_to")
+    except ValueError:
+        wanted = ""
+    return "/app/admin/onboard" if wanted == "onboard" else "/app/admin/sources"
 
 
 async def _require_customer(session: AsyncSession, customer_id: str) -> Customer:

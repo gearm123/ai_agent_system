@@ -2,19 +2,20 @@ import { FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
+import { InstructionsStep, SourcesStep, StaffStep } from "./OnboardMore";
 
-type Step = "company" | "website" | "widget" | "summary" | "done";
-interface Progress {
+type Step = "company" | "website" | "widget" | "instructions" | "sources" | "staff" | "summary" | "done";
+export interface Progress {
   company_id: string; name: string; description: string; website_url: string;
-  step: Exclude<Step, "company">; languages: string[]; website_skipped: boolean;
+  step: Exclude<Step, "company">; languages: string[]; website_skipped: boolean; business_type: string;
 }
-const ORDER = ["company", "website", "widget", "summary"] as const;
+const ORDER = ["company", "website", "widget", "instructions", "sources", "staff", "summary"] as const;
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const ORIGIN = /^https?:\/\/[^\s/;"']+$/;
 const help = { display: "block", color: "#777", marginBlock: 4 } as const;
 const block = { display: "block", marginBottom: 12 } as const;
 
-function send<T>(path: string, method: string, body: unknown) {
+export function send<T>(path: string, method: string, body: unknown) {
   return api<T>(path, { method, body: JSON.stringify(body) });
 }
 
@@ -23,7 +24,7 @@ function openCompany(id: string) {
   return send("/auth/switch", "POST", { company_id: id }).then(() => window.location.assign("/app/admin/onboard"));
 }
 
-function useAction() {
+export function useAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   function run(work: () => Promise<unknown>) {
@@ -34,7 +35,7 @@ function useAction() {
   return { busy, error, setError, run };
 }
 
-function Problem({ text }: { text: string }) {
+export function Problem({ text }: { text: string }) {
   return text ? <p className="error" role="alert">{text}</p> : null;
 }
 
@@ -93,6 +94,9 @@ export function Onboard({ me }: { me: Me }) {
       {step === "company" || !current ? <CompanyStep key={current?.company_id || "new"} current={current} onSaved={(row) => { replace(row); setStep("website"); }} /> : null}
       {current && step === "website" ? <WebsiteStep current={current} check={sameCompany} onSaved={replace} go={go} /> : null}
       {current && step === "widget" ? <WidgetStep current={current} check={sameCompany} go={go} /> : null}
+      {current && step === "instructions" ? <InstructionsStep current={current} check={sameCompany} go={go} /> : null}
+      {current && step === "sources" ? <SourcesStep current={current} check={sameCompany} go={go} /> : null}
+      {current && step === "staff" ? <StaffStep check={sameCompany} go={go} /> : null}
       {current && step === "summary" ? <SummaryStep current={current} check={sameCompany} go={go} /> : null}
       {step === "done" ? <p role="status">{t("obFinished")}</p> : null}
     </div>
@@ -222,7 +226,7 @@ function previewPage(row: WidgetRow) {
   return `<!doctype html><body style="margin:0"><div id="bot-chat"></div><script src="${window.location.origin}/widget.js" data-key="${encodeURIComponent(row.public_key)}"${target}></script></body>`;
 }
 
-function WidgetStep({ current, check, go }: { current: Progress; check: () => Promise<void>; go: (next: "summary") => Promise<void> }) {
+function WidgetStep({ current, check, go }: { current: Progress; check: () => Promise<void>; go: (next: "instructions") => Promise<void> }) {
   const { t } = useI18n();
   const [row, setRow] = useState<WidgetRow | null>(null);
   const [form, setForm] = useState({ display_mode: "bubble", handoff_mode: "team", handoff_email: "", origins: "", language: current.languages[0] || "en" });
@@ -303,7 +307,7 @@ function WidgetStep({ current, check, go }: { current: Progress; check: () => Pr
         </>
       ) : null}
       <div style={{ marginTop: 12 }}>
-        <button type="button" disabled={action.busy || !row || dirty} onClick={() => action.run(() => go("summary"))}>{t("obContinue")}</button>
+        <button type="button" disabled={action.busy || !row || dirty} onClick={() => action.run(() => go("instructions"))}>{t("obContinue")}</button>
       </div>
     </form>
   );
@@ -317,10 +321,12 @@ function SummaryStep({ current, check, go }: { current: Progress; check: () => P
   useEffect(() => {
     action.run(async () => {
       await check();
-      const [users, sources, widgets] = await Promise.all([
+      const [users, sources, widgets, settings, uploads] = await Promise.all([
         api<{ users: { role: string }[] }>("/staff/users"),
-        api<{ sources: Source[] }>("/staff/sources"),
+        api<{ sources: Source[]; connections: { connected: boolean }[] }>("/staff/sources"),
         api<WidgetRow[]>("/staff/widgets"),
+        api<{ extra_instructions: string }>("/staff/settings"),
+        api<unknown[]>(`/staff/onboarding/${current.company_id}/uploads`),
       ]);
       const widget = widgets.find((item) => item.agent_name === "website-assistant");
       setList([
@@ -330,6 +336,9 @@ function SummaryStep({ current, check, go }: { current: Progress; check: () => P
         { label: t("obCheckWidget"), set: Boolean(widget), page: "widgets" },
         { label: t("obCheckEmail"), set: Boolean(widget?.handoff_email), page: "widgets" },
         { label: t("obCheckOrigins"), set: Boolean(widget?.allowed_origins.length), page: "widgets" },
+        { label: t("obCheckInstructions"), set: Boolean(settings.extra_instructions), page: "settings" },
+        { label: t("obCheckSources"), set: sources.connections.some((item) => item.connected) || uploads.length > 0, page: "sources" },
+        { label: t("obCheckStaff"), set: users.users.some((user) => user.role !== "admin"), page: "users" },
       ]);
     });
   }, []);

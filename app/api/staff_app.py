@@ -175,6 +175,10 @@ class SettingsIn(BaseModel):
     extra_instructions: str | None = Field(default=None, max_length=4000)
 
 
+class ConnectIn(BaseModel):
+    return_to: Literal["", "onboard"] = ""  # the page to come back to after the consent screen
+
+
 class FoldersIn(BaseModel):
     drive_folders: dict[str, str] = Field(default_factory=dict)
 
@@ -1408,6 +1412,7 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
 async def staff_connect(
     platform: str,
     request: Request,
+    body: ConnectIn | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     actor, _user = await _ready(request, session, "admin")
@@ -1415,7 +1420,10 @@ async def staff_connect(
         sources = sources_for(platform, list(PLATFORM_SOURCES[platform]))
         stored = {row.platform: row for row in await connection_rows(session, actor.customer_id)}
         granted = stored[platform].scopes if platform in stored else ""
-        state = sign_state(request.app.state.settings.api_key, customer_id=actor.customer_id, platform=platform, sources=sources)
+        state = sign_state(
+            request.app.state.settings.api_key, customer_id=actor.customer_id, platform=platform, sources=sources,
+            return_to=body.return_to if body else "",
+        )
         url = consent_url(request.app.state.settings, platform, sources, state, granted)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
