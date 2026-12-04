@@ -22,10 +22,28 @@ export function Customers() {
           row.uploads > 0 && `${t("suDocs")}: ${row.uploads}`,
           row.users > 0 && `${t("suUsers")}: ${row.users}`,
         ].filter(Boolean);
+        const seen = row.monitoring;
+        const week = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+        const activity = `/app/reports?tab=activity&date_from=${week}`;
+        const numbers = seen ? [
+          ["monLast", seen.last_activity ? new Date(seen.last_activity).toLocaleString() : "—", "/app/reports?tab=activity"],
+          ["monConversations", seen.conversations, activity],
+          ["monHandoffs", seen.handoffs, "/app/inbox"],
+          ["monFailed", seen.failed_runs, `${activity}&status=failed`],
+          ["monSync", seen.sync_errors, "/app/admin/sources"],
+          ["monCost", `$${seen.cost}`, "/app/reports?tab=usage"],
+        ] as const : [];
         return (
-          <article key={row.company_id} className="card row">
+          <article key={row.company_id} className="card row" style={{ flexWrap: "wrap" }}>
             <span><strong dir="auto">{row.name}</strong> <small>({row.company_id})</small><br />{configured.join(" · ") || t("suNone")}</span>
             <button className="ghost" type="button" disabled={action.busy} onClick={() => action.run(() => openSetup(row.company_id))}>{t("suEdit")}</button>
+            <div className="row" style={{ flexBasis: "100%", flexWrap: "wrap" }}>
+              {numbers.map(([label, value, page]) => (
+                <button key={label} className="ghost" type="button" disabled={action.busy} onClick={() => action.run(() => openSetup(row.company_id, page))}>
+                  {t(label)}: <bdi><strong>{value}</strong></bdi>
+                </button>
+              ))}
+            </div>
           </article>
         );
       })}

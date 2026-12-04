@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.connect_link import link_state, set_link
+from app.core.monitoring import company_monitoring, empty
 from app.db.models import (
     Customer,
     CustomerAgent,
@@ -106,6 +108,7 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
     async def count(model, column) -> int:
         return await session.scalar(select(func.count()).select_from(model).where(column == company_id)) or 0
 
+    connected = bool(google and google.refresh_token and google.status != "needs_reconnect")
     return {
         "company_id": company_id,
         "name": company.name,
@@ -117,7 +120,9 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         "website_synced": bool(sync and sync.status in {"ok", "ready"}),
         "widgets": await count(Widget, Widget.company_id),
         "api": bool(config and config.company_api_base_url),
-        "google": bool(google and google.refresh_token and google.status != "needs_reconnect"),
+        "google": connected,
+        "google_email": (google.account_email or "") if connected else "",
+        "google_connected_at": google.updated_at.isoformat() if connected else "",
         "uploads": await count(UploadedItem, UploadedItem.customer_id),
         "users": await count(User, User.customer_id),
     }
@@ -141,7 +146,8 @@ def _named(body: BasicsIn) -> str:
 async def list_companies(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
     _platform_admin(request)
     ids = (await session.execute(select(Customer.id).order_by(Customer.name, Customer.id))).scalars().all()
-    return [await _state(session, company_id) for company_id in ids]
+    numbers = await company_monitoring(session)
+    return [{**await _state(session, company_id), "monitoring": numbers.get(company_id, empty())} for company_id in ids]
 
 
 @router.post("")
@@ -197,6 +203,36 @@ async def save_purposes(
     await ensure_admin_approval_policy(session, company_id)
     await session.commit()
     return await _state(session, company_id)
+
+
+@router.get("/{company_id}/google-link")
+async def read_google_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    _platform_admin(request)
+    await _company(session, company_id)
+    return link_state(request.app.state.settings, await session.get(CustomerConfig, company_id))
+
+
+@router.post("/{company_id}/google-link")
+async def make_google_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """The company's current connect link, or a new one that lasts a week."""
+    _platform_admin(request)
+    if not request.app.state.settings.google_oauth_configured:
+        raise HTTPException(status_code=400, detail="Google OAuth is not configured on this server.")
+    if not request.app.state.settings.api_key:
+        raise HTTPException(status_code=400, detail="Set API_KEY before making a connect link.")
+    _company_row, config = await _company(session, company_id)
+    set_link(config, keep=True)
+    await session.commit()
+    return link_state(request.app.state.settings, config)
+
+
+@router.delete("/{company_id}/google-link")
+async def revoke_google_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    _platform_admin(request)
+    _company_row, config = await _company(session, company_id)
+    set_link(config, keep=False)
+    await session.commit()
+    return link_state(request.app.state.settings, config)
 
 
 @router.get("/{company_id}/uploads")

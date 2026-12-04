@@ -5,6 +5,8 @@ import { useI18n } from "../i18n";
 export interface Company {
   company_id: string; name: string; description: string; business_type: string; extra_instructions: string; website_url: string;
   purposes: string[]; website_synced: boolean; widgets: number; api: boolean; google: boolean; uploads: number; users: number;
+  google_email: string; google_connected_at: string;
+  monitoring?: { last_activity: string | null; conversations: number; handoffs: number; failed_runs: number; sync_errors: number; cost: number };
 }
 
 export const PURPOSES = [["website", "suWebsite"], ["admin", "suAdmin"], ["internal", "suInternal"]] as const;
@@ -17,8 +19,8 @@ export function send<T>(path: string, method: string, body: unknown) {
 }
 
 /** Switch the signed-in company and reload, so every request is about the company being set up. */
-export function openSetup(id: string) {
-  return send("/auth/switch", "POST", { company_id: id }).then(() => window.location.assign("/app/admin/setup"));
+export function openSetup(id: string, page = "/app/admin/setup") {
+  return send("/auth/switch", "POST", { company_id: id }).then(() => window.location.assign(page));
 }
 
 export function useAction() {

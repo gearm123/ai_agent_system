@@ -54,7 +54,9 @@ def sources_for(platform: str, requested: list[str] | None) -> list[str]:
     return chosen
 
 
-def consent_url(settings: Settings, platform: str, sources: list[str], state: str, granted_scopes: str = "") -> str:
+def consent_url(
+    settings: Settings, platform: str, sources: list[str], state: str, granted_scopes: str = "", choose_account: bool = False
+) -> str:
     scopes = _scope_list(platform, sources, granted_scopes)
     redirect_uri = callback_url(settings, platform)
     if platform == GOOGLE:
@@ -68,7 +70,7 @@ def consent_url(settings: Settings, platform: str, sources: list[str], state: st
                 "scope": " ".join(scopes),
                 "state": state,
                 "access_type": "offline",
-                "prompt": "consent",
+                "prompt": "select_account consent" if choose_account else "consent",
                 "include_granted_scopes": "true",
             }
         )
@@ -92,7 +94,7 @@ def consent_url(settings: Settings, platform: str, sources: list[str], state: st
     return f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize?" + query
 
 
-def sign_state(secret: str, *, customer_id: str, platform: str, sources: list[str], return_to: str = "") -> str:
+def sign_state(secret: str, *, customer_id: str, platform: str, sources: list[str], link: str = "") -> str:
     if not secret:
         raise ValueError("Set API_KEY before opening a consent screen.")
     payload = {
@@ -100,7 +102,7 @@ def sign_state(secret: str, *, customer_id: str, platform: str, sources: list[st
         "platform": platform,
         "sources": sources,
         "exp": int(time.time()) + STATE_MINUTES * 60,
-        **({"return_to": return_to} if return_to else {}),
+        **({"link": link} if link else {}),  # a customer's connect link started this
     }
     body = _encode(payload)
     digest = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()

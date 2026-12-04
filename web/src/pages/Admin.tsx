@@ -231,7 +231,7 @@ function Sources() {
         return (
           <article key={item.platform} className="card row">
             <span>{item.platform} · {item.needs_reconnect ? "Needs reconnect" : item.connected ? item.account_email || "Connected" : "Not connected"}{item.platform === "google" && item.connected ? (item.can_send ? " · send permission: yes" : " · send permission: no") : ""}</span>
-            {needsConnect ? <button type="button" onClick={() => api<{ url: string }>(`/staff/sources/${item.platform}/connect`, { method: "POST" }).then((result) => { location.href = result.url; })}>{t("connect")}</button> : null}
+            {needsConnect ? <button type="button" onClick={() => api<{ url: string }>(`/staff/sources/${item.platform}/connect`, { method: "POST" }).then((result) => { location.href = result.url; }).catch((reason: Error) => window.alert(reason.message))}>{t("connect")}</button> : null}
           </article>
         );
       })}

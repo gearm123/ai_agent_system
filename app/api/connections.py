@@ -5,10 +5,11 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.connect_link import finish_link
 from app.db.models import Customer
 from app.db.repositories import (
     connection_rows,
@@ -103,7 +104,7 @@ async def start_connection(
     return ConnectionStartOut(platform=platform, sources=sources, url=url)
 
 
-@router.get("/connections/{platform}/callback")
+@router.get("/connections/{platform}/callback", response_model=None)
 async def connection_callback(
     platform: str,
     request: Request,
@@ -111,11 +112,17 @@ async def connection_callback(
     code: str | None = None,
     state: str | None = None,
     error: str | None = None,
-) -> RedirectResponse:
+) -> Response:
     if platform not in PLATFORM_SOURCES:
         raise HTTPException(status_code=404, detail="Unknown platform.")
+    page = "/app/admin/sources"
     if error:
-        page = _return_page(request.app.state.settings.api_key, state, platform)
+        try:
+            linked = read_state(request.app.state.settings.api_key, state or "", platform=platform)
+        except ValueError:
+            linked = {}
+        if linked.get("link"):
+            return await finish_link(request, session, linked, None)
         return RedirectResponse(f"{page}?connection_error={quote(error)}", status_code=302)
     if not code or not state:
         raise HTTPException(status_code=400, detail="The consent screen did not return a code.")
@@ -124,7 +131,8 @@ async def connection_callback(
         payload = read_state(settings.api_key, state, platform=platform)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    page = _return_page(settings.api_key, state, platform)
+    if payload.get("link"):
+        return await finish_link(request, session, payload, code)
     customer_id = str(payload["customer_id"])
     sources = list(payload.get("sources") or [])
     await _require_customer(session, customer_id)
@@ -159,15 +167,6 @@ async def connection_callback(
         f"{page}?connected={quote(platform)}",
         status_code=302,
     )
-
-
-def _return_page(secret: str, state: str | None, platform: str) -> str:
-    """The staff page that started the connection, taken only from a state this server signed."""
-    try:
-        wanted = read_state(secret, state or "", platform=platform).get("return_to")
-    except ValueError:
-        wanted = ""
-    return "/app/admin/setup" if wanted == "setup" else "/app/admin/sources"
 
 
 async def _require_customer(session: AsyncSession, customer_id: str) -> Customer:

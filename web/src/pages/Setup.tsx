@@ -21,8 +21,6 @@ export function Setup({ me }: { me: Me }) {
   useEffect(() => {
     if (!id) return;
     action.run(async () => setCompany(await api<Company>(`/staff/onboarding/${id}`)));
-    const refused = params.get("connection_error");
-    if (refused) purposes.setError(refused);
   }, [id]);
 
   /** The sections write to the selected company, which another tab may have changed. */

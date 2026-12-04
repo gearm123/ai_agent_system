@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from urllib.parse import parse_qs, urlparse
-
 import pytest
 from sqlalchemy import select
 
 from app.db.models import CustomerConfig, Job, User
 from app.db.repositories import customer_agent_names, customer_source_names, sync_agents
-from app.oauth.flow import GrantedLogin
 from app.staff.sessions import open_staff_session
 
 NEW = {"name": "Noa Bakery", "description": "Bread.", "business_type": "other", "extra_instructions": "Be brief."}
@@ -124,30 +121,3 @@ async def test_the_setup_endpoints_are_for_platform_admins(api):
         ("GET", f"{URL}/uploads", None), ("POST", f"{URL}/website", {"url": "https://x.example"}),
     ):
         assert (await client.request(method, path, headers=admin, json=body)).status_code == 403, path
-
-
-@pytest.mark.asyncio
-async def test_the_google_consent_returns_to_the_setup_page(api, monkeypatch):
-    client, application = api
-    root = await _created(client, application)
-    application.state.settings.google_oauth_client_id = "client"
-    application.state.settings.google_oauth_client_secret = "secret"
-
-    async def exchange(*args, **kwargs):
-        return GrantedLogin("refresh", "openid", "noa@example.com")
-
-    monkeypatch.setattr("app.api.connections.exchange_code", exchange)
-
-    async def back(body: dict, reply: dict) -> str:
-        started = await client.post("/staff/sources/google/connect", headers=root, json=body)
-        state = parse_qs(urlparse(started.json()["url"]).query)["state"][0]
-        answer = await client.get("/connections/google/callback", params={"state": state, **reply})
-        return answer.headers["location"]
-
-    assert (await back({"return_to": "setup"}, {"code": "c"})).endswith("/app/admin/setup?connected=google")
-    assert (await back({"return_to": "setup"}, {"error": "access_denied"})).endswith("/app/admin/setup?connection_error=access_denied")
-    assert "/app/admin/sources?" in await back({}, {"code": "c"})
-    forged = await client.get("/connections/google/callback", params={"state": "forged", "error": "x"})
-    assert "/app/admin/sources" in forged.headers["location"]
-    refused = await client.post("/staff/sources/google/connect", headers=root, json={"return_to": "https://evil.test"})
-    assert refused.status_code == 422

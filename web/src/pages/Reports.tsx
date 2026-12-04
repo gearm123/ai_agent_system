@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 
@@ -13,11 +14,13 @@ function modelCosts(models: { model: string; cost: number | null }[] | undefined
 
 export function Reports() {
   const { t } = useI18n();
-  const [tab, setTab] = useState<"briefings" | "activity" | "usage">("briefings");
+  const [params] = useSearchParams();
+  const asked = params.get("tab");
+  const [tab, setTab] = useState<"briefings" | "activity" | "usage">(asked === "activity" || asked === "usage" ? asked : "briefings");
   const [outputs, setOutputs] = useState<{ id: string; title: string; agent_name: string; created_at: string; snippet: string }[]>([]);
   const [runs, setRuns] = useState<{ id: string; agent_name: string; user_id: string; status: string; started_at: string; input_tokens: number; output_tokens: number; cost: number | null; models: { model: string; cost: number | null }[] }[]>([]);
   const [usage, setUsage] = useState<{ month: string; estimated_cost: number | null; models: { model: string; input_tokens: number; output_tokens: number; cost: number | null }[]; agents: { agent_name: string; runs: number; input_tokens: number; output_tokens: number; estimated_cost: number | null; models: { model: string; cost: number | null }[] }[] }>({ month: "", estimated_cost: null, models: [], agents: [] });
-  const [filters, setFilters] = useState({ agent: "", user_id: "", status: "", date_from: "", date_to: "" });
+  const [filters, setFilters] = useState({ agent: "", user_id: "", status: params.get("status") || "", date_from: params.get("date_from") || "", date_to: "" });
 
   useEffect(() => {
     if (tab === "briefings") api<typeof outputs>("/staff/reports/outputs").then(setOutputs).catch(() => undefined);
@@ -28,6 +31,8 @@ export function Reports() {
     const query = new URLSearchParams(filters);
     api<typeof runs>(`/staff/reports/runs?${query.toString()}`).then(setRuns).catch(() => undefined);
   }
+
+  useEffect(() => { if (asked === "activity") loadRuns(); }, []);
 
   const max = Math.max(1, ...usage.models.map((item) => item.input_tokens + item.output_tokens));
 

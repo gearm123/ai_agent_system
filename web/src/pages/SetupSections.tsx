@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import { block, muted, Problem, SaveRow, send, useAction } from "./setupShared";
+import { block, Company, muted, Problem, SaveRow, send, useAction } from "./setupShared";
 
 interface Props { id: string; check: () => Promise<void>; saved: () => void }
 interface Source { source: string; status: string; items: number; failed: number; error: string }
@@ -226,23 +226,32 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
 
 export function InternalSection({ id, check, saved, children }: Props & { children: ReactNode }) {
   const { t } = useI18n();
-  const [data, setData] = useState<Sources>({ sources: [], connections: [] });
+  const [google, setGoogle] = useState<Company | null>(null);
+  const [link, setLink] = useState({ url: "", expires_at: "" });
+  const [copied, setCopied] = useState(false);
   const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
   const action = useAction();
-  const google = data.connections.find((item) => item.platform === "google");
 
   async function load() {
     await check();
-    setData(await api<Sources>("/staff/sources"));
+    setGoogle(await api<Company>(`/staff/onboarding/${id}`));
+    setLink(await api<typeof link>(`/staff/onboarding/${id}/google-link`));
     setFiles(await api<{ id: string; name: string }[]>(`/staff/onboarding/${id}/uploads`));
   }
   useEffect(() => { action.run(load); }, []);
 
-  function connect() {
+  function copyLink() {
+    setCopied(false);
     action.run(async () => {
-      await check();
-      window.location.assign((await send<{ url: string }>("/staff/sources/google/connect", "POST", { return_to: "setup" })).url);
+      const made = await send<typeof link>(`/staff/onboarding/${id}/google-link`, "POST", {});
+      setLink(made);
+      await navigator.clipboard?.writeText(made.url).then(() => setCopied(true)).catch(() => undefined);
     });
+  }
+
+  function revoke() {
+    setCopied(false);
+    action.run(async () => setLink(await api<typeof link>(`/staff/onboarding/${id}/google-link`, { method: "DELETE" })));
   }
 
   function upload(chosen: File[]) {
@@ -265,8 +274,15 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
   return (
     <div className="card">
       <h4>{t("suInternal")}</h4>
-      <p>{google?.connected ? `${t("suConnected")} ${google.account_email || ""}` : t("suNotConnected")}</p>
-      <button type="button" disabled={action.busy} onClick={connect}>{t("suConnect")}</button>
+      <p>{google?.google ? <>{t("suConnected")}: <bdi>{google.google_email}</bdi> · {new Date(google.google_connected_at).toLocaleString()}</> : t("suNotConnected")}</p>
+      <small style={muted}>{t("suLinkHelp")}</small>
+      <div className="row">
+        <button type="button" disabled={action.busy} onClick={copyLink}>{t("suCopyLink")}</button>
+        {link.url ? <button className="ghost" type="button" disabled={action.busy} onClick={revoke}>{t("suRevoke")}</button> : null}
+        <button className="ghost" type="button" disabled={action.busy} onClick={() => action.run(load)}>{t("suRefresh")}</button>
+        {copied ? <span role="status">{t("suCopied")}</span> : null}
+      </div>
+      {link.url ? <><pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{link.url}</pre><small style={muted}>{t("suExpires")}: {new Date(link.expires_at).toLocaleString()}</small></> : null}
       <label style={{ ...block, marginTop: 12 }}>{t("suUpload")}<input type="file" multiple disabled={action.busy} onChange={(event) => { const chosen = Array.from(event.target.files || []); event.target.value = ""; if (chosen.length) upload(chosen); }} /></label>
       {action.busy ? <p role="status">{t("suUploading")}</p> : null}
       {files.length ? <><p>{t("suUploaded")}</p><ul>{files.map((item) => <li key={item.id} dir="auto">{item.name}</li>)}</ul></> : null}
