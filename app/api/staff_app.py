@@ -54,6 +54,8 @@ from app.db.models import (
     utcnow,
 )
 from app.db.repositories import (
+    WEBSITE_PAGE_LIMIT_MAX,
+    website_page_limit,
     connection_rows,
     create_conversation,
     customer_agent_names,
@@ -1386,6 +1388,7 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
         ).scalars()
     }
     company = await load_company(session, request.app.state.settings, actor.customer_id)
+    page_limit = await website_page_limit(session, actor.customer_id)
     sources = []
     for name in DATA_SOURCES:
         sync = syncs.get(name)
@@ -1400,6 +1403,11 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
                 "failed": sync.failed if sync else 0,
                 "error": sync.error if sync else "",
                 "finished_at": sync.finished_at.isoformat() if sync and sync.finished_at else "",
+                **(
+                    {"page_limit": page_limit, "sitemap_pages": (sync.sitemap_pages if sync else 0) or 0}
+                    if name == "website"
+                    else {}
+                ),
             }
         )
     connections = []
@@ -1458,6 +1466,24 @@ async def staff_sync(request: Request, session: AsyncSession = Depends(get_sessi
 
     await request_sync(session, actor.customer_id)
     return {"status": "queued"}
+
+
+class PageLimitIn(BaseModel):
+    page_limit: int = Field(ge=1, le=WEBSITE_PAGE_LIMIT_MAX)
+
+
+@router.put("/staff/sources/website/limit")
+async def staff_website_limit(body: PageLimitIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Save how many website pages a sync reads, and queue a sync."""
+    actor, _user = await _ready(request, session, "admin")
+    row = await session.get(CustomerSource, (actor.customer_id, "website"))
+    if row is None:
+        raise HTTPException(status_code=404, detail="The website source is not enabled.")
+    row.page_limit = body.page_limit
+    from app.knowledge.trigger import request_sync
+
+    await request_sync(session, actor.customer_id, ["website"])
+    return {"page_limit": row.page_limit}
 
 
 @router.put("/staff/sources/folders")

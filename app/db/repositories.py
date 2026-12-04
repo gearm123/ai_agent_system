@@ -105,6 +105,15 @@ async def save_connection(
     return row
 
 
+WEBSITE_PAGE_LIMIT = 50
+WEBSITE_PAGE_LIMIT_MAX = 500
+
+
+async def website_page_limit(session: AsyncSession, customer_id: str) -> int:
+    row = await session.get(CustomerSource, (customer_id, "website"))
+    return (row.page_limit if row is not None else None) or WEBSITE_PAGE_LIMIT
+
+
 async def enable_customer_sources(session: AsyncSession, customer_id: str, sources: list[str]) -> None:
     existing = await session.execute(
         select(CustomerSource.source).where(CustomerSource.customer_id == customer_id)
@@ -159,10 +168,13 @@ async def save_customer(
         chosen = list(DATA_SOURCES)
     added: list[str] = []
     if chosen is not None:
-        await session.execute(delete(CustomerSource).where(CustomerSource.customer_id == customer_id))
+        # A source that stays keeps its row, and with it its settings.
+        await session.execute(
+            delete(CustomerSource).where(CustomerSource.customer_id == customer_id, CustomerSource.source.not_in(chosen))
+        )
         for source in dict.fromkeys(chosen):
-            session.add(CustomerSource(customer_id=customer_id, source=source))
             if source not in previous:
+                session.add(CustomerSource(customer_id=customer_id, source=source))
                 added.append(source)
     from app.staff.access import ensure_admin_approval_policy
 

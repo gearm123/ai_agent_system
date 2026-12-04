@@ -8,6 +8,7 @@ import { CompanyData } from "./CompanyData";
 import { ChangeHistory } from "./ChangeHistory";
 import { Customers } from "./Customers";
 import { Setup } from "./Setup";
+import { WebsitePages } from "./setupShared";
 import { EMBED_PHP, EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
 
 const INTROS = {
@@ -232,7 +233,7 @@ function folderError(text: string) {
 
 function Sources() {
   const { t } = useI18n();
-  const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
+  const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string; enabled: boolean; sitemap_pages?: number; page_limit?: number }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
   const [folders, setFolders] = useState("{}");
   const [loaded, setLoaded] = useState(false);
   const sync = useSave();
@@ -258,7 +259,8 @@ function Sources() {
         return (
           <article key={item.source} className="card">
             <strong>{item.label}</strong> <span style={{ ...tagStyle, background, color, marginInlineStart: 8 }}>{item.status}</span>
-            <p>{item.processed || 0} of {item.items || 0} {item.source === "website" ? "pages" : "files"}, {item.failed || 0} failed · Last sync: {localTime(item.finished_at)}</p>
+            <p>{item.source === "website" ? "" : `${item.processed || 0} of ${item.items || 0} files, `}{item.failed || 0} failed · Last sync: {localTime(item.finished_at)}</p>
+            {item.source === "website" && item.enabled ? <WebsitePages source={item} saved={load} /> : null}
             {item.error ? <p style={{ color: "#c62828" }}>{item.error}</p> : null}
           </article>
         );

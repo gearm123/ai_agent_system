@@ -88,12 +88,12 @@ async def _pages(ctx: ToolContext, parent: str | None) -> list[dict] | dict:
     base = ctx.settings.company_website_url.strip()
     if not base or not urlparse(base).scheme:
         return {"error": "This company's website is not configured."}
-    pages, reason = await crawl(base, PAGE_LIMIT, parent)
-    if not pages and not parent:
-        return {"error": reason}
+    result = await crawl(base, PAGE_LIMIT, parent)
+    if not result.pages and not parent:
+        return {"error": result.reason}
     return [
         {"item_id": row.final_url, "name": row.final_url, "text": row.text, "item_type": "web_page", "parent": parent}
-        for row in pages
+        for row in result.pages
     ]
 
 

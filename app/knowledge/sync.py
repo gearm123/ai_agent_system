@@ -23,7 +23,7 @@ from app.companies import current_company, load_company, overlay
 from app.companies.events import flush_connection_events
 from app.config import Settings
 from app.core.permissions import drive_scope_of
-from app.db.models import IndexedItem, KnowledgeChunk, SourceItem, SourceSync, UploadedItem, utcnow
+from app.db.models import CustomerSource, IndexedItem, Job, KnowledgeChunk, SourceItem, SourceSync, UploadedItem, utcnow
 from app.knowledge.catalog import (
     build_source_map,
     catalog_digest,
@@ -38,7 +38,7 @@ from app.knowledge.catalog import (
 from app.knowledge.index import DOCUMENT_TASK, replace_item_chunks, split_chunks
 from app.connectors.google_drive import GoogleDriveClient
 from app.connectors.imap_smtp import MailClient
-from app.db.repositories import customer_source_names
+from app.db.repositories import customer_source_names, website_page_limit
 from app.llm.gemini_client import GeminiClient
 from app.tools.documents import (
     extract_csv,
@@ -49,7 +49,8 @@ from app.tools.documents import (
     notebook_text,
 )
 from app.tools.drive import _table_text
-from app.tools.site_crawl import crawl
+from app.queue.jobs import SYNC_KNOWLEDGE
+from app.tools.site_crawl import Known, crawl
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,6 @@ ITEM_TIMEOUT = 90  # seconds allowed to read one item and summarize it
 MAIL_LIMIT = 30
 GMAIL_LIMIT = 50
 READ_LIMIT = 20
-PAGE_LIMIT = 5
 FOLDER_LIST_LIMIT = 200
 EMBED_SOURCES = ("website", "drive")
 EMBED_CHARS = 200_000  # characters embedded per item
@@ -201,6 +201,11 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
         else:
             item = entry
         item_id = str(item.get("item_id") or "")
+        if item.get("unchanged"):
+            seen.add(item_id)
+            processed += 1
+            await _touch(session, customer_id, source, found, processed, failed, started)
+            continue
         if not item_id:
             failed += 1
             await _touch(session, customer_id, source, found, processed, failed, started)
@@ -297,6 +302,11 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
                     entry=described,
                     content_hash=digest,
                 )
+            if source == "website" and not need_catalog:
+                # A new lastmod with the same text is remembered, so the page is not fetched next time.
+                row = await session.get(SourceItem, (customer_id, source, item_id))
+                if row is not None:
+                    row.item_date = item.get("item_date")
             if settings.semantic_search_enabled and source in EMBED_SOURCES:
                 embedded = await _embed_item(session, gemini, customer_id, source, item, text)
                 if embedded is not None:
@@ -465,7 +475,8 @@ async def _backfill_source(session, settings, gemini, customer_id: str, source: 
             )
             entries = [entry for entry in entries if entry["analyze"] and str(entry["listing"].get("item_id")) in missing]
         else:
-            entries = [item for item in await _collect(settings, source, session, customer_id) if item["item_id"] in missing]
+            collected = await _collect(settings, source, session, customer_id, incremental=False)
+            entries = [item for item in collected if item["item_id"] in missing]
     except Exception as exc:
         result["error"] = str(exc)
         return result
@@ -495,11 +506,13 @@ async def _backfill_source(session, settings, gemini, customer_id: str, source: 
     return result
 
 
-async def _collect(settings: Settings, source: str, session: AsyncSession, customer_id: str) -> list[dict]:
+async def _collect(
+    settings: Settings, source: str, session: AsyncSession, customer_id: str, *, incremental: bool = True
+) -> list[dict]:
     if source == "email":
         return await asyncio.to_thread(_collect_email, settings)
     if source == "website":
-        return await _collect_website(settings)
+        return await _collect_website(settings, session, customer_id, incremental)
     if source == "uploads":
         return await _collect_uploads(session, customer_id)
     if source == "gmail":
@@ -754,24 +767,60 @@ def _collect_email(settings: Settings) -> list[dict]:
     return items
 
 
-async def _collect_website(settings: Settings) -> list[dict]:
+async def _collect_website(settings: Settings, session: AsyncSession, customer_id: str, incremental: bool) -> list[dict]:
     base = settings.company_website_url.strip()
     if not base or not urlparse(base).scheme:
         raise RuntimeError("This company's website is not configured.")
-    pages, reason = await crawl(base, PAGE_LIMIT)
-    if not pages:
+    known = await _known_pages(session, settings, customer_id) if incremental else {}
+    result = await crawl(base, await website_page_limit(session, customer_id), known=known)
+    row = await session.get(SourceSync, (customer_id, "website"))
+    if row is not None:
+        row.sitemap_pages = result.listed
+        await session.commit()
+    if not result.pages:
         # A website with nothing read must show a warning, never "ready".
-        raise RuntimeError(reason)
-    return [
-        {
+        raise RuntimeError(result.reason)
+    items = []
+    for page in result.pages:
+        item = {
             "item_id": page.url,
             "name": page.url,
             "text": page.text,
             "path": urlparse(page.url).path or "/",
             "item_type": "web_page",
+            "item_date": page.lastmod or None,
         }
-        for page in pages
-    ]
+        if page.unchanged:
+            item["unchanged"] = True
+        if page.error:
+            item.update(failed=True, error=page.error)
+        items.append(item)
+    return items
+
+
+async def _known_pages(session: AsyncSession, settings: Settings, customer_id: str) -> dict[str, Known]:
+    result = await session.execute(
+        select(SourceItem).where(SourceItem.customer_id == customer_id, SourceItem.source == "website")
+    )
+    rows = result.scalars().all()
+    embedded = None
+    if settings.semantic_search_enabled:
+        chunked = await session.execute(
+            select(KnowledgeChunk.item_id).where(
+                KnowledgeChunk.customer_id == customer_id, KnowledgeChunk.source == "website"
+            )
+        )
+        embedded = set(chunked.scalars().all())
+    return {
+        row.item_id: Known(
+            lastmod=row.item_date or "",
+            digest=row.content_hash or "",
+            complete=bool(row.content_hash)
+            and row.analysis_status == "analyzed"
+            and (embedded is None or row.item_id in embedded),
+        )
+        for row in rows
+    }
 
 
 async def _collect_uploads(session: AsyncSession, customer_id: str) -> list[dict]:
@@ -1000,6 +1049,13 @@ async def _status(
     row.error = error
     row.started_at = started
     row.finished_at = utcnow() if finish else None
+    if not finish:
+        # A long sync keeps its job lock fresh, so it is not taken for a dead worker's.
+        await session.execute(
+            update(Job)
+            .where(Job.customer_id == customer_id, Job.kind == SYNC_KNOWLEDGE, Job.status == "running")
+            .values(locked_at=utcnow())
+        )
     await session.commit()
 
 

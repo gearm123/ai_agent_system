@@ -1,12 +1,14 @@
 """Find and read the pages of a company website. Used by the website sync and the live website tools.
 
 Pages come from the site's sitemap (robots.txt, else /sitemap.xml) and from links on the pages read.
+Sitemap pages are read by priority, then newest lastmod. Duplicates, non-HTML and noindex pages are skipped.
 No scripts are run: a page whose text only appears after JavaScript is counted as an empty app shell.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import re
 from dataclasses import dataclass
@@ -19,8 +21,10 @@ import trafilatura
 from app.tools.web import _is_public_url
 
 HEADERS = {"User-Agent": "bot-system/0.1"}
-SITEMAP_LIMIT = 10  # sitemap files read per crawl
-ATTEMPTS_PER_PAGE = 6  # page requests allowed for each page wanted
+SITEMAP_LIMIT = 50  # sitemap files read per crawl
+ATTEMPTS_PER_PAGE = 3  # page requests allowed for each page wanted, plus SPARE_ATTEMPTS
+SPARE_ATTEMPTS = 30
+GONE = (404, 410)
 PAGE_BYTES = 1_000_000
 SITEMAP_BYTES = 5_000_000
 SKIP_EXTENSIONS = (
@@ -34,7 +38,52 @@ SKIP_EXTENSIONS = (
 class Page:
     url: str  # as discovered
     final_url: str  # after redirects
-    text: str
+    text: str = ""
+    lastmod: str = ""
+    unchanged: bool = False  # same lastmod as the last sync, so not fetched again
+    error: str = ""  # a page read before that could not be fetched this time
+
+
+@dataclass
+class Known:
+    """A page stored by an earlier sync."""
+
+    lastmod: str = ""
+    digest: str = ""  # sha256 of its text
+    complete: bool = False  # fully analyzed, so an unchanged lastmod means nothing to redo
+
+
+@dataclass
+class Crawl:
+    pages: list[Page]
+    reason: str = ""  # why there are no pages
+    listed: int = 0  # pages in the sitemap
+
+
+def _key(url: str) -> tuple[str, str, str]:
+    """One page, however its address is spelled."""
+    parsed = urlparse(url)
+    return _site(url), parsed.path.rstrip("/"), parsed.query
+
+
+def _noindex(response: httpx.Response, raw: str) -> bool:
+    values = [response.headers.get("x-robots-tag", "")]
+    for tag in re.findall(r"(?is)<meta\b[^>]*>", raw):
+        if re.search(r"""(?i)\bname\s*=\s*["']?(robots|googlebot)\b""", tag):
+            values.extend(re.findall(r"""(?is)\bcontent\s*=\s*["']([^"']*)""", tag))
+    return any(re.search(r"(?i)\b(noindex|none)\b", value) for value in values)
+
+
+def _tag(block: str, name: str) -> str:
+    found = re.search(rf"<{name}>\s*(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?\s*</{name}>", block, re.S)
+    return html.unescape(found.group(1).strip()) if found else ""
+
+
+def _priority(value: str) -> float:
+    try:
+        return float(value)
+    except ValueError:
+        return 0.5  # the sitemap default
 
 
 def _site(url: str) -> str:
@@ -60,13 +109,17 @@ async def _get(client: httpx.AsyncClient, url: str) -> tuple[httpx.Response | No
     return response, ""
 
 
-async def _sitemap_pages(client: httpx.AsyncClient, base: str, sites: set[str]) -> list[str]:
-    """Page addresses from the sitemap, taking turns between sitemap files so one large file does not fill the sync."""
+async def _sitemap_pages(client: httpx.AsyncClient, base: str, sites: set[str]) -> dict[str, str]:
+    """Page address to lastmod, in reading order.
+
+    Higher priority comes first, then newer lastmod. Ties take turns between sitemap files,
+    so one large file does not fill the sync.
+    """
     robots, _reason = await _get(client, urljoin(base, "/robots.txt"))
     listed = re.findall(r"(?im)^\s*sitemap\s*:\s*(\S+)", robots.text) if robots is not None else []
     queue = [urljoin(base, url) for url in listed] or [urljoin(base, "/sitemap.xml")]
     read: set[str] = set()
-    groups: list[list[str]] = []
+    groups: list[list[tuple[str, str, float]]] = []
     while queue and len(read) < SITEMAP_LIMIT:
         url = queue.pop(0)
         if url in read or _site(url) not in sites:
@@ -76,15 +129,25 @@ async def _sitemap_pages(client: httpx.AsyncClient, base: str, sites: set[str]) 
         if response is None:
             continue
         body = response.content[:SITEMAP_BYTES].decode("utf-8", "ignore")
-        found = [
-            html.unescape(loc.strip())
-            for loc in re.findall(r"<loc>\s*(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?\s*</loc>", body, re.S)
-        ]
         if "<sitemapindex" in body:
-            queue.extend(found)
-        else:
-            groups.append([item for item in found if _site(item) in sites and _is_page_link(item)])
-    return [url for turn in zip_longest(*groups) for url in turn if url]
+            queue.extend(_tag(block, "loc") for block in re.findall(r"<sitemap>(.*?)</sitemap>", body, re.S))
+            continue
+        entries = []
+        for block in re.findall(r"<url>(.*?)</url>", body, re.S):
+            loc = _tag(block, "loc")
+            if _site(loc) in sites and _is_page_link(loc):
+                entries.append((loc, _tag(block, "lastmod")[:40], _priority(_tag(block, "priority"))))
+        groups.append(entries)
+    ordered = [entry for turn in zip_longest(*groups) for entry in turn if entry]
+    ordered.sort(key=lambda entry: entry[1], reverse=True)
+    ordered.sort(key=lambda entry: entry[2], reverse=True)
+    pages: dict[str, str] = {}
+    keys: set[tuple[str, str, str]] = set()
+    for loc, lastmod, _rank in ordered:
+        if _key(loc) not in keys:
+            keys.add(_key(loc))
+            pages[loc] = lastmod
+    return pages
 
 
 def _is_app_shell(raw: str) -> bool:
@@ -95,13 +158,15 @@ def _is_app_shell(raw: str) -> bool:
     return len(" ".join(body.split())) < 200
 
 
-async def crawl(base: str, limit: int, parent: str | None = None) -> tuple[list[Page], str]:
-    """Up to `limit` pages with text. When there are none, the second value says why."""
+async def crawl(base: str, limit: int, parent: str | None = None, known: dict[str, Known] | None = None) -> Crawl:
+    """Up to `limit` pages with text. With `known`, pages whose lastmod has not changed are not fetched."""
+    known = known or {}
     sites = {_site(base)}
     pages: list[Page] = []
     problem = ""
     shells = 0
     empty = 0
+    hidden = 0
     async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
         first, problem = await _get(client, base)
         if first is not None:
@@ -109,22 +174,35 @@ async def crawl(base: str, limit: int, parent: str | None = None) -> tuple[list[
             sites.add(_site(str(first.url)))
         root = str(first.url) if first is not None else base
         listed = await _sitemap_pages(client, root, sites)
-        pending = [base, *listed]
-        seen: set[str] = set()
+        # Pages read before are visited again, so one found only through a link is not lost.
+        pending = [base, *listed, *known]
+        seen: set[tuple[str, str, str]] = set()
+        finals: set[tuple[str, str, str]] = set()
+        digests: set[str] = set()
         attempts = 0
-        while pending and len(pages) < limit and attempts < limit * ATTEMPTS_PER_PAGE:
+        while pending and len(pages) < limit and attempts < limit * ATTEMPTS_PER_PAGE + SPARE_ATTEMPTS:
             url = pending.pop(0)
-            if url in seen or _site(url) not in sites:
+            if _key(url) in seen or _site(url) not in sites:
                 continue
-            seen.add(url)
+            seen.add(_key(url))
+            if url != base and parent and parent not in url:
+                continue
+            lastmod = listed.get(url, "")
+            stored = known.get(url)
             if url == base:
                 response = first
-            elif parent and parent not in url:
+            elif stored and stored.complete and lastmod and stored.lastmod == lastmod:
+                if stored.digest not in digests:
+                    digests.add(stored.digest)
+                    finals.add(_key(url))
+                    pages.append(Page(url, url, lastmod=lastmod, unchanged=True))
                 continue
             else:
                 attempts += 1
                 response, reason = await _get(client, url)
                 problem = problem or reason
+                if response is None and stored and not any(reason.endswith(f"HTTP {code}") for code in GONE):
+                    pages.append(Page(url, url, lastmod=lastmod, error=reason))
             if response is None or _site(str(response.url)) not in sites:
                 continue
             if "html" not in response.headers.get("content-type", "text/html").lower():
@@ -134,19 +212,28 @@ async def crawl(base: str, limit: int, parent: str | None = None) -> tuple[list[
             final = str(response.url)
             for link in re.findall(r'href=["\']([^"\']+)', decoded):
                 joined = urldefrag(urljoin(final, html.unescape(link))).url
-                if joined not in seen and _is_page_link(joined):
+                if _key(joined) not in seen and _is_page_link(joined):
                     pending.append(joined)
             if parent and parent not in url:
                 continue
+            if _noindex(response, decoded):
+                hidden += 1
+                continue
             text = trafilatura.extract(raw, url=final) or ""
-            if text.strip():
-                pages.append(Page(url, final, text))
-            elif _is_app_shell(decoded):
-                shells += 1
-            else:
-                empty += 1
-    if pages:
-        return pages, ""
+            if not text.strip():
+                if _is_app_shell(decoded):
+                    shells += 1
+                else:
+                    empty += 1
+                continue
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            if _key(final) in finals or digest in digests:
+                continue
+            finals.add(_key(final))
+            digests.add(digest)
+            pages.append(Page(url, final, text, lastmod=lastmod))
+    if any(not page.error for page in pages):
+        return Crawl(pages, listed=len(listed))
     sitemap = f"The sitemap lists {len(listed)} pages." if listed else "No sitemap with pages was found."
     if shells:
         why = (
@@ -156,6 +243,8 @@ async def crawl(base: str, limit: int, parent: str | None = None) -> tuple[list[
         )
     elif empty:
         why = f"{empty} pages were read but none had readable text."
+    elif hidden:
+        why = f"{hidden} pages were read and all are marked noindex."
     else:
         why = f"{problem or 'No page could be read'}."
-    return [], f"No pages found. {why} {sitemap}"
+    return Crawl([], f"No pages found. {why} {sitemap}", len(listed))

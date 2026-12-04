@@ -54,6 +54,28 @@ export function SaveRow({ action }: { action: ReturnType<typeof useAction> }) {
   );
 }
 
+export interface WebsiteSync { processed: number; sitemap_pages?: number; page_limit?: number }
+
+/** "Pages read / in sitemap / limit" and the editable limit. Saving queues a sync. */
+export function WebsitePages({ source, saved }: { source: WebsiteSync; saved?: () => void }) {
+  const { t } = useI18n();
+  const [value, setValue] = useState<string | null>(null);
+  const action = useAction();
+  const limit = value ?? String(source.page_limit || 50);
+  const valid = /^\d+$/.test(limit) && Number(limit) >= 1 && Number(limit) <= 500;
+  return (
+    <div style={block}>
+      <p>{t("suPageCounts")}: <bdi dir="ltr">{source.processed || 0} / {source.sitemap_pages || 0} / {source.page_limit || 50}</bdi></p>
+      <div className="row">
+        <label>{t("suPageLimit")} <input type="number" min={1} max={500} value={limit} aria-invalid={!valid} onChange={(event) => setValue(event.target.value)} /></label>
+        <button className="ghost" type="button" disabled={!valid || action.busy} onClick={() => action.run(() => send("/staff/sources/website/limit", "PUT", { page_limit: Number(limit) }).then(() => saved?.()))}>{t("suSaveLimit")}</button>
+        {action.done ? <Toast kind="saved" text={t("suSaved")} /> : null}
+      </div>
+      <Problem text={action.error} />
+    </div>
+  );
+}
+
 export function CopyBlock({ label, value }: { label: string; value: string }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);

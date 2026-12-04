@@ -73,6 +73,7 @@ class CustomerSource(Base):
 
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), primary_key=True)
     source: Mapped[str] = mapped_column(String(50), primary_key=True)
+    page_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)  # website only; null means the default
 
 
 class CustomerConnection(Base):
@@ -491,6 +492,7 @@ class SourceSync(Base):
     failed: Mapped[int] = mapped_column(Integer, default=0)
     chunks: Mapped[int] = mapped_column(Integer, default=0)
     removed: Mapped[int] = mapped_column(Integer, default=0)
+    sitemap_pages: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
