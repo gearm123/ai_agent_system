@@ -36,6 +36,7 @@ Good answer (Hebrew): "thesis_pipeline.ipynb נמצא ב-Drive, מתאריך 202
         "get_purchase_order",
         "get_open_invoices",
         "get_business_summary",
+        "company_api_request",
         "save_note",
         "search_notes",
         "calculate",
