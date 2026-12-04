@@ -13,7 +13,7 @@ from app.tools.handoff import escalate_to_human, register as register_handoff
 from tests.conftest import make_settings
 from tests.fakes import FakeGemini, call_response, text_response
 from tests.test_runner import agent_with
-from tests.test_widget_handoff import _chat, _ctx
+from tests.test_widget_handoff import _chat, _ctx, run_queued_email
 
 CLAIM = "I passed your details to our team, they'll contact you soon."
 
@@ -45,19 +45,32 @@ async def test_team_handoff_stores_and_sends_the_contact_details(session):
 
 
 @pytest.mark.asyncio
-async def test_failed_email_still_keeps_the_request_for_the_inbox(session, monkeypatch):
-    async def broken(*args):
-        raise RuntimeError("refused")
+async def test_hanging_smtp_never_loses_the_handoff(session, monkeypatch):
+    timeouts: list[float] = []
 
-    monkeypatch.setattr("app.tools.handoff.send_email", broken)
+    def hung(host, port, timeout):
+        timeouts.append(timeout)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("app.connectors.imap_smtp.smtplib.SMTP", hung)
     conversation = await _chat(session, mode="notify")
+    settings = make_settings(smtp_host="smtp.test", smtp_from="bot@acme.test")
     result = await escalate_to_human(
-        _ctx(session, conversation, make_settings(smtp_host="smtp.test", smtp_from="bot@acme.test")),
+        _ctx(session, conversation, settings),
         reason="call back", summary="Wants a call.", visitor_name="Noa", visitor_contact="050-0000000",
     )
-    assert "error" in result
+    assert result["status"] == "notified" and timeouts == []
+    saved = {"name": "Noa", "contact": "050-0000000", "follow_up": True, "delivered": True}
     await session.refresh(conversation)
-    assert conversation.escalation_contact == {"name": "Noa", "contact": "050-0000000", "follow_up": True, "delivered": False}
+    assert conversation.escalation_contact == saved
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="retried"):
+            await run_queued_email(session, settings)
+    await run_queued_email(session, settings)
+    assert timeouts == [15, 15, 15]
+    await session.refresh(conversation)
+    assert conversation.escalation_contact == {**saved, "delivered": False}
+    assert (await session.execute(select(Notification.status))).scalar_one() == "failed"
 
 
 async def _run(session, responses):

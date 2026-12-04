@@ -16,7 +16,7 @@ from app.companies import current_company, load_company, overlay
 from app.config import Settings
 from app.core.approvals import execute_approval, publish_approval_event
 from app.core.backup import run_backup
-from app.core.handoff import STAFF_EMAIL_TEMPLATES, send_staff_email_by_gmail
+from app.core.handoff import LEAD_TEMPLATE, STAFF_EMAIL_TEMPLATES, lead_email_failed, send_staff_email_by_gmail
 from app.core.registry import Registry
 from app.core.types import AgentConfig
 from app.db.models import Conversation, Notification, Reminder, utcnow
@@ -115,7 +115,7 @@ async def handle_notify(session: AsyncSession, payload: dict, ctx: WorkerContext
             row.status = "failed"
             row.error = str(exc)
         except Exception as exc:
-            logger.info("Notification %s failed: %s", row.id, type(exc).__name__)
+            logger.warning("Notification %s failed (attempt %s): %s", row.id, row.attempts, type(exc).__name__)
             row.error = str(exc)[:2000]
             if row.attempts >= 3:
                 row.status = "failed"
@@ -124,6 +124,9 @@ async def handle_notify(session: AsyncSession, payload: dict, ctx: WorkerContext
                 retry = True
         finally:
             current_company.reset(token)
+        if row.status == "failed" and row.template == LEAD_TEMPLATE:
+            logger.warning("Handoff email gave up for company %s.", row.customer_id)
+            await lead_email_failed(session, row)
     await session.commit()
     if retry:
         raise RuntimeError("A notification will be retried.")

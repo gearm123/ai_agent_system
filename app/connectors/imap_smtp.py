@@ -12,6 +12,8 @@ from typing import Any
 
 from app.config import Settings
 
+SMTP_TIMEOUT_SECONDS = 15  # for connecting and for each send step
+
 
 class MailNotConfigured(RuntimeError):
     pass
@@ -111,7 +113,7 @@ class MailClient:
         if cc:
             message["Cc"] = cc
         message.set_content(body)
-        with smtplib.SMTP(self.settings.smtp_host, self.settings.smtp_port, timeout=30) as client:
+        with smtplib.SMTP(self.settings.smtp_host, self.settings.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as client:
             client.starttls()
             if self.settings.smtp_user:
                 client.login(self.settings.smtp_user, self.settings.smtp_password)

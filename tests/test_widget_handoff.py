@@ -9,8 +9,9 @@ from sqlalchemy import select
 
 from app.api.public_chat import _visible_message
 from app.core.types import AgentPermissions, ToolContext
-from app.db.models import AgentRun, Contact, ContactSession, Conversation, Message, Widget, utcnow
+from app.db.models import AgentRun, Contact, ContactSession, Conversation, Job, Message, Widget, utcnow
 from app.db.repositories import create_conversation
+from app.queue.handlers import WorkerContext, dispatch
 from app.tools.handoff import escalate_to_human
 from tests.conftest import make_settings
 from tests.support.factory import seed_companies
@@ -69,6 +70,12 @@ def _ctx(session, conversation, settings) -> ToolContext:
     )
 
 
+async def run_queued_email(session, settings) -> None:
+    job = (await session.execute(select(Job).where(Job.kind == "notify"))).scalar_one()
+    ctx = WorkerContext(settings=settings, registry=None, gemini=None, agents={}, worker_id="test")
+    await dispatch(session, job, ctx)
+
+
 @pytest.fixture
 def sent(monkeypatch):
     mails: list[dict] = []
@@ -76,7 +83,7 @@ def sent(monkeypatch):
     async def fake_send(settings, to, body, data):
         mails.append({"to": to, "body": body, "subject": data.get("subject")})
 
-    monkeypatch.setattr("app.tools.handoff.send_email", fake_send)
+    monkeypatch.setattr("app.queue.handlers.send_email", fake_send)
     return mails
 
 
@@ -92,6 +99,8 @@ async def test_notify_mode_sends_the_email_and_keeps_the_agent(session, sent):
         visitor_contact="dana@example.com",
     )
     assert result["status"] == "notified"
+    assert sent == []  # queued for the worker, not sent in the request
+    await run_queued_email(session, settings)
     assert len(sent) == 1
     assert sent[0]["to"] == "desk@acme.test"
     for part in ("Dana Visitor", "dana@example.com", "wants a quote call", "200 valves", conversation.id):

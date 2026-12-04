@@ -25,7 +25,8 @@ SUPPORT_ROLE = "support"
 MANAGER_ROLE = "manager"
 STAFF_ROLES = {SUPPORT_ROLE, MANAGER_ROLE, "admin"}
 
-STAFF_EMAIL_TEMPLATES = {"escalation", "handoff_message", "escalation_unclaimed", "escalation_managers"}
+LEAD_TEMPLATE = "widget_handoff"
+STAFF_EMAIL_TEMPLATES = {"escalation", "handoff_message", "escalation_unclaimed", "escalation_managers", LEAD_TEMPLATE}
 
 UNCLAIMED_SUPPORT_AFTER = timedelta(minutes=15)
 UNCLAIMED_MANAGER_AFTER = timedelta(minutes=30)
@@ -220,6 +221,19 @@ async def notify_people(
             customer_id=conversation.customer_id,
             conversation_id=conversation.id,
         )
+
+
+async def can_email_staff(session: AsyncSession, customer_id: str, settings: Settings) -> bool:
+    return lead_mail_settings(settings) is not None or await _gmail_available(session, customer_id)
+
+
+async def lead_email_failed(session: AsyncSession, row: Notification) -> None:
+    """Every attempt failed. The request stays in the Inbox, marked as not delivered."""
+    conversation = await session.get(Conversation, row.conversation_id) if row.conversation_id else None
+    if conversation is None:
+        return
+    conversation.escalation_contact = {**(conversation.escalation_contact or {}), "delivered": False}
+    await record_event(session, conversation, f"The handoff email could not be sent: {row.error}")
 
 
 async def _gmail_available(session: AsyncSession, customer_id: str) -> bool:

@@ -5,14 +5,12 @@ from __future__ import annotations
 import logging
 import re
 
-from app.channels.adapters import ChannelNotConfigured, send_email
-from app.channels.lead_mail import lead_mail_settings
-from app.core.handoff import HANDOFF_REPLY, NOTIFY_REPLY, pass_to_team, record_event
+from app.core.handoff import HANDOFF_REPLY, LEAD_TEMPLATE, NOTIFY_REPLY, can_email_staff, pass_to_team, record_event
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.db.models import Contact, ContactSession, Conversation, Widget, utcnow
 from app.db.repositories import get_conversation
-from app.tools.email_tools import email_send
+from app.notifications.service import notify
 
 
 logger = logging.getLogger(__name__)
@@ -101,7 +99,7 @@ async def _notify(
     visitor_name: str,
     visitor_contact: str,
 ) -> dict:
-    """List it in the Inbox and tell a person by email. The agent keeps the conversation."""
+    """List it in the Inbox and queue an email to a person. The agent keeps the conversation."""
     name, contact = await _visitor(ctx, conversation, visitor_name, visitor_contact)
     if not name or not _reachable(contact):
         return {"error": "Ask the visitor for their name and a phone number or email first, then call escalate_to_human again with visitor_name and visitor_contact."}
@@ -112,28 +110,29 @@ async def _notify(
         f"Visitor: {name}\nContact: {contact}\nReason: {reason}\n"
         f"Summary: {(summary or '').strip()}\nConversation: {link}"
     )
-    try:
-        mail = lead_mail_settings(ctx.settings)
-        if mail is not None:
-            await send_email(mail, widget.handoff_email.strip(), body, {"subject": subject})
-            sent = {}
-        else:
-            sent = await email_send(ctx, widget.handoff_email.strip(), subject, body)
-    except ChannelNotConfigured:
-        sent = {"error": "No way to send email is set up."}
-    except Exception as exc:
-        sent = {"error": f"Email send failed: {exc}"}
-    delivered = "error" not in sent
-    # Stored whether or not the email left, so the lead is never lost.
+    to = widget.handoff_email.strip()
+    # The email is only queued here: SMTP can hang, and the lead must be saved before the tool times out.
+    sendable = await can_email_staff(ctx.session, conversation.customer_id, ctx.settings)
     conversation.escalation_reason = reason
     conversation.escalation_summary = f"{name} ({contact}): {(summary or '').strip()}"
-    conversation.escalation_contact = {"name": name, "contact": contact, "follow_up": True, "delivered": delivered}
+    conversation.escalation_contact = {"name": name, "contact": contact, "follow_up": True, "delivered": sendable}
     conversation.escalated_at = utcnow()
-    event = f"Notified the team: {reason}" if delivered else f"The handoff email could not be sent: {sent['error']}"
+    event = f"Notified the team: {reason}" if sendable else "The handoff email could not be sent: no way to send email is set up."
     await record_event(ctx.session, conversation, event, run_id=ctx.run_id)
+    if sendable:
+        await notify(
+            ctx.session,
+            "",
+            LEAD_TEMPLATE,
+            {"email": to, "subject": subject, "text": body},
+            ["email"],
+            customer_id=conversation.customer_id,
+            conversation_id=conversation.id,
+            commit=False,
+        )
     await ctx.session.commit()
-    if not delivered:
-        logger.warning("Handoff email failed for company %s: %s", conversation.customer_id, sent["error"])
+    if not sendable:
+        logger.warning("Handoff email not set up for company %s.", conversation.customer_id)
         return {"error": "The team could not be notified. Apologize and ask the visitor to try again later."}
     return {
         "status": "notified",
