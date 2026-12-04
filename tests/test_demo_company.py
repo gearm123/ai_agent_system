@@ -18,6 +18,7 @@ from app.db.session import make_engine, make_session_factory
 from app.knowledge.access import records_enabled
 from scripts import seed_demo_company as demo
 from tests.conftest import make_settings
+from tests.test_onboarding import _session
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +90,22 @@ async def test_seeding_twice_leaves_one_demo_company(tmp_path):
         args = {"method": method, "path": path, "body": {}}
         assert decide_write(company, "company_api_request", args, "staff") == expected
         assert bool(match_write(company, "company_api_request", args)) == (method != "DELETE")
+
+
+@pytest.mark.asyncio
+async def test_only_a_platform_admin_creates_the_demo_company_and_may_repeat_it(api):
+    client, application = api
+    admin = await _session(application, "ada", "admin", None)
+    assert (await client.post("/staff/onboarding/demo", headers=admin)).status_code == 403
+    assert (await client.post("/staff/onboarding/demo")).status_code in {401, 403}
+    async with application.state.session_factory() as session:
+        assert await session.get(Customer, demo.COMPANY_ID) is None
+    root = await _session(application, "root", "platform_admin", None)
+    for _ in range(2):
+        done = await client.post("/staff/onboarding/demo", headers=root)
+        assert done.status_code == 200, done.text
+        assert (done.json()["company_id"], done.json()["uploads"]) == (demo.COMPANY_ID, 3)
+        assert done.json()["purposes"] == ["website", "admin", "internal"]
 
 
 def test_the_instructions_match_the_onboarding_starter():

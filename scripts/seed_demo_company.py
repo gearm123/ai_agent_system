@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.api.uploads import index_upload
 from app.config import Settings, get_settings
 from app.connectors.mock_realty import REALTY_DATASET
@@ -90,46 +92,49 @@ Office: 1 Promenade Square, Sunset Bay.""",
 
 async def seed(settings: Settings) -> None:
     engine = make_engine(settings)
-    factory = make_session_factory(engine)
-    gemini = GeminiClient(settings)
     try:
-        async with factory() as session:
-            await sync_agents(session)
-            if await session.get(Customer, COMPANY_ID) is None:
-                await save_customer(session, customer_id=COMPANY_ID, name=NAME, agents=[], sources=[])
-            enabled = await customer_agent_names(session, COMPANY_ID) or []
-            session.add_all(CustomerAgent(customer_id=COMPANY_ID, agent_name=name) for name in AGENTS if name not in enabled)
-            config = await session.get(CustomerConfig, COMPANY_ID)
-            if config is None:
-                config = CustomerConfig(customer_id=COMPANY_ID)
-                session.add(config)
-            config.description = DESCRIPTION
-            config.extra_instructions = EXTRA_INSTRUCTIONS
-            config.onboarding = {**(config.onboarding or {}), "business_type": "real_estate"}
-            config.company_api_mode = "mock"
-            config.company_api_dataset = REALTY_DATASET
-            config.company_api_guide = GUIDE
-            config.company_api_paths = list(RESOURCES)
-            config.company_api_write_paths = WRITE_PATHS
-            config.write_policy = WRITE_POLICY
-            config.embed_agent = "admin-assistant"
-            await ensure_admin_approval_policy(session, COMPANY_ID)
-            await session.commit()
-            await enable_customer_sources(session, COMPANY_ID, ["uploads"])
-            for key, (name, text) in DOCUMENTS.items():
-                item_id = f"sunset-demo-{key}"
-                if await session.get(UploadedItem, item_id) is not None:
-                    continue
-                item = UploadedItem(
-                    id=item_id, customer_id=COMPANY_ID, name=name, item_type="txt", text=text, created_at=utcnow()
-                )
-                session.add(item)
-                await session.commit()
-                indexed = await index_upload(gemini, session, item)
-                print(f"Uploaded {name}" + ("" if indexed else " (not indexed for meaning search)") + ".")
+        async with make_session_factory(engine)() as session:
+            await seed_company(session, GeminiClient(settings))
         print(f"Demo company {COMPANY_ID} is ready.")
     finally:
         await engine.dispose()
+
+
+async def seed_company(session: AsyncSession, gemini) -> None:
+    """The seeding itself, also run by the platform admin's button."""
+    await sync_agents(session)
+    if await session.get(Customer, COMPANY_ID) is None:
+        await save_customer(session, customer_id=COMPANY_ID, name=NAME, agents=[], sources=[])
+    enabled = await customer_agent_names(session, COMPANY_ID) or []
+    session.add_all(CustomerAgent(customer_id=COMPANY_ID, agent_name=name) for name in AGENTS if name not in enabled)
+    config = await session.get(CustomerConfig, COMPANY_ID)
+    if config is None:
+        config = CustomerConfig(customer_id=COMPANY_ID)
+        session.add(config)
+    config.description = DESCRIPTION
+    config.extra_instructions = EXTRA_INSTRUCTIONS
+    config.onboarding = {**(config.onboarding or {}), "business_type": "real_estate"}
+    config.company_api_mode = "mock"
+    config.company_api_dataset = REALTY_DATASET
+    config.company_api_guide = GUIDE
+    config.company_api_paths = list(RESOURCES)
+    config.company_api_write_paths = WRITE_PATHS
+    config.write_policy = WRITE_POLICY
+    config.embed_agent = "admin-assistant"
+    await ensure_admin_approval_policy(session, COMPANY_ID)
+    await session.commit()
+    await enable_customer_sources(session, COMPANY_ID, ["uploads"])
+    for key, (name, text) in DOCUMENTS.items():
+        item_id = f"sunset-demo-{key}"
+        if await session.get(UploadedItem, item_id) is not None:
+            continue
+        item = UploadedItem(
+            id=item_id, customer_id=COMPANY_ID, name=name, item_type="txt", text=text, created_at=utcnow()
+        )
+        session.add(item)
+        await session.commit()
+        indexed = await index_upload(gemini, session, item)
+        print(f"Uploaded {name}" + ("" if indexed else " (not indexed for meaning search)") + ".")
 
 
 if __name__ == "__main__":

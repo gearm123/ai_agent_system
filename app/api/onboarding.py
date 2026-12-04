@@ -37,6 +37,7 @@ from app.companies.keys import hash_key
 from app.staff.access import ensure_admin_approval_policy
 from app.staff.login import invite_token
 from app.staff.sessions import request_is_https
+from scripts.seed_demo_company import COMPANY_ID as DEMO_COMPANY_ID, seed_company
 
 router = APIRouter(prefix="/staff/onboarding", dependencies=[Depends(identify)])
 
@@ -172,6 +173,14 @@ async def create_company(body: BasicsIn, request: Request, session: AsyncSession
     _apply_basics(*await _company(session, company_id), body)
     await session.commit()
     return await _state(session, company_id)
+
+
+@router.post("/demo")
+async def reset_demo_company(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Create the sales demo company, or put its settings back. Safe to repeat."""
+    _platform_admin(request)
+    await seed_company(session, request.app.state.gemini)
+    return await _state(session, DEMO_COMPANY_ID)
 
 
 @router.get("/{company_id}")

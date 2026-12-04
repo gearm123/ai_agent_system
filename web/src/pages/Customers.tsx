@@ -9,10 +9,22 @@ export function Customers() {
   const [rows, setRows] = useState<Company[]>([]);
   const action = useAction();
   const [loaded, setLoaded] = useState(false);
-  useEffect(() => { action.run(async () => { setRows(await api<Company[]>("/staff/onboarding")); setLoaded(true); }); }, []);
+  const demo = useAction();
+  const load = async () => { setRows(await api<Company[]>("/staff/onboarding")); setLoaded(true); };
+  useEffect(() => { action.run(load); }, []);
+  function resetDemo() {
+    if (!window.confirm(t("demoConfirm"))) return;
+    demo.run(async () => {
+      await api("/staff/onboarding/demo", { method: "POST" });
+      action.run(load);
+    });
+  }
   return (
     <div className="cards">
       <button type="button" onClick={() => window.location.assign("/app/admin/setup?new=1")}>{t("suNew")}</button>
+      <button className="ghost" type="button" disabled={demo.busy} onClick={resetDemo}>{t(demo.busy ? "demoWorking" : "demoButton")}</button>
+      {demo.done ? <Toast kind="saved" text={t("demoDone")} /> : null}
+      {demo.error ? <Toast kind="error" text={`${t("demoFailed")}: ${demo.error}`} /> : null}
       {action.error ? <Toast kind="error" text={action.error} /> : null}
       {loaded && !rows.length ? <p className="empty">{t("noCustomers")}</p> : null}
       {rows.map((row) => {

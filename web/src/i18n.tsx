@@ -2,6 +2,11 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 
 const strings = {
   en: {
+    demoButton: "Create / reset demo company",
+    demoWorking: "Preparing the demo company…",
+    demoConfirm: "Create the Sunset Realty demo company, or reset it? Its name stays; its demo settings are put back and missing sample documents are added. Chats and users are kept.",
+    demoDone: "The demo company is ready.",
+    demoFailed: "The demo company could not be prepared",
     delete: "Delete",
     cancel: "Cancel",
     saving: "Saving…",
@@ -117,6 +122,11 @@ const strings = {
     suCopy: "Copy", suCopied: "Copied", suSynced: "Website synced", suWidget: "Widget", suApi: "Company API", suGoogle: "Google", suDocs: "Documents", suUsers: "Users", suNone: "Nothing configured yet",
   },
   he: {
+    demoButton: "יצירה / איפוס של חברת הדגמה",
+    demoWorking: "מכין את חברת ההדגמה…",
+    demoConfirm: "ליצור את חברת ההדגמה Sunset Realty, או לאפס אותה? שם החברה נשאר, הגדרות ההדגמה מוחזרות ומסמכי דוגמה חסרים מתווספים. שיחות ומשתמשים נשמרים.",
+    demoDone: "חברת ההדגמה מוכנה.",
+    demoFailed: "הכנת חברת ההדגמה נכשלה",
     delete: "מחיקה",
     cancel: "ביטול",
     saving: "שומר…",
