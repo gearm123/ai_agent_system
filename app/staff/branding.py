@@ -33,7 +33,7 @@ async def company_for_host(session: AsyncSession, host: str) -> tuple[Customer, 
 def branding_payload(company: Customer | None, config: CustomerConfig | None, settings) -> dict:
     branding = (config.branding if config else None) or {}
     colors = branding.get("colors") if isinstance(branding.get("colors"), dict) else {}
-    name = branding.get("name") or (company.name if company else settings.company_name)
+    name = branding.get("name") or (company.name if company else "")
     return {
         "company_id": company.id if company else "",
         "name": name,

@@ -242,6 +242,8 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     allowed_agents: Mapped[list] = mapped_column(JSON)
+    # The company a platform admin last switched to, reopened at the next sign-in.
+    last_company_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
 class Conversation(Base):

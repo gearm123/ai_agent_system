@@ -95,6 +95,17 @@ async def is_member(session: AsyncSession, customer_id: str, email: str | None) 
     return any(user.active and user.customer_id == customer_id and user.role != PLATFORM_ROLE for user in users)
 
 
+async def starting_company(session: AsyncSession, user: User) -> str | None:
+    """Where a platform admin lands: the last company selected, otherwise the first they belong to."""
+    if user.last_company_id and await session.get(Customer, user.last_company_id) is not None:
+        return user.last_company_id
+    companies = await session.execute(select(Customer.id).order_by(Customer.name))
+    for customer_id in companies.scalars().all():
+        if await is_member(session, customer_id, user_email(user)):
+            return customer_id
+    return None
+
+
 async def ensure_platform_admins(session: AsyncSession, settings: Settings) -> None:
     emails = [item.strip().lower() for item in (settings.platform_admin_emails or "").split(",") if item.strip()]
     for email in emails:

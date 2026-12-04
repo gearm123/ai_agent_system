@@ -3,6 +3,15 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api, Me } from "./api";
 import { useI18n } from "./i18n";
 
+export function CompanyPicker({ me }: { me: Me }) {
+  return (
+    <select value={me.company?.id || ""} onChange={(event) => { api("/auth/switch", { method: "POST", body: JSON.stringify({ company_id: event.target.value }) }).then(() => window.location.reload()); }}>
+      <option value="">Platform</option>
+      {me.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
+    </select>
+  );
+}
+
 export function Shell() {
   const { t, toggle } = useI18n();
   const navigate = useNavigate();
@@ -89,13 +98,8 @@ export function Shell() {
             {!me.sections.includes("admin") && me.sections.includes("reports") ? <NavLink to="/admin/changes">{t("changes")}</NavLink> : null}
             {me.dating_drafts ? <NavLink to="/drafts">{t("datingDrafts")}</NavLink> : null}
           </nav>
-          <span className="company-name">{me.company?.name || me.branding.name}</span>
-          {me.platform_admin ? (
-            <select value={me.company?.id || ""} onChange={(event) => { api("/auth/switch", { method: "POST", body: JSON.stringify({ company_id: event.target.value }) }).then(() => window.location.reload()); }}>
-              <option value="">Platform</option>
-              {me.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
-            </select>
-          ) : null}
+          <span className="company-name">{me.company?.name || (me.platform_admin ? "Platform" : me.branding.name)}</span>
+          {me.platform_admin ? <CompanyPicker me={me} /> : null}
           <div className="bell" ref={bellRef}>
             <button className="ghost" type="button" aria-expanded={showNotes} onClick={() => setShowNotes(!showNotes)}>{t("notifications")} {notes.unread ? `(${notes.unread})` : ""}</button>
             {showNotes ? (

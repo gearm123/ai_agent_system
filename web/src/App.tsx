@@ -1,5 +1,7 @@
-import { Navigate, Route, Routes, useParams } from "react-router-dom";
-import { Shell } from "./shell";
+import { Navigate, Route, Routes, useOutletContext, useParams } from "react-router-dom";
+import { Me } from "./api";
+import { useI18n } from "./i18n";
+import { CompanyPicker, Shell } from "./shell";
 import { SignIn } from "./pages/SignIn";
 import { Chat } from "./pages/Chat";
 import { Approvals } from "./pages/Approvals";
@@ -16,7 +18,7 @@ export function App() {
       <Route path="/embed/chat" element={<Embed />} />
       <Route element={<Shell />}>
         <Route index element={<Navigate to="/chat" replace />} />
-        <Route path="/chat" element={<Chat />} />
+        <Route path="/chat" element={<ChatRoute />} />
         <Route path="/approvals" element={<Approvals />} />
         <Route path="/approvals/:approvalId" element={<Approvals />} />
         <Route path="/inbox" element={<Inbox />} />
@@ -25,6 +27,18 @@ export function App() {
         <Route path="/admin/:page" element={<AdminRoute />} />
       </Route>
     </Routes>
+  );
+}
+
+function ChatRoute() {
+  const me = useOutletContext<Me>();
+  const { t } = useI18n();
+  if (!me.platform_admin || me.company) return <Chat />;
+  return (
+    <div className="cards">
+      <p className="empty">{t("chatNeedsCompany")}</p>
+      <CompanyPicker me={me} />
+    </div>
   );
 }
 

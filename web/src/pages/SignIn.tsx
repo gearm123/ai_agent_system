@@ -3,6 +3,24 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 
+type Consumed = { status: string; choice_token?: string; companies?: { company_id: string; name: string }[] };
+
+// A link works once, so it is checked once per page load, however often the effect runs.
+const checked = new Map<string, Promise<Consumed>>();
+
+function consume(token: string): Promise<Consumed> {
+  let result = checked.get(token);
+  if (!result) {
+    result = api<Consumed>("/auth/consume", { method: "POST", body: JSON.stringify({ token }) }).catch(async (error: Error) => {
+      // A used link in a browser that is already signed in goes straight to the app.
+      await api("/me").catch(() => { throw error; });
+      return { status: "signed_in" };
+    });
+    checked.set(token, result);
+  }
+  return result;
+}
+
 export function SignIn() {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -19,26 +37,31 @@ export function SignIn() {
       setOptions(branding as typeof options);
       if (branding.name) document.title = branding.name;
     }).catch(() => undefined);
-    const token = params.get("token");
-    if (token) {
-      api<{ status: string; choice_token?: string; companies?: { company_id: string; name: string }[] }>("/auth/consume", {
-        method: "POST",
-        body: JSON.stringify({ token }),
-      }).then((result) => {
-        if (result.status === "choose" && result.choice_token) {
-          setChoiceToken(result.choice_token);
-          setChoices(result.companies || []);
-          return;
-        }
-        navigate("/chat");
-      }).catch((error: Error) => setMessage(error.message));
-    }
+  }, []);
+
+  const token = params.get("token");
+  useEffect(() => {
+    if (!token) return;
+    let cancel = false;
+    consume(token).then((result) => {
+      if (cancel) return;
+      if (result.status === "choose" && result.choice_token) {
+        setChoiceToken(result.choice_token);
+        setChoices(result.companies || []);
+        return;
+      }
+      navigate("/chat", { replace: true });
+    }).catch((error: Error) => { if (!cancel) setMessage(error.message); });
+    return () => { cancel = true; };
+  }, [token]);
+
+  useEffect(() => {
     if (choiceToken) {
       api<{ companies: { company_id: string; name: string }[] }>(`/auth/choice?token=${encodeURIComponent(choiceToken)}`)
         .then((result) => setChoices(result.companies))
         .catch((error: Error) => setMessage(error.message));
     }
-  }, [choiceToken, navigate, params]);
+  }, [choiceToken]);
 
   function submit(event: FormEvent) {
     event.preventDefault();

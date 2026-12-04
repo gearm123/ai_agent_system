@@ -306,6 +306,9 @@ async def switch_company(
         raise HTTPException(status_code=400, detail="Choose a company from the staff app.")
     staff.customer_id = wanted or None
     actor.customer_id = wanted
+    user = await session.get(User, actor.user_id) if wanted else None
+    if user is not None:
+        user.last_company_id = wanted
     await session.commit()
     return await profile(session, request)
 

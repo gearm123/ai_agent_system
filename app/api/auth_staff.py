@@ -24,6 +24,7 @@ from app.staff.access import (
     accounts_for_login,
     company_choices,
     sections_for,
+    starting_company,
     user_email,
 )
 from app.staff.branding import branding_payload, company_for_host
@@ -161,7 +162,7 @@ def _signed_in(request: Request, body: dict, raw: str) -> JSONResponse:
 
 async def _open_for_user(session: AsyncSession, user: User, page_context: dict | None = None) -> tuple[str, str | None]:
     platform = user.role == PLATFORM_ROLE
-    customer_id = None if platform else user.customer_id
+    customer_id = await starting_company(session, user) if platform else user.customer_id
     raw = await open_staff_session(
         session,
         user_id=user.id,
@@ -177,8 +178,8 @@ async def begin_login(session: AsyncSession, request: Request, email: str):
     if not users:
         raise HTTPException(status_code=400, detail="No active account uses that email.")
     if len(users) == 1:
-        raw, _customer = await _open_for_user(session, users[0])
-        request.state.actor = _actor_for(users[0], users[0].customer_id if users[0].role != PLATFORM_ROLE else "")
+        raw, customer_id = await _open_for_user(session, users[0])
+        request.state.actor = _actor_for(users[0], customer_id)
         request.state.actor.platform_admin = users[0].role == PLATFORM_ROLE
         body = await profile(session, request)
         return _signed_in(request, body, raw)
@@ -244,8 +245,8 @@ async def consume(body: TokenIn, request: Request, session: AsyncSession = Depen
             user.name = invite.name
         user.email = invite.email
         await session.commit()
-        raw, _customer = await _open_for_user(session, user)
-        request.state.actor = _actor_for(user, user.customer_id)
+        raw, customer_id = await _open_for_user(session, user)
+        request.state.actor = _actor_for(user, customer_id)
         return _signed_in(request, await profile(session, request), raw)
     return await begin_login(session, request, row.email)
 
@@ -281,8 +282,8 @@ async def choose(body: ChoiceIn, request: Request, session: AsyncSession = Depen
             picked = user
     if picked is None:
         raise HTTPException(status_code=404, detail="That company is not available for this email.")
-    raw, _customer = await _open_for_user(session, picked)
-    request.state.actor = _actor_for(picked, picked.customer_id if picked.role != PLATFORM_ROLE else "")
+    raw, customer_id = await _open_for_user(session, picked)
+    request.state.actor = _actor_for(picked, customer_id)
     return _signed_in(request, await profile(session, request), raw)
 
 
