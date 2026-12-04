@@ -94,7 +94,8 @@ async def test_without_smtp_nothing_is_queued(api, sent):
     widget = await client.post(
         "/public/widgets/wk_test/email-code", headers={"Origin": "http://test"}, json={"email": "buyer@example.com"}
     )
-    assert staff.status_code == widget.status_code == 400
+    assert staff.status_code == 200  # the staff answer never differs; see test_signin_privacy
+    assert widget.status_code == 400
     assert await _jobs(factory) == []
 
 

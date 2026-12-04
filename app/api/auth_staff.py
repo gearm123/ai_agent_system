@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from urllib.parse import urlencode
 
@@ -52,6 +53,11 @@ from app.staff.sessions import (
 from app.widgets.limits import RateLimiter
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+LINK_ANSWER = {"status": "sent"}
+LINKS_PER_EMAIL = 3  # in 15 minutes
+LINKS_PER_IP = 10  # in an hour
 
 
 class EmailIn(BaseModel):
@@ -82,6 +88,13 @@ def _limiter(request: Request) -> RateLimiter:
         limiter = RateLimiter()
         request.app.state.staff_limiter = limiter
     return limiter
+
+
+def _client_ip(request: Request) -> str:
+    """The visitor's address. On Render the connection comes from its proxy, which passes the address in a header."""
+    forwarded = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for") or ""
+    address = forwarded.split(",")[0].strip()
+    return address or (request.client.host if request.client else "") or "unknown"
 
 
 def _origin(request: Request) -> str:
@@ -203,11 +216,15 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
     email = body.email.strip().lower()
     if "@" not in email:
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
-    if not _limiter(request).allow("staff-link:" + email, 5, 3600):
-        raise HTTPException(status_code=429, detail="Too many sign-in links were requested.")
+    # Every outcome below answers the same, so the response never tells whether an account exists.
+    limiter = _limiter(request)
+    if not limiter.allow("staff-link-ip:" + _client_ip(request), LINKS_PER_IP, 3600):
+        return LINK_ANSWER
+    if not limiter.allow("staff-link:" + email, LINKS_PER_EMAIL, 15 * 60):
+        return LINK_ANSWER
     users = await accounts_for_login(session, email)
     if not users:
-        raise HTTPException(status_code=400, detail="No active account uses that email.")
+        return LINK_ANSWER
     raw = await issue_token(session, purpose="magic", email=email, minutes=MAGIC_MINUTES)
     url = _origin(request) + "/app/sign-in?token=" + raw
     company_id = next((user.customer_id for user in users if user.customer_id), None)
@@ -216,7 +233,8 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
     if company_id and overlay(bound, await load_company(session, bound, company_id)).smtp_configured:
         sender_id = company_id
     elif not bound.smtp_configured:
-        raise HTTPException(status_code=400, detail="Email sign-in is not configured.")
+        logger.warning("A sign-in link was not sent: email is not configured.")
+        return LINK_ANSWER
     await enqueue_signin_email(
         session,
         bound,
@@ -225,7 +243,7 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
         body=f"Sign in:\n{url}\n\nThis link expires in 15 minutes and works once.",
         company_id=sender_id,
     )
-    return {"status": "sent"}
+    return LINK_ANSWER
 
 
 @router.post("/auth/consume")

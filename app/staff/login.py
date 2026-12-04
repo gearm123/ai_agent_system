@@ -9,7 +9,7 @@ import secrets
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies.keys import hash_key
@@ -83,9 +83,14 @@ async def take_token(session: AsyncSession, raw: str, purpose: str) -> StaffLogi
         expires = expires.replace(tzinfo=timezone.utc)
     if expires < utcnow():
         return None
-    row.used_at = utcnow()
+    # Conditional, so two requests arriving together cannot both use it.
+    claimed = await session.execute(
+        update(StaffLoginToken)
+        .where(StaffLoginToken.id == row.id, StaffLoginToken.used_at.is_(None))
+        .values(used_at=utcnow())
+    )
     await session.commit()
-    return row
+    return row if claimed.rowcount == 1 else None
 
 
 def sign_employee(secret: str, *, company_id: str, email: str, user_id: str, exp: int) -> str:

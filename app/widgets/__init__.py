@@ -9,7 +9,7 @@ import secrets
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies.keys import hash_key
@@ -291,6 +291,10 @@ async def take_login_code(session: AsyncSession, widget: Widget, email: str, cod
         row.attempts += 1
         await session.commit()
         return False
-    await session.delete(row)
+    claimed = await session.execute(delete(EmailLoginCode).where(EmailLoginCode.id == row.id))
+    # Earlier codes for this address go too, so using the newest does not bring an older one back.
+    await session.execute(
+        delete(EmailLoginCode).where(EmailLoginCode.widget_id == widget.id, EmailLoginCode.email == email)
+    )
     await session.commit()
-    return True
+    return claimed.rowcount == 1
