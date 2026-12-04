@@ -42,6 +42,12 @@ def message_asks_for_a_person(text: str) -> bool:
     return False
 
 
+def contact_line(contact: dict | None) -> str:
+    """The visitor's details as one line, for notifications."""
+    parts = [(label, str((contact or {}).get(key) or "").strip()) for label, key in (("Visitor", "name"), ("Contact", "contact"))]
+    return " · ".join(f"{label}: {value}" for label, value in parts if value)
+
+
 def delivery_channels(settings: Settings) -> list[str]:
     channels = ["in_app"]
     if lead_mail_settings(settings) is not None:
@@ -107,9 +113,16 @@ async def pass_to_team(
     summary: str,
     settings: Settings,
     run_id: str | None = None,
+    contact: dict | None = None,
 ) -> None:
     """Mark the thread for a person, record the event, and notify support."""
+    if contact:
+        conversation.escalation_contact = {**contact, "follow_up": False, "delivered": True}
     if conversation.handled_by == "human":
+        if contact:
+            await record_event(session, conversation, contact_line(contact), run_id=run_id)
+            await session.commit()
+            await notify_waiting_staff(session, conversation, contact_line(contact), settings)
         return
     conversation.handled_by = "human"
     conversation.assigned_to = None
@@ -130,6 +143,7 @@ async def pass_to_team(
         {
             "reason": conversation.escalation_reason or "",
             "summary": conversation.escalation_summary or "",
+            "contact": contact_line(conversation.escalation_contact),
             "subject": "A customer needs a person",
         },
         settings,
@@ -243,6 +257,7 @@ async def remind_unclaimed_handoffs(session: AsyncSession, settings: Settings) -
             "reason": conversation.escalation_reason or "",
             "summary": conversation.escalation_summary or "",
             "waiting": waiting,
+            "contact": contact_line(conversation.escalation_contact),
             "subject": "A customer is still waiting",
         }
         if age > UNCLAIMED_GIVE_UP_AFTER or age < UNCLAIMED_SUPPORT_AFTER:

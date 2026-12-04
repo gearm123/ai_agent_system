@@ -35,6 +35,7 @@ from app.core.run_log import (
     request_document,
     response_facts,
 )
+from app.core.handoff_claims import NUDGE as HANDOFF_NUDGE, claims_handoff, honest_reply
 from app.core.handoff import (
     HANDOFF_REPLY,
     message_asks_for_a_person,
@@ -108,6 +109,14 @@ active_runs: set[str] = set()  # runs executing in this process; a row left "run
 
 class _Stopped(Exception):
     """The user asked this run to stop."""
+
+
+async def _team_was_told(session: AsyncSession, conversation) -> bool:
+    """A handoff on this conversation reached the team."""
+    await session.refresh(conversation)
+    if conversation.handled_by == "human":
+        return True
+    return conversation.escalated_at is not None and (conversation.escalation_contact or {}).get("delivered", True)
 
 
 async def _stop_requested(session: AsyncSession, run_id: str) -> bool:
@@ -266,6 +275,9 @@ async def run_agent(
             single_reply = agent.name == "dating-coach"
             held = ""  # its text that came with tool calls, not shown yet
             nudge: str | None = None
+            # A customer must never be told the team has their request when it does not.
+            guard_claims = trigger != "delegation" and "escalate_to_human" in tool_names and not speaker
+            claim_retried = False
             looked = False
             used_tools = False
             weak_search = False
@@ -505,6 +517,8 @@ async def run_agent(
                         str(item.content.get("text") or "") for item in neutral if item.type == "text"
                     ).strip()
                     reply = strip_reply(reply) if reply else _BUDGET_FALLBACK
+                    if guard_claims and claims_handoff(reply) and not await _team_was_told(session, conversation):
+                        reply = honest_reply(reply)
                     plain = reply
                     reply = _with_coverage(plain, coverage)
                     if reply != plain:
@@ -533,6 +547,14 @@ async def run_agent(
                     if calls:  # text sent with a tool call arrives as an aside
                         asides = [str(item.content.get("text") or "").strip() for item in neutral if item.type == "aside"]
                         held = _texting(next((part for part in reversed(asides) if part), held))
+                false_claim = (
+                    guard_claims
+                    and bool(reply)
+                    and claims_handoff(reply)
+                    and not await _team_was_told(session, conversation)
+                )
+                continue_claim = false_claim and not calls and not claim_retried and step + 1 < agent.max_steps
+                blocked = false_claim and not calls and not continue_claim
                 continue_promise = (
                     not calls
                     and bool(reply)
@@ -622,11 +644,11 @@ async def run_agent(
                     and step + 1 < agent.max_steps
                     and (_claims_absence(reply) or _WEBSITE_ABSENCE.search(reply) is not None)
                 )
-                extra = not single_reply and (
+                extra = continue_claim or (not blocked and not single_reply and (
                     continue_promise or continue_absence or continue_hebrew or continue_lookup or continue_find
                     or continue_which or continue_website
-                )
-                notice = "" if extra or calls or not reply else _coverage_notice(coverage)
+                ))
+                notice = "" if extra or blocked or calls or not reply else _coverage_notice(coverage)
                 if notice:
                     await event("partial_read", {"text": notice})
                     reply = f"{reply}\n\n{notice}".strip()
@@ -634,7 +656,7 @@ async def run_agent(
                 for item in neutral:
                     if item.type == "text" and not str(item.content.get("text") or "").strip():
                         continue
-                    if item.type == "text" and (extra or notice or single_reply):
+                    if item.type == "text" and (extra or notice or single_reply or false_claim):
                         continue
                     content = item.content
                     if item.type == "text":
@@ -647,7 +669,7 @@ async def run_agent(
                         type=item.type,
                         content=content,
                     )
-                if extra:
+                if extra or false_claim:  # kept for the record, never shown
                     for item in neutral:
                         if item.type != "text" or not str(item.content.get("text") or "").strip():
                             continue
@@ -659,7 +681,17 @@ async def run_agent(
                             type="aside",
                             content=item.content,
                         )
-                    if continue_promise:
+                if blocked:
+                    reply = honest_reply(reply)
+                    await _visible(session, conversation.id, run.id, reply)
+                    await event("handoff_claim_blocked", {})
+                    await event("final_reply", {"source": "handoff_guard", "call_number": final_call})
+                    break
+                if extra:
+                    if continue_claim:
+                        pending_trigger = "handoff_claim"
+                        nudge_text = nudge = HANDOFF_NUDGE
+                    elif continue_promise:
                         follow_up = _announced_action(reply)
                         pending_trigger = "offer" if _is_offer(reply) else "announced_action"
                         nudge_text = f"You said you would do {follow_up}. Do it now, or give your final answer."
@@ -697,7 +729,10 @@ async def run_agent(
                         nudge_text = "Search your connected sources before answering."
                         nudge = nudge_text
                     await event("extra_call", {"trigger": pending_trigger, "system_note": nudge_text})
-                    extended = True
+                    if continue_claim:
+                        claim_retried = True
+                    else:
+                        extended = True
                 elif notice and reply:
                     await _visible(session, conversation.id, run.id, reply)
                 elif single_reply and reply and not calls:

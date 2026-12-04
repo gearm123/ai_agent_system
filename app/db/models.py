@@ -270,6 +270,8 @@ class Conversation(Base):
     assigned_to: Mapped[str | None] = mapped_column(String(200), nullable=True)
     escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     escalation_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # name and contact the visitor gave; follow_up lists it in the Inbox while the agent keeps the chat
+    escalation_contact: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     parent_conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey("conversations.id"), nullable=True

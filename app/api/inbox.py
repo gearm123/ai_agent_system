@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.conversations import _readable
@@ -38,12 +38,17 @@ async def inbox(
         select(Conversation)
         .where(
             Conversation.customer_id == actor.customer_id,
-            Conversation.handled_by == "human",
+            or_(
+                Conversation.handled_by == "human",
+                and_(Conversation.handled_by == "agent", Conversation.escalation_contact.is_not(None)),
+            ),
         )
         .order_by(Conversation.escalated_at.asc())
     )
     rows = []
     for conversation in result.scalars():
+        if conversation.handled_by != "human" and not _follow_up(conversation):
+            continue
         rows.append(
             InboxItem(
                 id=conversation.id,
@@ -52,6 +57,7 @@ async def inbox(
                 title=conversation.title,
                 escalation_reason=conversation.escalation_reason,
                 escalation_summary=conversation.escalation_summary,
+                escalation_contact=conversation.escalation_contact,
                 escalated_at=conversation.escalated_at,
                 waiting_seconds=waiting_seconds(conversation.escalated_at),
                 assigned_to=conversation.assigned_to,
@@ -138,6 +144,7 @@ async def return_to_agent(
     actor = require_actor(request.state.actor)
     await _staff(session, actor)
     conversation = await _team_conversation(session, actor, conversation_id)
+    _settle(conversation)
     conversation.handled_by = "agent"
     conversation.assigned_to = None
     await record_event(session, conversation, "Returned to the agent.")
@@ -153,7 +160,14 @@ async def close_conversation(
 ) -> ConversationOut:
     actor = require_actor(request.state.actor)
     await _staff(session, actor)
+    conversation = await _readable(session, actor, conversation_id)
+    if _follow_up(conversation):  # done with the request; the visitor's chat stays open with the agent
+        _settle(conversation)
+        await record_event(session, conversation, "Contact request closed by the team.")
+        await session.refresh(conversation)
+        return ConversationOut.model_validate(conversation, from_attributes=True)
     conversation = await _team_conversation(session, actor, conversation_id)
+    _settle(conversation)
     conversation.handled_by = "closed"
     await record_event(session, conversation, "Closed by the team.")
     await session.refresh(conversation)
@@ -240,6 +254,16 @@ async def suggest_reply(
     except Exception as exc:
         raise HTTPException(status_code=400, detail="A suggestion could not be drafted.") from exc
     return {"text": result.reply}
+
+
+def _follow_up(conversation: Conversation) -> bool:
+    """A contact request waiting in the Inbox while the agent keeps the chat."""
+    return conversation.handled_by == "agent" and bool((conversation.escalation_contact or {}).get("follow_up"))
+
+
+def _settle(conversation: Conversation) -> None:
+    if conversation.escalation_contact:
+        conversation.escalation_contact = {**conversation.escalation_contact, "follow_up": False}
 
 
 async def _team_conversation(session: AsyncSession, actor, conversation_id: str) -> Conversation:

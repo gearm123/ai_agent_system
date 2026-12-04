@@ -6,7 +6,9 @@ import { Markdown } from "../Markdown";
 import { ChangesCard } from "./Chat";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 
+interface Visitor { name?: string; contact?: string }
 interface Item {
+  escalation_contact?: Visitor | null;
   id: string;
   title: string | null;
   agent_name: string;
@@ -22,11 +24,18 @@ interface Line {
   content: { text?: string; author_name?: string };
 }
 interface Detail {
+  escalation_contact?: Visitor | null;
+  handled_by?: string;
   id: string;
   title: string | null;
   agent_name: string;
   escalation_summary: string | null;
   messages: Line[];
+}
+
+function ContactLine({ visitor }: { visitor?: Visitor | null }) {
+  if (!visitor?.name && !visitor?.contact) return null;
+  return <div><bdi>{visitor.name}</bdi>{visitor.name && visitor.contact ? " · " : ""}<bdi dir="ltr">{visitor.contact}</bdi></div>;
 }
 
 const LABELS = { en: { visitor: "Visitor", internal: "Internal" }, he: { visitor: "מבקר", internal: "פנימי" } };
@@ -160,6 +169,7 @@ export function Inbox() {
         {rows.map((row) => (
           <button className={current?.id === row.id ? "queue-row active" : "queue-row"} key={row.id} type="button" onClick={() => open(row.id)}>
             <strong>{row.title || row.agent_name}</strong>
+            <ContactLine visitor={row.escalation_contact} />
             <div>{t("waiting")} {Math.round((row.waiting_seconds || 0) / 60)}m</div>
           </button>
         ))}
@@ -177,6 +187,7 @@ export function Inbox() {
                 <ActionButton className="danger" success={t("done")} action={() => press(`/conversations/${current.id}/close`)}>{t("close")}</ActionButton>
               </div>
             </div>
+            {current.escalation_contact ? <div className="banner"><ContactLine visitor={current.escalation_contact} /></div> : null}
             {current.escalation_summary ? <div className="banner" dir="auto">{current.escalation_summary}</div> : null}
             <div className="messages">
               {lines.map((message) => {

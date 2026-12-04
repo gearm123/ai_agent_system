@@ -10,10 +10,10 @@ TEMPLATES = {
     "reminder_due": "Reminder: {text}",
     "agent_reply": "{text}",
     "plain": "{text}",
-    "escalation": "A customer needs a person. {reason} {summary}",
+    "escalation": "A customer needs a person. {reason} {summary}\n{contact}",
     "handoff_message": "New message while the team has this conversation: {text}",
-    "escalation_unclaimed": "Still waiting for a person ({waiting}). {reason} {summary}",
-    "escalation_managers": "Unclaimed for 30 minutes. {reason} {summary}",
+    "escalation_unclaimed": "Still waiting for a person ({waiting}). {reason} {summary}\n{contact}",
+    "escalation_managers": "Unclaimed for 30 minutes. {reason} {summary}\n{contact}",
     "connection_needs_reconnect": "Reconnect {platform}. The saved sign-in was rejected.",
 }
 

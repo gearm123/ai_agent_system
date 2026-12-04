@@ -82,6 +82,7 @@ class ConversationOut(BaseModel):
     assigned_to: str | None = None
     escalation_reason: str | None = None
     escalation_summary: str | None = None
+    escalation_contact: dict | None = None
     escalated_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
@@ -94,6 +95,7 @@ class InboxItem(BaseModel):
     title: str | None
     escalation_reason: str | None
     escalation_summary: str | None
+    escalation_contact: dict | None = None
     escalated_at: datetime | None
     waiting_seconds: int
     assigned_to: str | None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from app.channels.adapters import ChannelNotConfigured, send_email
@@ -14,12 +15,17 @@ from app.db.repositories import get_conversation
 from app.tools.email_tools import email_send
 
 
+logger = logging.getLogger(__name__)
+
+
 def register(registry: Registry) -> None:
     registry.register(ToolSpec(
         name="escalate_to_human",
         description=(
             "Use it when the user asks for a person, when you can't find the answer or can't help "
-            "after trying, or for complaints, refunds and sensitive issues."
+            "after trying, or for complaints, refunds and sensitive issues. When the visitor gives a name, "
+            "phone or email so that someone can contact them, call it with those details. Never say the "
+            "request or the details were passed on unless this tool succeeded."
         ),
         parameters={
             "type": "object",
@@ -29,8 +35,8 @@ def register(registry: Registry) -> None:
                     "type": "string",
                     "description": "What the customer asked and what you already tried.",
                 },
-                "visitor_name": {"type": "string", "description": "The visitor's name, when this chat needs it."},
-                "visitor_contact": {"type": "string", "description": "The visitor's phone or email, when this chat needs it."},
+                "visitor_name": {"type": "string", "description": "The visitor's name, whenever they gave it."},
+                "visitor_contact": {"type": "string", "description": "The visitor's phone or email, whenever they gave it."},
             },
             "required": ["reason", "summary"],
         },
@@ -52,9 +58,11 @@ async def escalate_to_human(
     widget = await _widget_of(ctx, conversation)
     if widget is not None and widget.handoff_mode == "notify" and widget.handoff_email.strip():
         return await _notify(ctx, conversation, widget, reason, summary, visitor_name, visitor_contact)
+    name, contact = await _visitor(ctx, conversation, visitor_name, visitor_contact)
     await pass_to_team(
         ctx.session,
         conversation,
+        contact={"name": name, "contact": contact} if name or contact else None,
         reason=(reason or "").strip() or "the assistant could not help",
         summary=(summary or "").strip(),
         settings=ctx.settings,
@@ -75,6 +83,15 @@ def _reachable(value: str) -> bool:
     return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", text) or len(re.sub(r"\D", "", text)) >= 7)
 
 
+async def _visitor(ctx: ToolContext, conversation: Conversation, name: str, contact: str) -> tuple[str, str]:
+    """The details the visitor gave, else those of a signed-in customer."""
+    known = await ctx.session.get(Contact, conversation.contact_id) if conversation.contact_id else None
+    signed = known is not None and not known.is_guest
+    name = (name or "").strip() or ((known.name or "") if signed else "")
+    contact = (contact or "").strip() or ((known.email or "") if signed else "")
+    return name.strip(), contact.strip()
+
+
 async def _notify(
     ctx: ToolContext,
     conversation: Conversation,
@@ -84,18 +101,15 @@ async def _notify(
     visitor_name: str,
     visitor_contact: str,
 ) -> dict:
-    """Tell a person by email. The agent keeps the conversation."""
-    known = await ctx.session.get(Contact, conversation.contact_id) if conversation.contact_id else None
-    signed = known is not None and not known.is_guest
-    name = (visitor_name or "").strip() or (known.name if signed else "")
-    contact = (visitor_contact or "").strip() or ((known.email or "") if signed else "")
-    if not name.strip() or not _reachable(contact):
+    """List it in the Inbox and tell a person by email. The agent keeps the conversation."""
+    name, contact = await _visitor(ctx, conversation, visitor_name, visitor_contact)
+    if not name or not _reachable(contact):
         return {"error": "Ask the visitor for their name and a phone number or email first, then call escalate_to_human again with visitor_name and visitor_contact."}
     reason = (reason or "").strip() or "the assistant could not help"
     link = f"{ctx.settings.public_base_url.rstrip('/')}/app/inbox?conversation={conversation.id}"
     subject = "A website visitor needs a representative"
     body = (
-        f"Visitor: {name.strip()}\nContact: {contact}\nReason: {reason}\n"
+        f"Visitor: {name}\nContact: {contact}\nReason: {reason}\n"
         f"Summary: {(summary or '').strip()}\nConversation: {link}"
     )
     try:
@@ -109,13 +123,18 @@ async def _notify(
         sent = {"error": "No way to send email is set up."}
     except Exception as exc:
         sent = {"error": f"Email send failed: {exc}"}
-    if "error" in sent:
-        return {"error": "The team could not be notified. Apologize and ask the visitor to try again later."}
+    delivered = "error" not in sent
+    # Stored whether or not the email left, so the lead is never lost.
     conversation.escalation_reason = reason
-    conversation.escalation_summary = f"{name.strip()} ({contact}): {(summary or '').strip()}"
+    conversation.escalation_summary = f"{name} ({contact}): {(summary or '').strip()}"
+    conversation.escalation_contact = {"name": name, "contact": contact, "follow_up": True, "delivered": delivered}
     conversation.escalated_at = utcnow()
-    await record_event(ctx.session, conversation, f"Notified the team: {reason}", run_id=ctx.run_id)
+    event = f"Notified the team: {reason}" if delivered else f"The handoff email could not be sent: {sent['error']}"
+    await record_event(ctx.session, conversation, event, run_id=ctx.run_id)
     await ctx.session.commit()
+    if not delivered:
+        logger.warning("Handoff email failed for company %s: %s", conversation.customer_id, sent["error"])
+        return {"error": "The team could not be notified. Apologize and ask the visitor to try again later."}
     return {
         "status": "notified",
         "note": f"Tell the visitor, in your own words, that a representative will contact them soon (for example: \"{NOTIFY_REPLY}\"). Do not promise a time.",
