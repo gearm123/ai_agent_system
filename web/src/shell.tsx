@@ -91,7 +91,7 @@ export function Shell() {
           </nav>
           <span className="company-name">{me.company?.name || me.branding.name}</span>
           {me.platform_admin ? (
-            <select value={me.company?.id || ""} onChange={(event) => { if (!event.target.value) return; api("/auth/switch", { method: "POST", body: JSON.stringify({ company_id: event.target.value }) }).then(() => window.location.reload()); }}>
+            <select value={me.company?.id || ""} onChange={(event) => { api("/auth/switch", { method: "POST", body: JSON.stringify({ company_id: event.target.value }) }).then(() => window.location.reload()); }}>
               <option value="">Platform</option>
               {me.companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
             </select>

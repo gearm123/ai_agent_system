@@ -160,7 +160,7 @@ class CompanyIn(BaseModel):
 
 
 class SwitchIn(BaseModel):
-    company_id: str = Field(min_length=1)
+    company_id: str  # empty: back to the platform view, with no company selected
 
 
 class SettingsIn(BaseModel):
@@ -296,14 +296,14 @@ async def switch_company(
     actor = require_actor(request.state.actor)
     if not actor.platform_admin:
         raise HTTPException(status_code=403, detail="Platform admin role is required.")
-    company = await session.get(Customer, body.company_id.strip())
-    if company is None:
+    wanted = body.company_id.strip()
+    if wanted and await session.get(Customer, wanted) is None:
         raise HTTPException(status_code=404, detail="Customer not found.")
     staff = request.state.staff_session
     if staff is None:
         raise HTTPException(status_code=400, detail="Choose a company from the staff app.")
-    staff.customer_id = company.id
-    actor.customer_id = company.id
+    staff.customer_id = wanted or None
+    actor.customer_id = wanted
     await session.commit()
     return await profile(session, request)
 

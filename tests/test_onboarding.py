@@ -121,3 +121,20 @@ async def test_the_setup_endpoints_are_for_platform_admins(api):
         ("GET", f"{URL}/uploads", None), ("POST", f"{URL}/website", {"url": "https://x.example"}),
     ):
         assert (await client.request(method, path, headers=admin, json=body)).status_code == 403, path
+
+
+@pytest.mark.asyncio
+async def test_a_platform_admin_sees_every_company_and_can_return_to_the_platform_view(api):
+    client, application = api
+    root = await _created(client, application)
+    assert (await client.post("/staff/onboarding", headers=root, json=NEW)).status_code == 200
+    for wanted in ("noa-bakery", "", "noa-bakery-2", ""):
+        assert (await client.post("/auth/switch", headers=root, json={"company_id": wanted})).status_code == 200
+        me = (await client.get("/me", headers=root)).json()
+        assert me["platform_admin"] and "admin" in me["sections"]
+        assert (me["company"] or {}).get("id", "") == wanted
+        assert {"noa-bakery", "noa-bakery-2"} <= {row["id"] for row in me["companies"]}
+    assert (await client.post("/auth/switch", headers=root, json={"company_id": "nope"})).status_code == 404
+    admin = await _session(application, "ada", "admin", "noa-bakery")
+    assert (await client.get("/me", headers=admin)).json()["companies"] == []
+    assert (await client.post("/auth/switch", headers=admin, json={"company_id": ""})).status_code == 403
