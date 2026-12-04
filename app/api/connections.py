@@ -167,7 +167,7 @@ def _return_page(secret: str, state: str | None, platform: str) -> str:
         wanted = read_state(secret, state or "", platform=platform).get("return_to")
     except ValueError:
         wanted = ""
-    return "/app/admin/onboard" if wanted == "onboard" else "/app/admin/sources"
+    return "/app/admin/setup" if wanted == "setup" else "/app/admin/sources"
 
 
 async def _require_customer(session: AsyncSession, customer_id: str) -> Customer:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -24,7 +25,9 @@ from app.core.change_history import change_history
 from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
-from app.core.write_paths import WritePath
+from app.connectors import get_company_api
+from app.core.permissions import path_allowed
+from app.core.write_paths import WritePath, unclear_path
 from app.core.write_policy import WritePolicy, parse_policy
 from app.db.models import (
     AgentRun,
@@ -176,7 +179,7 @@ class SettingsIn(BaseModel):
 
 
 class ConnectIn(BaseModel):
-    return_to: Literal["", "onboard"] = ""  # the page to come back to after the consent screen
+    return_to: Literal["", "setup"] = ""  # the page to come back to after the consent screen
 
 
 class FoldersIn(BaseModel):
@@ -1776,6 +1779,35 @@ async def staff_settings_save(
     await save_company_config(session, request.app.state.settings, actor.customer_id, values, secrets)
     await ensure_embed_secret(session, request.app.state.settings, actor.customer_id)
     return await staff_settings(request, session)
+
+
+class ApiTestIn(BaseModel):
+    path: str = Field(min_length=1, max_length=500)
+
+
+@router.post("/staff/company-api/test")
+async def staff_company_api_test(
+    body: ApiTestIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """One GET on an allowed path with the company's saved settings. Only whether it worked comes back."""
+    actor, _user = await _ready(request, session, "admin")
+    if not actor.customer_id:
+        raise HTTPException(status_code=400, detail="Choose a company.")
+    company = await load_company(session, request.app.state.settings, actor.customer_id)
+    bound = overlay(request.app.state.settings, company)
+    path = body.path.strip()
+    scope = SimpleNamespace(permissions=SimpleNamespace(company_api_paths=[]), settings=bound)
+    if not path.startswith("/") or unclear_path(path) or not path_allowed(scope, path):
+        raise HTTPException(status_code=400, detail="Choose a path under one of the allowed paths.")
+    mode = bound.company_api_mode.strip().lower()
+    try:
+        answer = await asyncio.wait_for(get_company_api(bound).request("GET", path), timeout=bound.tool_timeout_seconds)
+    except Exception as exc:
+        return {"ok": False, "mode": mode, "detail": f"The company API could not be reached ({type(exc).__name__})."}
+    failed = isinstance(answer, dict) and "error" in answer
+    return {"ok": not failed, "mode": mode, "detail": str(answer["error"])[:200] if failed else ""}
 
 
 @router.post("/staff/settings/embed-secret")

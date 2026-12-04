@@ -5,7 +5,9 @@ import { useI18n } from "../i18n";
 import { WritePolicy } from "./WritePolicy";
 import { CompanyData } from "./CompanyData";
 import { ChangeHistory } from "./ChangeHistory";
-import { Onboard } from "./Onboard";
+import { Customers } from "./Customers";
+import { Setup } from "./Setup";
+import { EMBED_PHP, EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
 
 export function Admin({ page }: { page: string }) {
   const { t } = useI18n();
@@ -14,7 +16,7 @@ export function Admin({ page }: { page: string }) {
   // A manager has no admin section, only the change history.
   const tabs = me.sections.includes("admin") ? ["users", "agents", "sources", "policies", "schedules", "widgets", "settings"] : [];
   if (me.sections.includes("reports")) tabs.push("changes");
-  if (me.platform_admin) tabs.push("companies", "onboard");
+  if (me.platform_admin) tabs.push("customers");
   useEffect(() => {
     const load = () => api<{ running: boolean }>("/staff/worker").then((result) => setWorker(result.running)).catch(() => undefined);
     load();
@@ -29,7 +31,8 @@ export function Admin({ page }: { page: string }) {
         {tabs.map((name) => <NavLink key={name} to={"/admin/" + name}>{t(name as "users")}</NavLink>)}
       </div>
       {page === "changes" ? <ChangeHistory /> : null}
-      {page === "onboard" && me.platform_admin ? <Onboard me={me} /> : null}
+      {page === "customers" && me.platform_admin ? <Customers /> : null}
+      {page === "setup" && me.platform_admin ? <Setup me={me} /> : null}
       {page === "users" ? <Users /> : null}
       {page === "agents" ? <Agents /> : null}
       {page === "sources" ? <Sources /> : null}
@@ -39,7 +42,6 @@ export function Admin({ page }: { page: string }) {
       {page === "settings" ? <Settings /> : null}
       {page === "settings" && (me.user.role === "admin" || me.platform_admin) ? <WritePolicy /> : null}
       {page === "settings" && me.company && (me.user.role === "admin" || me.platform_admin) ? <CompanyData company={me.company} platform={me.platform_admin} /> : null}
-      {page === "companies" ? <Companies /> : null}
     </div>
   );
 }
@@ -624,43 +626,6 @@ function Settings() {
   );
 }
 
-const EMBED_SCRIPT = `<script src="${window.location.origin}/admin-embed.js" data-token-url="/api/assistant-token" async></script>`;
-const EMBED_NODE = `const crypto = require("crypto");
-const b64 = (buf) => Buffer.from(buf).toString("base64url");
-app.get("/api/assistant-token", (req, res) => {
-  const body = b64(JSON.stringify({
-    company_id: "YOUR_COMPANY_ID",
-    email: req.user.email,
-    exp: Math.floor(Date.now() / 1000) + 600,
-  }));
-  const sig = b64(crypto.createHmac("sha256", process.env.EMBED_SECRET).update(body).digest());
-  res.json({ token: body + "." + sig });
-});`;
-const EMBED_PYTHON = `import base64, hashlib, hmac, json, os, time
-
-def b64(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
-
-@app.get("/api/assistant-token")
-def assistant_token(user=Depends(current_user)):
-    body = b64(json.dumps({
-        "company_id": "YOUR_COMPANY_ID",
-        "email": user.email,
-        "exp": int(time.time()) + 600,
-    }).encode())
-    sig = b64(hmac.new(os.environ["EMBED_SECRET"].encode(), body.encode(), hashlib.sha256).digest())
-    return {"token": body + "." + sig}`;
-const EMBED_PHP = `<?php
-function b64($raw) { return rtrim(strtr(base64_encode($raw), '+/', '-_'), '='); }
-$body = b64(json_encode([
-    'company_id' => 'YOUR_COMPANY_ID',
-    'email' => $currentUser->email,
-    'exp' => time() + 600,
-]));
-$sig = b64(hash_hmac('sha256', $body, getenv('EMBED_SECRET'), true));
-header('Content-Type: application/json');
-echo json_encode(['token' => $body . '.' . $sig]);`;
-
 function EmbedDocs() {
   return (
     <section>
@@ -669,53 +634,11 @@ function EmbedDocs() {
       <textarea rows={2} readOnly aria-label="Embed script" value={EMBED_SCRIPT} />
       <p>Your server must answer the token URL for the signed-in user with JSON {"{ \"token\": \"...\" }"}. The token is base64url(JSON with company_id, email and exp, at most 15 minutes ahead), a dot, then base64url(HMAC-SHA256 of that body using your embed secret). Keep the secret on your server. Add your app's address to the embed origins above.</p>
       <h4>Node</h4>
-      <textarea rows={12} readOnly aria-label="Node example" value={EMBED_NODE} />
+      <textarea rows={12} readOnly aria-label="Node example" value={embedNode("YOUR_COMPANY_ID")} />
       <h4>Python</h4>
-      <textarea rows={14} readOnly aria-label="Python example" value={EMBED_PYTHON} />
+      <textarea rows={14} readOnly aria-label="Python example" value={embedPython("YOUR_COMPANY_ID")} />
       <h4>PHP</h4>
       <textarea rows={11} readOnly aria-label="PHP example" value={EMBED_PHP} />
     </section>
-  );
-}
-
-function Companies() {
-  const { t } = useI18n();
-  const [id, setId] = useState("");
-  const [name, setName] = useState("");
-  const [message, setMessage] = useState("");
-  const [quick, setQuick] = useState({ business_name: "", website_url: "", lead_email: "", description: "" });
-  const [quickMessage, setQuickMessage] = useState("");
-  const [snippet, setSnippet] = useState("");
-  return (
-    <>
-    <form className="card" onSubmit={(event) => { event.preventDefault(); api("/staff/companies", { method: "POST", body: JSON.stringify({ id, name, agents: ["orchestrator"] }) }).then(() => setMessage("Created")).catch((error: Error) => setMessage(error.message)); }}>
-      <input placeholder="id" value={id} onChange={(event) => setId(event.target.value)} required />
-      <input placeholder="name" value={name} onChange={(event) => setName(event.target.value)} required />
-      <button type="submit">{t("save")}</button>
-      {message ? <p>{message}</p> : null}
-    </form>
-    <form className="card" onSubmit={(event) => {
-      event.preventDefault();
-      setQuickMessage("");
-      setSnippet("");
-      api<{ company_id: string; snippet: string }>("/staff/companies/quick-setup", { method: "POST", body: JSON.stringify(quick) })
-        .then((result) => { setSnippet(result.snippet); setQuickMessage("Created " + result.company_id); })
-        .catch((error: Error) => setQuickMessage(error.message));
-    }}>
-      <h3>Quick setup</h3>
-      <input placeholder="Business name" aria-label="Business name" value={quick.business_name} onChange={(event) => setQuick({ ...quick, business_name: event.target.value })} required />
-      <input placeholder="Website URL" aria-label="Website URL" value={quick.website_url} onChange={(event) => setQuick({ ...quick, website_url: event.target.value })} required />
-      <input type="email" placeholder="Lead email" aria-label="Lead email" value={quick.lead_email} onChange={(event) => setQuick({ ...quick, lead_email: event.target.value })} required />
-      <textarea rows={3} placeholder="Description (optional)" aria-label="Description" value={quick.description} onChange={(event) => setQuick({ ...quick, description: event.target.value })} />
-      <button type="submit">{t("save")}</button>
-      {quickMessage ? <p>{quickMessage}</p> : null}
-      {snippet ? (
-        <>
-          <textarea rows={3} readOnly value={snippet} aria-label="Embed snippet" />
-          <button type="button" onClick={() => navigator.clipboard?.writeText(snippet).then(() => setQuickMessage("Copied")).catch(() => undefined)}>Copy</button>
-        </>
-      ) : null}
-    </form>
-    </>
   );
 }

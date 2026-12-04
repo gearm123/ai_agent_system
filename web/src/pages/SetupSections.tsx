@@ -1,0 +1,275 @@
+import { FormEvent, ReactNode, useEffect, useState } from "react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import { block, muted, Problem, SaveRow, send, useAction } from "./setupShared";
+
+interface Props { id: string; check: () => Promise<void>; saved: () => void }
+interface Source { source: string; status: string; items: number; failed: number; error: string }
+interface Sources { sources: Source[]; connections: { platform: string; connected: boolean; account_email: string | null }[] }
+interface WidgetRow { id: string; agent_name: string; display_mode: string; handoff_mode: string; handoff_email: string; allowed_origins: string[]; language: string }
+
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const SYNC = { pending: "suPending", running: "suRunning", ready: "suDone", failed: "suFailed", idle: "suIdle" } as const;
+const list = (text: string, by: string) => text.split(by).map((item) => item.trim()).filter(Boolean);
+
+export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websiteUrl: string }) {
+  const { t } = useI18n();
+  const [url, setUrl] = useState(websiteUrl);
+  const [stored, setStored] = useState(websiteUrl);
+  const [row, setRow] = useState<WidgetRow | null>(null);
+  const [form, setForm] = useState({ display_mode: "bubble", handoff_mode: "team", handoff_email: "", origins: "", language: "en" });
+  const [source, setSource] = useState<Source | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const action = useAction();
+  const sync = useAction();
+
+  useEffect(() => {
+    action.run(async () => {
+      await check();
+      const found = (await api<WidgetRow[]>("/staff/widgets")).find((item) => item.agent_name === "website-assistant");
+      if (found) {
+        setRow(found);
+        setForm({ display_mode: found.display_mode, handoff_mode: found.handoff_mode, handoff_email: found.handoff_email, origins: found.allowed_origins.join(", "), language: found.language });
+      }
+      setLoaded(true);
+    });
+    const load = () => api<Sources>("/staff/sources").then((data) => setSource(data.sources.find((item) => item.source === "website") || null)).catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 3000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  async function startSync() {
+    const done = await send<{ website_url: string }>(`/staff/onboarding/${id}/website`, "POST", { url });
+    setStored(done.website_url);
+    setUrl(done.website_url);
+    return done.website_url;
+  }
+
+  function save(event: FormEvent) {
+    event.preventDefault();
+    const email = form.handoff_email.trim();
+    if (form.handoff_mode === "notify" && !EMAIL.test(email)) return action.setError(t("suNeedEmail"));
+    action.run(async () => {
+      await check();
+      const site = url !== stored || !source || source.status === "idle" ? await startSync() : stored;
+      const origins = list(form.origins, ",").map((item) => item.replace(/\/+$/, ""));
+      if (!origins.length) origins.push(new URL(site).origin);
+      const body = { display_mode: form.display_mode, handoff_mode: form.handoff_mode, handoff_email: email, allowed_origins: origins, language: form.language };
+      const widget = row
+        ? await send<WidgetRow>(`/staff/widgets/${row.id}`, "PATCH", body)
+        : await send<WidgetRow>("/staff/widgets", "POST", { ...body, agent_name: "website-assistant" });
+      setRow(widget);
+      setForm((old) => ({ ...old, origins: widget.allowed_origins.join(", ") }));
+      saved();
+    });
+  }
+
+  const status = source && source.status in SYNC ? (source.status as keyof typeof SYNC) : "idle";
+  return (
+    <form className="card" onSubmit={save} noValidate>
+      <h4>{t("suWebsite")}</h4>
+      <label style={block}>{t("suUrl")}<input dir="ltr" placeholder="https://www.example.com" value={url} onChange={(event) => setUrl(event.target.value)} /></label>
+      <p role="status">{t("suStatus")}: {t(SYNC[status])} · {t("suPages")}: {source?.items || 0}{source?.failed ? ` · ${t("suFailed")}: ${source.failed}` : ""}</p>
+      <Problem text={source?.error || sync.error} />
+      {stored ? <button className="ghost" type="button" disabled={sync.busy} onClick={() => sync.run(async () => { await check(); await startSync(); })}>{t("suSyncAgain")}</button> : null}
+      <label style={block}>{t("suDisplay")}
+        <select value={form.display_mode} onChange={(event) => setForm({ ...form, display_mode: event.target.value })}>
+          <option value="bubble">{t("suBubble")}</option><option value="panel">{t("suPanel")}</option><option value="inline">{t("suInline")}</option>
+        </select>
+      </label>
+      <label style={block}>{t("suLanguage")}
+        <select value={form.language} onChange={(event) => setForm({ ...form, language: event.target.value })}><option value="en">English</option><option value="he">עברית</option></select>
+      </label>
+      <label style={block}>{t("suHandoff")}
+        <select value={form.handoff_mode} onChange={(event) => setForm({ ...form, handoff_mode: event.target.value })}><option value="team">{t("suTeam")}</option><option value="notify">{t("suNotify")}</option></select>
+      </label>
+      <label style={block}>{t("suEmail")}<input type="email" dir="ltr" value={form.handoff_email} onChange={(event) => setForm({ ...form, handoff_email: event.target.value })} /></label>
+      <label style={block}>{t("suOrigins")}<input dir="ltr" placeholder="https://www.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /></label>
+      {loaded ? <SaveRow action={action} /> : <Problem text={action.error} />}
+    </form>
+  );
+}
+
+interface ApiSettings {
+  company_api_base_url: string; company_api_auth: string; company_api_token_set: boolean; company_api_guide: string;
+  company_api_paths: string[]; write_policy: { default: string }; embed_origins: string[];
+}
+
+export function AdminSection({ check, saved, children }: Props & { children: ReactNode }) {
+  const { t } = useI18n();
+  const [form, setForm] = useState({ base: "", kind: "bearer", param: "", secret: "", guide: "", paths: "", writes: "approve", origins: "" });
+  const [stored, setStored] = useState<ApiSettings | null>(null);
+  const [path, setPath] = useState("");
+  const [result, setResult] = useState("");
+  const action = useAction();
+  const test = useAction();
+
+  function show(row: ApiSettings) {
+    const auth = row.company_api_auth || "bearer";
+    const cut = auth.indexOf(":");
+    setStored(row);
+    setPath(row.company_api_paths[0] || "");
+    setForm({ base: row.company_api_base_url, kind: cut > 0 ? auth.slice(0, cut) : auth, param: cut > 0 ? auth.slice(cut + 1) : "", secret: "", guide: row.company_api_guide, paths: row.company_api_paths.join("\n"), writes: row.write_policy.default, origins: row.embed_origins.join(", ") });
+  }
+
+  useEffect(() => { action.run(async () => { await check(); show(await api<ApiSettings>("/staff/settings")); }); }, []);
+
+  function save(event: FormEvent) {
+    event.preventDefault();
+    if (!stored) return;
+    setResult("");
+    action.run(async () => {
+      await check();
+      show(await send<ApiSettings>("/staff/settings", "PUT", {
+        company_api_mode: form.base.trim() ? "live" : "mock",
+        company_api_base_url: form.base,
+        company_api_auth: form.kind === "header" || form.kind === "query" ? `${form.kind}:${form.param.trim()}` : form.kind,
+        ...(form.secret ? { company_api_token: form.secret } : {}),
+        company_api_guide: form.guide,
+        company_api_paths: list(form.paths, "\n"),
+        write_policy: { ...stored.write_policy, default: form.writes },
+        embed_origins: list(form.origins, ","),
+      }));
+      saved();
+    });
+  }
+
+  function tryPath() {
+    setResult("");
+    test.run(async () => {
+      await check();
+      const done = await send<{ ok: boolean; mode: string; detail: string }>("/staff/company-api/test", "POST", { path });
+      if (!done.ok) throw new Error(done.detail);
+      setResult(t(done.mode === "live" ? "suTestOk" : "suTestMock"));
+    });
+  }
+
+  return (
+    <div className="card">
+      <form onSubmit={save}>
+        <h4>{t("suAdmin")}</h4>
+        <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>
+        <label style={block}>{t("suAuth")}
+          <select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value })}>
+            {["bearer", "header", "query", "basic", "none"].map((kind) => <option key={kind}>{kind}</option>)}
+          </select>
+        </label>
+        {form.kind === "header" || form.kind === "query" ? <label style={block}>{t("suAuthName")}<input dir="ltr" required value={form.param} onChange={(event) => setForm({ ...form, param: event.target.value })} /></label> : null}
+        <label style={block}>{t("suSecret")}<input type="password" autoComplete="new-password" dir="ltr" placeholder={t(stored?.company_api_token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
+        <label style={block}>{t("suGuide")}<textarea dir="auto" rows={6} value={form.guide} onChange={(event) => setForm({ ...form, guide: event.target.value })} /></label>
+        <label style={block}>{t("suPaths")}<textarea dir="ltr" rows={3} value={form.paths} onChange={(event) => setForm({ ...form, paths: event.target.value })} /></label>
+        <label style={block}>{t("suWrites")}
+          <select value={form.writes} onChange={(event) => setForm({ ...form, writes: event.target.value })}><option value="approve">{t("suApprove")}</option><option value="auto">{t("suAuto")}</option></select>
+        </label>
+        <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /></label>
+        {stored ? <SaveRow action={action} /> : <Problem text={action.error} />}
+      </form>
+      <div style={{ marginTop: 16 }}>
+        <small style={muted}>{t("suTestHelp")}</small>
+        <div className="row">
+          <input dir="ltr" list="allowed-paths" aria-label={t("suPaths")} value={path} onChange={(event) => setPath(event.target.value)} />
+          <datalist id="allowed-paths">{stored?.company_api_paths.map((item) => <option key={item} value={item} />)}</datalist>
+          <button type="button" disabled={test.busy || !path} onClick={tryPath}>{t("suTest")}</button>
+        </div>
+        {result ? <p role="status" style={{ color: "#1a7f37" }}>{result}</p> : null}
+        <Problem text={test.error} />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function InternalSection({ id, check, saved, children }: Props & { children: ReactNode }) {
+  const { t } = useI18n();
+  const [data, setData] = useState<Sources>({ sources: [], connections: [] });
+  const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
+  const action = useAction();
+  const google = data.connections.find((item) => item.platform === "google");
+
+  async function load() {
+    await check();
+    setData(await api<Sources>("/staff/sources"));
+    setFiles(await api<{ id: string; name: string }[]>(`/staff/onboarding/${id}/uploads`));
+  }
+  useEffect(() => { action.run(load); }, []);
+
+  function connect() {
+    action.run(async () => {
+      await check();
+      window.location.assign((await send<{ url: string }>("/staff/sources/google/connect", "POST", { return_to: "setup" })).url);
+    });
+  }
+
+  function upload(chosen: File[]) {
+    action.run(async () => {
+      await check();
+      try {
+        for (const file of chosen) {
+          if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name}: > 20 MB`);
+          const body = new FormData();
+          body.append("file", file);
+          await api("/uploads", { method: "POST", body });
+        }
+      } finally {
+        await load();
+        saved();
+      }
+    });
+  }
+
+  return (
+    <div className="card">
+      <h4>{t("suInternal")}</h4>
+      <p>{google?.connected ? `${t("suConnected")} ${google.account_email || ""}` : t("suNotConnected")}</p>
+      <button type="button" disabled={action.busy} onClick={connect}>{t("suConnect")}</button>
+      <label style={{ ...block, marginTop: 12 }}>{t("suUpload")}<input type="file" multiple disabled={action.busy} onChange={(event) => { const chosen = Array.from(event.target.files || []); event.target.value = ""; if (chosen.length) upload(chosen); }} /></label>
+      {action.busy ? <p role="status">{t("suUploading")}</p> : null}
+      {files.length ? <><p>{t("suUploaded")}</p><ul>{files.map((item) => <li key={item.id} dir="auto">{item.name}</li>)}</ul></> : null}
+      <Problem text={action.error} />
+      {children}
+    </div>
+  );
+}
+
+interface Person { id: string; name: string; email: string; role: string; active: boolean }
+
+export function People({ check, saved, onInvite }: { check: () => Promise<void>; saved: () => void; onInvite: (invite: { email: string; link: string }) => void }) {
+  const { t } = useI18n();
+  const [people, setPeople] = useState<Person[]>([]);
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("staff");
+  const action = useAction();
+
+  async function load() {
+    await check();
+    setPeople((await api<{ users: Person[] }>("/staff/users")).users);
+  }
+  useEffect(() => { action.run(load); }, []);
+
+  function invite(event: FormEvent) {
+    event.preventDefault();
+    const address = email.trim();
+    if (!EMAIL.test(address)) return action.setError(`${t("email")}?`);
+    action.run(async () => {
+      await check();
+      onInvite({ email: address, link: (await send<{ link: string }>("/staff/users/invite", "POST", { email: address, role })).link });
+      setEmail("");
+      await load();
+      saved();
+    });
+  }
+
+  return (
+    <form onSubmit={invite} noValidate style={{ marginTop: 16 }}>
+      <strong>{t("suPeople")}</strong>
+      <div className="row">
+        <input type="email" dir="ltr" aria-label={t("email")} placeholder={t("email")} value={email} onChange={(event) => setEmail(event.target.value)} />
+        <select style={{ width: "auto" }} aria-label={t("role")} value={role} onChange={(event) => setRole(event.target.value)}>{["staff", "support", "manager", "admin"].map((item) => <option key={item}>{item}</option>)}</select>
+        <button type="submit" disabled={action.busy}>{t("suInvite")}</button>
+      </div>
+      <ul>{people.map((person) => <li key={person.id}><bdi>{person.email || person.name}</bdi> · {person.role} · {t(person.active ? "suActive" : "suInvited")}</li>)}</ul>
+      <Problem text={action.error} />
+    </form>
+  );
+}

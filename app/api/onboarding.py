@@ -1,6 +1,6 @@
-"""The onboarding wizard's own steps: create the company, add its website, and remember how far it got.
+"""The platform admin's customer setup page: the list, a company's basics, its purposes, website and uploads.
 
-Everything else in the wizard uses the ordinary staff endpoints. Platform admins only.
+Everything else on the page uses the ordinary staff endpoints on the selected company. Platform admins only.
 """
 
 from __future__ import annotations
@@ -11,34 +11,40 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.companies import save_company_config
-from app.db.models import Customer, CustomerConfig, UploadedItem
+from app.db.models import (
+    Customer,
+    CustomerAgent,
+    CustomerConfig,
+    CustomerConnection,
+    SourceSync,
+    UploadedItem,
+    User,
+    Widget,
+)
 from app.db.repositories import enable_customer_sources, save_customer
 from app.deps import get_session, identify, require_actor
 from app.knowledge.trigger import request_sync
+from app.staff.access import ensure_admin_approval_policy
 
 router = APIRouter(prefix="/staff/onboarding", dependencies=[Depends(identify)])
 
-Language = Literal["en", "he"]
-Step = Literal["website", "widget", "instructions", "sources", "staff", "summary", "done"]
+# What a customer uses the product for, and the agent that does it.
+PURPOSE_AGENTS = {"website": "website-assistant", "admin": "admin-assistant", "internal": "office-assistant"}
+EMBEDDED_AGENT = PURPOSE_AGENTS["admin"]
 
 
-class NewCompanyIn(BaseModel):
+class BasicsIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=2000)
-    languages: list[Language] = Field(min_length=1)
+    business_type: str = Field(default="", max_length=40)  # the starter texts live in the staff app
+    extra_instructions: str = Field(default="", max_length=4000)
 
 
-class ProgressIn(BaseModel):
-    step: Step | None = None
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = Field(default=None, max_length=2000)
-    languages: list[Language] | None = Field(default=None, min_length=1)
-    website_skipped: bool | None = None
-    business_type: str | None = Field(default=None, max_length=40)  # the starter texts live in the staff app
+class PurposesIn(BaseModel):
+    purposes: list[Literal["website", "admin", "internal"]]
 
 
 class WebsiteIn(BaseModel):
@@ -70,81 +76,134 @@ async def new_company_id(session: AsyncSession, name: str) -> str:
     return company_id
 
 
-async def _state(session: AsyncSession, config: CustomerConfig) -> dict:
-    company = await session.get(Customer, config.customer_id)
-    progress = config.onboarding or {}
+async def _company(session: AsyncSession, company_id: str) -> tuple[Customer, CustomerConfig]:
+    company = await session.get(Customer, company_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    config = await session.get(CustomerConfig, company_id)
+    if config is None:
+        config = CustomerConfig(customer_id=company_id)
+        session.add(config)
+        await session.flush()
+    return company, config
+
+
+async def _agents(session: AsyncSession, company_id: str) -> set[str]:
+    query = select(CustomerAgent.agent_name).where(CustomerAgent.customer_id == company_id)
+    return set((await session.execute(query)).scalars())
+
+
+async def _state(session: AsyncSession, company_id: str) -> dict:
+    """The company's basics and what is configured. No secrets."""
+    company = await session.get(Customer, company_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    config = await session.get(CustomerConfig, company_id)
+    enabled = await _agents(session, company_id)
+    sync = await session.get(SourceSync, (company_id, "website"))
+    google = await session.get(CustomerConnection, (company_id, "google"))
+
+    async def count(model, column) -> int:
+        return await session.scalar(select(func.count()).select_from(model).where(column == company_id)) or 0
+
     return {
-        "company_id": config.customer_id,
-        "name": company.name if company else "",
-        "description": config.description or "",
-        "website_url": config.website_url or "",
-        "step": progress.get("step", "website"),
-        "languages": progress.get("languages") or ["en"],
-        "website_skipped": bool(progress.get("website_skipped")),
-        "business_type": progress.get("business_type", ""),
+        "company_id": company_id,
+        "name": company.name,
+        "description": (config.description if config else "") or "",
+        "business_type": ((config.onboarding if config else None) or {}).get("business_type", ""),
+        "extra_instructions": (config.extra_instructions if config else "") or "",
+        "website_url": (config.website_url if config else "") or "",
+        "purposes": [purpose for purpose, agent in PURPOSE_AGENTS.items() if agent in enabled],
+        "website_synced": bool(sync and sync.status in {"ok", "ready"}),
+        "widgets": await count(Widget, Widget.company_id),
+        "api": bool(config and config.company_api_base_url),
+        "google": bool(google and google.refresh_token and google.status != "needs_reconnect"),
+        "uploads": await count(UploadedItem, UploadedItem.customer_id),
+        "users": await count(User, User.customer_id),
     }
 
 
-async def _onboarded(session: AsyncSession, company_id: str) -> CustomerConfig:
-    config = await session.get(CustomerConfig, company_id)
-    if config is None or not config.onboarding:
-        raise HTTPException(status_code=404, detail="This company is not being onboarded.")
-    return config
+def _apply_basics(company: Customer, config: CustomerConfig, body: BasicsIn) -> None:
+    company.name = body.name.strip()
+    config.description = body.description.strip()
+    config.extra_instructions = body.extra_instructions.strip()
+    config.onboarding = {**(config.onboarding or {}), "business_type": body.business_type}
 
 
-@router.get("")
-async def list_onboarding(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
-    _platform_admin(request)
-    query = select(CustomerConfig).order_by(CustomerConfig.customer_id)
-    return [await _state(session, row) for row in (await session.execute(query)).scalars() if row.onboarding]
-
-
-@router.post("")
-async def start_onboarding(body: NewCompanyIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
-    _platform_admin(request)
+def _named(body: BasicsIn) -> str:
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Enter the company name.")
+    return name
+
+
+@router.get("")
+async def list_companies(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    _platform_admin(request)
+    ids = (await session.execute(select(Customer.id).order_by(Customer.name, Customer.id))).scalars().all()
+    return [await _state(session, company_id) for company_id in ids]
+
+
+@router.post("")
+async def create_company(body: BasicsIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """A new company with nothing enabled until its purposes are chosen."""
+    _platform_admin(request)
+    name = _named(body)
     company_id = await new_company_id(session, name)
-    try:
-        await save_customer(session, customer_id=company_id, name=name, agents=["website-assistant"], sources=[])
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    config = await save_company_config(
-        session,
-        request.app.state.settings,
-        company_id,
-        {"description": body.description.strip(), "onboarding": {"step": "website", "languages": list(body.languages)}},
-        {},
-    )
-    return await _state(session, config)
+    await save_customer(session, customer_id=company_id, name=name, agents=[], sources=[])
+    _apply_basics(*await _company(session, company_id), body)
+    await session.commit()
+    return await _state(session, company_id)
+
+
+@router.get("/{company_id}")
+async def read_company(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    _platform_admin(request)
+    return await _state(session, company_id)
 
 
 @router.patch("/{company_id}")
-async def save_progress(
-    company_id: str, body: ProgressIn, request: Request, session: AsyncSession = Depends(get_session)
+async def save_basics(
+    company_id: str, body: BasicsIn, request: Request, session: AsyncSession = Depends(get_session)
 ) -> dict:
     _platform_admin(request)
-    config = await _onboarded(session, company_id)
-    changes = body.model_dump(exclude_none=True)
-    name = changes.pop("name", None)
-    if name is not None:
-        if not name.strip():
-            raise HTTPException(status_code=400, detail="Enter the company name.")
-        (await session.get(Customer, company_id)).name = name.strip()
-    description = changes.pop("description", None)
-    if description is not None:
-        config.description = description.strip()
-    config.onboarding = {**config.onboarding, **changes}
+    company, config = await _company(session, company_id)
+    _named(body)
+    _apply_basics(company, config, body)
     await session.commit()
-    return await _state(session, config)
+    return await _state(session, company_id)
+
+
+@router.put("/{company_id}/purposes")
+async def save_purposes(
+    company_id: str, body: PurposesIn, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """Enable the chosen purposes' agents and disable the others. Settings are kept either way."""
+    _platform_admin(request)
+    _company_row, config = await _company(session, company_id)
+    enabled = await _agents(session, company_id)
+    wanted = {PURPOSE_AGENTS[purpose] for purpose in body.purposes}
+    for agent in PURPOSE_AGENTS.values():
+        if agent in wanted and agent not in enabled:
+            session.add(CustomerAgent(customer_id=company_id, agent_name=agent))
+        elif agent not in wanted and agent in enabled:
+            await session.execute(
+                delete(CustomerAgent).where(CustomerAgent.customer_id == company_id, CustomerAgent.agent_name == agent)
+            )
+    if EMBEDDED_AGENT in wanted and (EMBEDDED_AGENT not in enabled or not config.embed_agent):
+        config.embed_agent = EMBEDDED_AGENT
+    elif EMBEDDED_AGENT not in wanted and config.embed_agent == EMBEDDED_AGENT:
+        config.embed_agent = ""  # the settings page only accepts an enabled agent
+    await ensure_admin_approval_policy(session, company_id)
+    await session.commit()
+    return await _state(session, company_id)
 
 
 @router.get("/{company_id}/uploads")
 async def list_uploads(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
     """The documents uploaded for this company, newest first. Names only."""
     _platform_admin(request)
-    await _onboarded(session, company_id)
+    await _company(session, company_id)
     query = (
         select(UploadedItem.id, UploadedItem.name)
         .where(UploadedItem.customer_id == company_id)
@@ -160,9 +219,8 @@ async def add_website(
 ) -> dict:
     """Save the website, turn on the website source and queue a sync."""
     _platform_admin(request)
-    config = await _onboarded(session, company_id)
+    _company_row, config = await _company(session, company_id)
     config.website_url = website_url(body.url)
-    config.onboarding = {**config.onboarding, "website_skipped": False}
     await enable_customer_sources(session, company_id, ["website"])
     await request_sync(session, company_id, ["website"])
-    return await _state(session, config)
+    return await _state(session, company_id)
