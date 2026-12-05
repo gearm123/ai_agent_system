@@ -106,6 +106,20 @@ async def test_the_connection_test_makes_one_get_on_an_allowed_path(api, monkeyp
     failed = await client.post(url, headers=root, json={"path": "/leads"})
     assert failed.json()["ok"] is False and "private" not in failed.text
     assert calls == [("GET", "/leads"), ("GET", "/leads")]
+    answers.extend([{"items": []}, {"error": "Company API returned 404", "body": '{"message": "Pet not found TOP-SECRET", "trace": "private"}'}])
+    sent = []
+
+    class Query:
+        async def request(self, method, path, params=None):
+            sent.append((path, params))
+            return answers.pop(0)
+
+    monkeypatch.setattr("app.api.staff_app.get_company_api", lambda settings: Query())
+    assert (await client.post(url, headers=root, json={"path": "/leads/find?status=a%20b"})).json()["ok"]
+    assert sent == [("/leads/find", {"status": "a b"})]
+    missing = await client.post(url, headers=root, json={"path": "/leads/9"})
+    assert missing.json()["detail"] == "404 — Pet not found ***" and "private" not in missing.text
+    assert (await client.post(url, headers=root, json={"path": "/orders?x=/leads"})).status_code == 400
     staff = await _session(application, "sam", "staff", "noa-bakery")
     assert (await client.post(url, headers=staff, json={"path": "/leads"})).status_code == 403
 

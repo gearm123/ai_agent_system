@@ -1,4 +1,4 @@
-import { ChangeEvent, useState } from "react";
+import { ChangeEvent, ReactNode, useState } from "react";
 import { useI18n } from "../i18n";
 import { Button } from "../ui";
 import { block, muted, Problem, send, useAction } from "./setupShared";
@@ -31,7 +31,51 @@ function changes(before: string[], after: string[]) {
   return [...before.filter((item) => !after.includes(item)).map((item) => `- ${item}`), ...after.filter((item) => !before.includes(item)).map((item) => `+ ${item}`)];
 }
 
-export function ImportApi({ current, check, apply }: { current: ImportedSettings; check: () => Promise<void>; apply: (values: ImportedSettings) => Promise<void> }) {
+export function Step({ number, title, help, children }: { number: number; title: string; help: string; children: ReactNode }) {
+  return (
+    <section style={{ marginBottom: 20 }}>
+      <h5 style={{ marginBlock: 4 }}>{number}. {title}</h5>
+      <small style={{ ...muted, marginBottom: 8 }}>{help}</small>
+      {children}
+    </section>
+  );
+}
+
+interface Mapping { method?: string; path?: string; delete?: string; read?: string; read_only?: boolean }
+
+/** What a set of API settings lets the assistant do, in words instead of JSON. */
+function Summary({ paths, mappings }: { paths: string[]; mappings: object[] }) {
+  const { t } = useI18n();
+  const writes = mappings as Mapping[];
+  const reversible = writes.filter((item) => !item.read_only && (item.read || item.delete));
+  const row = (key: string, call: string, note: string) => <li key={key}><bdi dir="ltr">{call}</bdi> — {note}</li>;
+  return (
+    <>
+      <strong>{t("rvCalls")}</strong>
+      {paths.length || writes.length ? (
+        <ul>
+          {paths.map((path) => row(path, path, t("rvUnder")))}
+          {writes.map((item, index) => row(`${index}`, `${item.method} ${item.path}`, t(item.read_only ? "rvReadOnly" : "rvChange")))}
+        </ul>
+      ) : <p>{t("rvNoCalls")}</p>}
+      <strong>{t("rvUndo")}</strong>
+      {reversible.length ? <ul>{reversible.map((item, index) => row(`${index}`, `${item.method} ${item.path}`, t(item.delete ? "rvUndoDelete" : "rvUndoRestore")))}</ul> : <p>{t("rvNoUndo")}</p>}
+      <small style={muted}>{t("rvUndoRest")}</small>
+    </>
+  );
+}
+
+interface Props {
+  current: ImportedSettings; ready: boolean; check: () => Promise<void>; apply: (values: ImportedSettings) => Promise<void>;
+  /** The template picker; it calls `discard` so an older import proposal does not hide the template. */
+  picker: (discard: () => void) => ReactNode;
+  /** The settings now in the form: saved, or filled from a template and not saved yet. */
+  shown: { paths: string[]; mappings: string };
+  template: ReactNode;
+}
+
+/** Steps 1 and 2: describe the company's system, then review what the assistant may do. */
+export function ImportApi({ current, ready, check, apply, picker, shown, template }: Props) {
   const { t } = useI18n();
   const [url, setUrl] = useState("");
   const [text, setText] = useState("");
@@ -104,49 +148,67 @@ export function ImportApi({ current, check, apply }: { current: ImportedSettings
   ) : null;
 
   return (
-    <details style={{ marginTop: 16 }}>
-      <summary>{t("imTitle")}</summary>
-      <small style={muted}>{t("imHelp")}</small>
-      <label style={block}>{t("imUrl")}<input type="url" dir="ltr" value={url} onChange={(event) => { reset(); setUrl(event.target.value); }} /></label>
-      <label style={block}>{t("imFile")}<input type="file" accept=".json,.yaml,.yml,.txt,.md" onChange={upload} /></label>
-      <label style={block}>{t("imText")}<textarea dir="ltr" rows={5} spellCheck={false} disabled={Boolean(url.trim())} value={text} onChange={(event) => { reset(); setText(event.target.value); }} /></label>
-      <Button busy={action.busy} busyText={t("inProgress")} disabled={!(url.trim() || text.trim())} onClick={() => { reset(); read({ tags: [], paths: [] }); }}>{t("imRead")}</Button>
-      <Problem text={action.error} />
-      {endpoints.length ? (
-        <fieldset style={{ marginBlock: 12 }}>
-          <legend>{t("imPick")}</legend>
-          <strong>{t("imTags")}</strong>
-          {[...new Set(endpoints.map((row) => row.tag))].map((tag) => box(tag, tags, setTags, `(${endpoints.filter((row) => row.tag === tag).length})`))}
-          <details>
-            <summary>{t("imByPath")}</summary>
-            <div style={{ maxHeight: 240, overflow: "auto" }}>
-              {[...new Set(endpoints.map((row) => row.path))].map((path) => box(path, paths, setPaths, endpoints.filter((row) => row.path === path).map((row) => row.method).join(" ")))}
+    <>
+      <Step number={1} title={t("stDescribe")} help={t("stDescribeHelp")}>
+        {picker(reset)}
+        <strong>{t("imTitle")}</strong>
+        <small style={muted}>{t("imHelp")}</small>
+        <label style={block}>{t("imUrl")}<input type="url" dir="ltr" value={url} onChange={(event) => { reset(); setUrl(event.target.value); }} /></label>
+        <label style={block}>{t("imFile")}<input type="file" accept=".json,.yaml,.yml,.txt,.md" onChange={upload} /></label>
+        <label style={block}>{t("imText")}<textarea dir="ltr" rows={5} spellCheck={false} disabled={Boolean(url.trim())} value={text} onChange={(event) => { reset(); setText(event.target.value); }} /></label>
+        <Button busy={action.busy} busyText={t("inProgress")} disabled={!ready || !(url.trim() || text.trim())} onClick={() => { reset(); read({ tags: [], paths: [] }); }}>{t("imRead")}</Button>
+        <Problem text={action.error} />
+        {endpoints.length ? (
+          <fieldset style={{ marginBlock: 12 }}>
+            <legend>{t("imPick")}</legend>
+            <strong>{t("imTags")}</strong>
+            {[...new Set(endpoints.map((row) => row.tag))].map((tag) => box(tag, tags, setTags, `(${endpoints.filter((row) => row.tag === tag).length})`))}
+            <details>
+              <summary>{t("imByPath")}</summary>
+              <div style={{ maxHeight: 240, overflow: "auto" }}>
+                {[...new Set(endpoints.map((row) => row.path))].map((path) => box(path, paths, setPaths, endpoints.filter((row) => row.path === path).map((row) => row.method).join(" ")))}
+              </div>
+            </details>
+            <p role="status">{t("imSelected")}: {chosen} / {answer?.limit}</p>
+            <Button busy={action.busy} busyText={t("inProgress")} disabled={!chosen || chosen > (answer?.limit || 0)} onClick={() => read({ tags, paths })}>{t("imGenerate")}</Button>
+          </fieldset>
+        ) : null}
+      </Step>
+      <Step number={2} title={t("stReview")} help={t("stReviewHelp")}>
+        {draft && answer ? (
+          <div>
+            <strong style={block}>{t("imProposed")}{answer.kind === "ai" ? ` · ${t("imAi")}` : ""}</strong>
+            {answer.warnings.map((item) => <small key={item} style={muted} dir="ltr">{item}</small>)}
+            <p>{t("suBaseUrl")}: <bdi dir="ltr">{draft.base || "-"}</bdi> · {t("suAuth")}: <bdi dir="ltr">{draft.auth || "-"}</bdi></p>
+            <Summary paths={lines(draft.paths)} mappings={mapped || []} />
+            {!diff.length && !guideChanged ? <p>{t("imSame")}</p> : null}
+            {current.company_api_base_url && draft.base.trim() !== current.company_api_base_url ? <p className="error">{t("imHost")}</p> : null}
+            <details style={block}>
+              <summary>{t("stAdvanced")}</summary>
+              {field("base", t("suBaseUrl"), 1)}
+              {field("auth", t("suAuth"), 1)}
+              {field("guide", t("suGuide"), 8)}
+              {field("paths", t("suPaths"), 4)}
+              {field("mappings", t("wpPaths"), 8)}
+              {diff.length ? <><strong>{t("imDiff")}</strong><pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{diff.join("\n")}</pre></> : null}
+              {guideChanged ? <details><summary>{t("imGuideChanged")}</summary><pre dir="auto" style={{ whiteSpace: "pre-wrap" }}>{current.company_api_guide || "-"}</pre></details> : null}
+            </details>
+            <div className="row">
+              <Button busy={action.busy} onClick={save}>{t("imApply")}</Button>
+              <button type="button" className="ghost" onClick={reset}>{t("imDiscard")}</button>
             </div>
-          </details>
-          <p role="status">{t("imSelected")}: {chosen} / {answer?.limit}</p>
-          <Button busy={action.busy} busyText={t("inProgress")} disabled={!chosen || chosen > (answer?.limit || 0)} onClick={() => read({ tags, paths })}>{t("imGenerate")}</Button>
-        </fieldset>
-      ) : null}
-      {draft && answer ? (
-        <div>
-          <h5>{t("imProposed")}{answer.kind === "ai" ? ` · ${t("imAi")}` : ""}</h5>
-          {answer.warnings.map((item) => <small key={item} style={muted} dir="ltr">{item}</small>)}
-          {field("base", t("suBaseUrl"), 1)}
-          {field("auth", t("suAuth"), 1)}
-          {field("guide", t("suGuide"), 8)}
-          {field("paths", t("suPaths"), 4)}
-          {field("mappings", t("wpPaths"), 8)}
-          <strong>{t("imDiff")}</strong>
-          {diff.length ? <pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{diff.join("\n")}</pre> : null}
-          {guideChanged ? <details><summary>{t("imGuideChanged")}</summary><pre dir="auto" style={{ whiteSpace: "pre-wrap" }}>{current.company_api_guide || "-"}</pre></details> : null}
-          {!diff.length && !guideChanged ? <p>{t("imSame")}</p> : null}
-          {current.company_api_base_url && draft.base.trim() !== current.company_api_base_url ? <p className="error">{t("imHost")}</p> : null}
-          <div className="row">
-            <Button busy={action.busy} onClick={save}>{t("imApply")}</Button>
-            <button type="button" className="ghost" onClick={reset}>{t("imDiscard")}</button>
           </div>
-        </div>
-      ) : null}
-    </details>
+        ) : (
+          <div>
+            <Summary paths={shown.paths} mappings={parsed(shown.mappings) || []} />
+            {template}
+            <details>
+              <summary>{t("stAdvanced")}</summary>
+              <pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify({ allowed_paths: shown.paths, write_paths: parsed(shown.mappings) ?? shown.mappings }, null, 2)}</pre>
+            </details>
+          </div>
+        )}
+      </Step>
+    </>
   );
 }

@@ -12,7 +12,7 @@ function stack() {
 }
 
 /**
- * A message at the top of the screen. Success hides by itself; an error stays until closed.
+ * A message at the top of the screen. Success hides after 4s, an error after 8s; both can be closed.
  * It lives outside React, so it still shows when the button or card that caused it is gone.
  */
 export function notify(kind: "saved" | "error", text: string) {
@@ -26,16 +26,13 @@ export function notify(kind: "saved" | "error", text: string) {
   label.dir = "auto";
   label.textContent = `${kind === "error" ? "⚠" : "✓"} ${text}`;
   toast.appendChild(label);
-  if (kind === "error") {
-    const close = document.createElement("button");
-    close.type = "button";
-    close.textContent = "×";
-    close.setAttribute("aria-label", document.documentElement.lang === "he" ? "סגירה" : "Close");
-    close.onclick = () => toast.remove();
-    toast.appendChild(close);
-  } else {
-    window.setTimeout(() => toast.remove(), 5000);
-  }
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "×";
+  close.setAttribute("aria-label", document.documentElement.lang === "he" ? "סגירה" : "Close");
+  close.onclick = () => toast.remove();
+  toast.appendChild(close);
+  window.setTimeout(() => toast.remove(), kind === "error" ? 8000 : 4000);
   box.appendChild(toast);
 }
 

@@ -3,7 +3,7 @@ import { api } from "../api";
 import { useI18n } from "../i18n";
 import { localTime } from "./Admin";
 import { ActionButton, Button } from "../ui";
-import { ImportApi, ImportedSettings } from "./ImportApi";
+import { ImportApi, ImportedSettings, Step } from "./ImportApi";
 import { block, Company, muted, Problem, SaveRow, send, useAction, WebsitePages } from "./setupShared";
 
 interface Props { id: string; check: () => Promise<void>; saved: () => void }
@@ -137,10 +137,11 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
   /** Fill the section from a template. Nothing is stored until Save. */
   function pick(key: string) {
     const found = templates.find((item) => item.key === key);
-    if (!found || (form.base && !window.confirm(t("suReplaceApi")))) return;
+    if (!found || (form.base && !window.confirm(t("suReplaceApi")))) return false;
     setPicked(found);
     setResult("");
     setForm({ ...form, ...split(found.auth), base: found.base_url, guide: found.guide, paths: found.allowed_paths.join("\n"), writes: found.write_policy.default, mappings: pretty(found.write_paths), rules: pretty(found.write_policy.rules) });
+    return true;
   }
 
   function save(event: FormEvent) {
@@ -190,47 +191,70 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
     }, t("done"));
   }
 
+  const mono = { fontFamily: "monospace" } as const;
+  const current = stored || { company_api_base_url: "", company_api_auth: "", company_api_guide: "", company_api_paths: [], company_api_write_paths: [] };
+
   return (
     <div className="card">
-      <form onSubmit={save}>
-        <h4>{t("suAdmin")}</h4>
-        <label style={block}>{t("suTemplate")}
-          <select value={picked?.key || ""} disabled={!stored} onChange={(event) => pick(event.target.value)}>
-            <option value="">{t("suPickTemplate")}</option>
-            {templates.map((item) => <option key={item.key} value={item.key}>{item.name}</option>)}
-          </select>
-          {picked ? <small style={muted}>{t("suTemplateHelp")}</small> : null}
-        </label>
-        <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>
-        <label style={block}>{t("suAuth")}
-          <select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value })}>
-            {["bearer", "header", "query", "basic", "none"].map((kind) => <option key={kind}>{kind}</option>)}
-          </select>
-        </label>
-        {form.kind === "header" || form.kind === "query" ? <label style={block}>{t("suAuthName")}<input dir="ltr" required value={form.param} onChange={(event) => setForm({ ...form, param: event.target.value })} /></label> : null}
-        <label style={block}>{t("suSecret")}<input type="password" autoComplete="new-password" dir="ltr" placeholder={t(stored?.company_api_token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
-        <label style={block}>{t("suGuide")}<textarea dir="auto" rows={6} value={form.guide} onChange={(event) => setForm({ ...form, guide: event.target.value })} /></label>
-        <label style={block}>{t("suPaths")}<textarea dir="ltr" rows={3} value={form.paths} onChange={(event) => setForm({ ...form, paths: event.target.value })} /><small style={muted}>{t("helpPaths")}</small></label>
-        <label style={block}>{t("suWrites")}
-          <select value={form.writes} onChange={(event) => setForm({ ...form, writes: event.target.value })}><option value="approve">{t("suApprove")}</option><option value="auto">{t("suAuto")}</option></select>
-          <small style={muted}>{t("helpPolicy")}</small>
-        </label>
-        <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={{ fontFamily: "monospace" }} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /><small style={muted}>{t("wpPathsHelp")}</small></label>
-        <label style={block}>{t("suRules")}<textarea dir="ltr" rows={3} spellCheck={false} style={{ fontFamily: "monospace" }} value={form.rules} onChange={(event) => setForm({ ...form, rules: event.target.value })} /><small style={muted}>{t("helpRules")}</small></label>
-        <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /><small style={muted}>{t("helpOrigins")}</small></label>
+      <h4>{t("suAdmin")}</h4>
+      <ImportApi
+        current={current}
+        ready={Boolean(stored)}
+        check={check}
+        apply={applyImport}
+        picker={(discard) => (
+          <label style={block}>{t("suTemplate")}
+            <select value={picked?.key || ""} disabled={!stored} onChange={(event) => { if (pick(event.target.value)) discard(); }}>
+              <option value="">{t("suPickTemplate")}</option>
+              {templates.map((item) => <option key={item.key} value={item.key}>{item.name}</option>)}
+            </select>
+          </label>
+        )}
+        shown={{ paths: list(form.paths, "\n"), mappings: form.mappings }}
+        template={picked ? (
+          <div style={block}>
+            <small style={muted}>{t("suTemplateHelp")}</small>
+            <Button type="submit" form="admin-api" busy={action.busy}>{t("imApply")}</Button>
+          </div>
+        ) : null}
+      />
+      <form id="admin-api" onSubmit={save}>
+        <Step number={3} title={t("stConnect")} help={t("stConnectHelp")}>
+          <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>
+          <label style={block}>{t("suAuth")}
+            <select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value })}>
+              {["bearer", "header", "query", "basic", "none"].map((kind) => <option key={kind}>{kind}</option>)}
+            </select>
+          </label>
+          {form.kind === "header" || form.kind === "query" ? <label style={block}>{t("suAuthName")}<input dir="ltr" required value={form.param} onChange={(event) => setForm({ ...form, param: event.target.value })} /></label> : null}
+          <label style={block}>{t("suSecret")}<input type="password" autoComplete="new-password" dir="ltr" placeholder={t(stored?.company_api_token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
+          {stored ? <SaveRow action={action} /> : null}
+        </Step>
+        <Step number={4} title={t("stTest")} help={t("suTestHelp")}>
+          <div className="row">
+            <input dir="ltr" list="allowed-paths" aria-label={t("suPaths")} value={path} onChange={(event) => setPath(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (path && !test.busy) tryPath(); } }} />
+            <datalist id="allowed-paths">{stored?.company_api_paths.map((item) => <option key={item} value={item} />)}</datalist>
+            <Button busy={test.busy} busyText={t("inProgress")} disabled={!path} onClick={tryPath}>{t("suTest")}</Button>
+          </div>
+          {result ? <p role="status" style={{ color: "#1a7f37" }}>{result}</p> : null}
+          <Problem text={test.error} />
+        </Step>
+        <Step number={5} title={t("stSafety")} help={t("stSafetyHelp")}>
+          <label style={block}>{t("suWrites")}
+            <select value={form.writes} onChange={(event) => setForm({ ...form, writes: event.target.value })}><option value="approve">{t("suApprove")}</option><option value="auto">{t("suAuto")}</option></select>
+            <small style={muted}>{t("helpPolicy")}</small>
+          </label>
+        </Step>
+        <details style={block}>
+          <summary>{t("stAdvanced")}</summary>
+          <label style={block}>{t("suGuide")}<textarea dir="auto" rows={6} value={form.guide} onChange={(event) => setForm({ ...form, guide: event.target.value })} /></label>
+          <label style={block}>{t("suPaths")}<textarea dir="ltr" rows={3} value={form.paths} onChange={(event) => setForm({ ...form, paths: event.target.value })} /><small style={muted}>{t("helpPaths")}</small></label>
+          <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={mono} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /><small style={muted}>{t("wpPathsHelp")}</small></label>
+          <label style={block}>{t("suRules")}<textarea dir="ltr" rows={3} spellCheck={false} style={mono} value={form.rules} onChange={(event) => setForm({ ...form, rules: event.target.value })} /><small style={muted}>{t("helpRules")}</small></label>
+          <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /><small style={muted}>{t("helpOrigins")}</small></label>
+        </details>
         {stored ? <SaveRow action={action} /> : <Problem text={action.error} />}
       </form>
-      {stored ? <ImportApi current={stored} check={check} apply={applyImport} /> : null}
-      <div style={{ marginTop: 16 }}>
-        <small style={muted}>{t("suTestHelp")}</small>
-        <div className="row">
-          <input dir="ltr" list="allowed-paths" aria-label={t("suPaths")} value={path} onChange={(event) => setPath(event.target.value)} />
-          <datalist id="allowed-paths">{stored?.company_api_paths.map((item) => <option key={item} value={item} />)}</datalist>
-          <Button busy={test.busy} busyText={t("inProgress")} disabled={!path} onClick={tryPath}>{t("suTest")}</Button>
-        </div>
-        {result ? <p role="status" style={{ color: "#1a7f37" }}>{result}</p> : null}
-        <Problem text={test.error} />
-      </div>
       {children}
     </div>
   );

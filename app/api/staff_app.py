@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import json
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -1900,6 +1902,25 @@ async def staff_company_api_templates(request: Request, session: AsyncSession = 
     return TEMPLATES
 
 
+def _test_failure(answer: dict, secret: str) -> str:
+    """The status and the API's own message, such as "404 — Pet not found". The rest of the body stays private."""
+    error = str(answer["error"])
+    try:
+        body = json.loads(answer.get("body") or "")
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        body = body["error"]
+    if isinstance(body, dict):
+        for key in ("message", "error_description", "detail", "error", "title"):
+            text = body.get(key)
+            if isinstance(text, str) and text.strip():
+                text = text.replace(secret, "***") if secret else text
+                status = error.removeprefix("Company API returned ")
+                return f"{status} — {text.strip()}"[:200]
+    return error[:200]
+
+
 @router.post("/staff/company-api/test")
 async def staff_company_api_test(
     body: ApiTestIn,
@@ -1912,17 +1933,20 @@ async def staff_company_api_test(
         raise HTTPException(status_code=400, detail="Choose a company.")
     company = await load_company(session, request.app.state.settings, actor.customer_id)
     bound = overlay(request.app.state.settings, company)
-    path = body.path.strip()
+    path, _, query = body.path.strip().partition("?")
     scope = SimpleNamespace(permissions=SimpleNamespace(company_api_paths=[]), settings=bound)
-    if not path.startswith("/") or unclear_path(path) or not path_allowed(scope, path):
+    if not path.startswith("/") or "#" in query or unclear_path(path) or not path_allowed(scope, path):
         raise HTTPException(status_code=400, detail="Choose a path under one of the allowed paths.")
     mode = bound.company_api_mode.strip().lower()
     try:
-        answer = await asyncio.wait_for(get_company_api(bound).request("GET", path), timeout=bound.tool_timeout_seconds)
+        # As params, not in the URL: query-style auth adds its own params, which would replace a query in the URL.
+        params = {key: values if len(values) > 1 else values[0] for key, values in parse_qs(query, keep_blank_values=True).items()}
+        call = get_company_api(bound).request("GET", path, **({"params": params} if params else {}))
+        answer = await asyncio.wait_for(call, timeout=bound.tool_timeout_seconds)
     except Exception as exc:
         return {"ok": False, "mode": mode, "detail": f"The company API could not be reached ({type(exc).__name__})."}
     failed = isinstance(answer, dict) and "error" in answer
-    return {"ok": not failed, "mode": mode, "detail": str(answer["error"])[:200] if failed else ""}
+    return {"ok": not failed, "mode": mode, "detail": _test_failure(answer, bound.company_api_token) if failed else ""}
 
 
 @router.post("/staff/settings/embed-secret")
