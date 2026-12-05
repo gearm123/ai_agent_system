@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import func, select
 
 from app.companies.keys import issue_key
@@ -72,9 +73,28 @@ async def test_not_yourself_not_the_last_admin_and_not_by_staff(api):
     client, _application, factory, heads = await _company(api)
     assert (await client.delete("/staff/users/dana", headers=heads["noa"])).status_code == 403
     assert (await client.delete("/staff/users/dana", headers=heads["dana"])).status_code == 400
-    last = await client.delete("/staff/users/dana", headers=heads["root"])
-    assert last.status_code == 400 and "last admin" in last.json()["detail"]
     assert (await client.delete("/staff/users/root", headers=heads["dana"])).status_code == 404
     assert (await client.delete("/staff/users/noa", headers=heads["root"])).status_code == 200
     async with factory() as session:
         assert (await session.get(User, "dana")).name == "Dana"
+
+
+async def test_a_company_admin_cannot_leave_the_company_without_an_admin(api):
+    client, _application, _factory, heads = await _company(api)
+    for change in ({"active": False}, {"role": "staff"}):
+        refused = await client.patch("/staff/users/dana", json=change, headers=heads["dana"])
+        assert refused.status_code == 400 and "last admin" in refused.json()["detail"]
+    users = (await client.get("/staff/users", headers=heads["dana"])).json()["users"]
+    assert not any(row["last_admin"] for row in users)
+
+
+@pytest.mark.parametrize("change", [None, {"active": False}, {"role": "staff"}])
+async def test_a_platform_admin_may_leave_the_company_without_an_admin(api, change):
+    client, _application, _factory, heads = await _company(api)
+    users = (await client.get("/staff/users", headers=heads["root"])).json()["users"]
+    assert {row["id"] for row in users if row["last_admin"]} == {"dana"}
+    if change is None:
+        done = await client.delete("/staff/users/dana", headers=heads["root"])
+    else:
+        done = await client.patch("/staff/users/dana", json=change, headers=heads["root"])
+    assert done.status_code == 200, done.text

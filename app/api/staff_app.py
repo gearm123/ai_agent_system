@@ -1119,18 +1119,21 @@ async def staff_users(request: Request, session: AsyncSession = Depends(get_sess
     for role in policies.scalars():
         if role not in roles and role != PLATFORM_ROLE:
             roles.append(role)
+    people = [row for row in result.scalars() if row.role != PLATFORM_ROLE and not is_removed(row)]
+    # A platform admin is warned before leaving a company without an admin of its own.
+    last = {row.id for row in people if actor.platform_admin and await is_last_admin(session, row)}
     return {
         "users": [
             {
                 "id": row.id,
+                "last_admin": row.id in last,
                 "name": row.name,
                 "email": row.email or "",
                 "role": row.role,
                 "active": row.active,
                 "allowed_agents": row.allowed_agents or [],
             }
-            for row in result.scalars()
-            if row.role != PLATFORM_ROLE and not is_removed(row)
+            for row in people
         ],
         "roles": roles,
     }
@@ -1187,6 +1190,9 @@ async def staff_user_patch(
     row = await session.get(User, user_id)
     if row is None or row.customer_id != actor.customer_id or row.role == PLATFORM_ROLE or is_removed(row):
         raise HTTPException(status_code=404, detail="User not found.")
+    demoted = body.role is not None and body.role.strip() not in ("admin", PLATFORM_ROLE)
+    if (demoted or body.active is False) and not actor.platform_admin and await is_last_admin(session, row):
+        raise HTTPException(status_code=400, detail="You cannot remove the last admin.")
     if body.role is not None and body.role != PLATFORM_ROLE:
         row.role = body.role.strip()
     if body.allowed_agents is not None:
@@ -1208,7 +1214,7 @@ async def staff_user_remove(user_id: str, request: Request, session: AsyncSessio
         raise HTTPException(status_code=404, detail="User not found.")
     if row.id == actor.user_id:
         raise HTTPException(status_code=400, detail="You cannot remove yourself.")
-    if await is_last_admin(session, row):
+    if not actor.platform_admin and await is_last_admin(session, row):
         raise HTTPException(status_code=400, detail="You cannot remove the last admin.")
     await remove_user(session, row)
     return {"removed": True}

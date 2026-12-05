@@ -65,7 +65,7 @@ export function Admin({ page }: { page: string }) {
 
 function Users({ meId }: { meId: string }) {
   const { t } = useI18n();
-  const [data, setData] = useState<{ users: { id: string; name: string; email: string; role: string; active: boolean }[]; roles: string[] }>({ users: [], roles: [] });
+  const [data, setData] = useState<{ users: { id: string; name: string; email: string; role: string; active: boolean; last_admin: boolean }[]; roles: string[] }>({ users: [], roles: [] });
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("staff");
   const [link, setLink] = useState("");
@@ -74,6 +74,7 @@ function Users({ meId }: { meId: string }) {
   const patch = (id: string, body: object) => api(`/staff/users/${id}`, { method: "PATCH", body: JSON.stringify(body) });
   function load() { api<typeof data>("/staff/users").then(setData).catch(() => undefined); }
   useEffect(load, []);
+  const allowed = (last: boolean) => !last || window.confirm(t("lastAdminWarn"));
   return (
     <div className="cards">
       <form className="card row" onSubmit={(event) => { event.preventDefault(); invite.run(() => api<{ link: string }>("/staff/users/invite", { method: "POST", body: JSON.stringify({ email, role }) }), (result) => { setLink(result.link); load(); }, t("invited")); }}>
@@ -85,11 +86,11 @@ function Users({ meId }: { meId: string }) {
       {data.users.map((user) => (
         <article key={user.id} className="card row">
           <span>{user.name} · {user.email}</span>
-          <select value={user.role} disabled={change.saving} onChange={(event) => { const next = event.target.value; change.run(() => patch(user.id, { role: next }), load); }}>
+          <select value={user.role} disabled={change.saving} onChange={(event) => { const next = event.target.value; if (allowed(user.last_admin && next !== "admin")) change.run(() => patch(user.id, { role: next }), load); }}>
             {data.roles.map((item) => <option key={item}>{item}</option>)}
           </select>
-          <ActionButton className="ghost" action={() => patch(user.id, { active: !user.active }).then(load)}>{user.active ? "Deactivate" : "Activate"}</ActionButton>
-          {user.id === meId ? null : <RemoveUser id={user.id} who={user.email || user.name} done={load} />}
+          <ActionButton className="ghost" action={async () => { if (!allowed(user.last_admin && user.active)) return false; await patch(user.id, { active: !user.active }); load(); }}>{user.active ? "Deactivate" : "Activate"}</ActionButton>
+          {user.id === meId ? null : <RemoveUser id={user.id} who={user.email || user.name} lastAdmin={user.last_admin} done={load} />}
         </article>
       ))}
       <AccessKeys />
@@ -97,10 +98,10 @@ function Users({ meId }: { meId: string }) {
   );
 }
 
-export function RemoveUser({ id, who, done }: { id: string; who: string; done: () => unknown }) {
+export function RemoveUser({ id, who, lastAdmin, done }: { id: string; who: string; lastAdmin: boolean; done: () => unknown }) {
   const { t } = useI18n();
   async function remove() {
-    if (!window.confirm(t("userRemoveConfirm").replace("{who}", who))) return false;
+    if (!window.confirm((lastAdmin ? `${t("lastAdminWarn")}\n\n` : "") + t("userRemoveConfirm").replace("{who}", who))) return false;
     await api(`/staff/users/${id}`, { method: "DELETE" });
     await done();
   }

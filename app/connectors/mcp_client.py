@@ -115,10 +115,11 @@ async def refresh_tools(settings: Settings, server: McpServer) -> None:
 
 
 def read_only(tool: dict[str, Any]) -> bool:
-    """The admin's choice, or the server's readOnlyHint when there is none."""
+    """The admin's choice. Without one: on only for a readOnlyHint tool that is not also destructive."""
     if "read_only" in tool:
         return tool["read_only"] is True
-    return (tool.get("annotations") or {}).get("readOnlyHint") is True
+    notes = tool.get("annotations") or {}
+    return notes.get("readOnlyHint") is True and notes.get("destructiveHint") is not True
 
 
 def offered_name(server_name: str, tool_name: str) -> str:

@@ -61,7 +61,7 @@ async def get_messages(
             row
             for row in rows
             if (row.role == "staff" and row.type == "text")
-            or (row.role in {"user", "model"} and row.type in {"text", "event"})
+            or (row.role in {"user", "model"} and row.type in {"text", "event"} and not (row.content or {}).get("internal"))
         ]
     return [MessageOut.model_validate(row, from_attributes=True) for row in rows]
 

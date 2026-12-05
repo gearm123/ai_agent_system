@@ -169,7 +169,7 @@ async def run_agent(
         conversation_id=conversation_id,
         user_id=user_id,
         trigger=trigger,
-        title=text if trigger in {"chat", "delegation"} else None,
+        title=text if trigger in {"chat", "delegation"} and not internal else None,
         parent_conversation_id=parent_conversation_id,
     )
     conversation_token = conversation_id_var.set(conversation.id)
@@ -207,7 +207,7 @@ async def run_agent(
         conversation_id=conversation.id,
         run_id=run.id,
         role="user",
-        type="text" if trigger in {"chat", "delegation"} else "event",
+        type="text" if trigger in {"chat", "delegation"} and not internal else "event",
         content=content,
     )
     turn_images = {user_message.id: images}
@@ -269,7 +269,7 @@ async def run_agent(
         if conversation.handled_by == "human":
             await notify_waiting_staff(session, conversation, text, bound)
             status = "with_human"
-        elif trigger == "chat" and message_asks_for_a_person(text):
+        elif trigger == "chat" and not internal and message_asks_for_a_person(text):
             await pass_to_team(
                 session,
                 conversation,

@@ -162,7 +162,7 @@ def _visible_message(row: Message) -> dict | None:
     if kind is None:
         return None
     content = row.content or {}
-    if content.get("staff_only"):
+    if content.get("staff_only") or content.get("internal"):
         return None
     if kind == "event" and str(content.get("text") or "").startswith("Notified the team"):
         return None

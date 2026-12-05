@@ -341,7 +341,7 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
   );
 }
 
-interface Person { id: string; name: string; email: string; role: string; active: boolean }
+interface Person { id: string; name: string; email: string; role: string; active: boolean; last_admin: boolean }
 
 export function People({ check, saved, version }: { check: () => Promise<void>; saved: () => void; version: number }) {
   const { t } = useI18n();
@@ -376,7 +376,7 @@ export function People({ check, saved, version }: { check: () => Promise<void>; 
         <select style={{ width: "auto" }} aria-label={t("role")} value={role} onChange={(event) => setRole(event.target.value)}>{["staff", "support", "manager", "admin"].map((item) => <option key={item}>{item}</option>)}</select>
         <Button type="submit" busy={action.busy} busyText={t("inProgress")}>{t("suInvite")}</Button>
       </div>
-      <ul>{people.map((person) => <li key={person.id}><bdi>{person.email || person.name}</bdi> · {person.role} · {t(person.active ? "suActive" : "suInvited")} <RemoveUser id={person.id} who={person.email || person.name} done={async () => { await load(); saved(); }} /></li>)}</ul>
+      <ul>{people.map((person) => <li key={person.id}><bdi>{person.email || person.name}</bdi> · {person.role} · {t(person.active ? "suActive" : "suInvited")} <RemoveUser id={person.id} who={person.email || person.name} lastAdmin={person.last_admin} done={async () => { await load(); saved(); }} /></li>)}</ul>
       <Problem text={action.error} />
     </form>
   );
