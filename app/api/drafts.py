@@ -308,6 +308,18 @@ async def list_matches(request: Request, platform: str = "", session: AsyncSessi
 
 class CloseIn(BaseModel):
     reason: CloseReason
+    her_name: str = Field(default="", max_length=200)
+
+
+async def _new_match(session: AsyncSession, actor: Actor, thread_key: str, her_name: str) -> Conversation:
+    if len(thread_key) > 500:
+        raise HTTPException(status_code=400, detail="The thread key is too long.")
+    conversation = await create_conversation(
+        session, customer_id=actor.customer_id, agent_name=AGENT, user_id=actor.user_id, trigger="chat",
+        title=thread_title(thread_key, her_name) or thread_key[:200],
+    )
+    conversation.thread_key = thread_key
+    return conversation
 
 
 class ThreadMessage(BaseModel):
@@ -327,13 +339,7 @@ async def replace_thread(thread_key: str, body: ThreadIn, request: Request, sess
     actor = await _owner(request, session)
     conversation = await _match(session, actor, thread_key)
     if conversation is None:
-        if len(thread_key) > 500:
-            raise HTTPException(status_code=400, detail="The thread key is too long.")
-        conversation = await create_conversation(
-            session, customer_id=actor.customer_id, agent_name=AGENT, user_id=actor.user_id, trigger="chat",
-            title=thread_title(thread_key, body.her_name) or thread_key[:200],
-        )
-        conversation.thread_key = thread_key
+        conversation = await _new_match(session, actor, thread_key, body.her_name)
     else:
         reopen_if_she_wrote(conversation, body.messages)
         if conversation.match_status == "closed":
@@ -386,5 +392,8 @@ async def close_match(thread_key: str, body: CloseIn, request: Request, session:
     actor = await _owner(request, session)
     conversation = await _match(session, actor, thread_key)
     if conversation is None:
-        raise HTTPException(status_code=404, detail="Match not found.")
+        if not body.her_name.strip():
+            raise HTTPException(status_code=404, detail="Match not found.")
+        # Closed by name before anything was saved for it: record it, so that it stays closed.
+        conversation = await _new_match(session, actor, thread_key, body.her_name)
     return await _close(session, actor, conversation, thread_key, body.reason)

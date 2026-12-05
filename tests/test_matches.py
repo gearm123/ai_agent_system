@@ -91,3 +91,18 @@ async def test_deciding_a_draft_closes_the_match(api, reply, action, reason):
         assert (await session.get(Draft, extra["id"])).status == ("stale" if reason else "pending")
     assert await _keys(application) == ([] if reason else [f"Match {thread}"])
     assert (await _open(client, personal, thread)).status_code == (409 if reason else 200)
+
+
+@pytest.mark.asyncio
+async def test_a_match_closed_before_anything_was_saved_stays_closed(api):
+    client, application = api
+    _, personal = (await _users(application))["gil"]
+    url = "/matches/okcupid.com/match/Gal/id-1/close"
+    assert (await client.post(url, headers=personal, json={"reason": "ended_by_user"})).status_code == 404
+    closed = await client.post(url, headers=personal, json={"reason": "ended_by_user", "her_name": "Gal"})
+    assert closed.json()["status"] == "closed"
+    rows = (await client.get("/matches?platform=okcupid", headers=personal)).json()
+    assert [(row["thread_key"], row["status"]) for row in rows] == [("okcupid.com/match/Gal/id-1", "closed")]
+    reopened = await client.post(url.replace("/close", "/reopen"), headers=personal, json={})
+    assert reopened.json()["status"] == "active"
+
