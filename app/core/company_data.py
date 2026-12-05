@@ -59,7 +59,7 @@ async def export_company(session: AsyncSession, company_id: str) -> bytes:
             ("sources", CustomerSource, CustomerSource.customer_id),
             ("connections", CustomerConnection, CustomerConnection.customer_id),
             ("widgets", Widget, Widget.company_id),
-            ("mcp_servers", McpServer, McpServer.company_id == company_id),
+            ("mcp_servers", McpServer, McpServer.company_id),
             ("telegram_bots", TelegramBot, TelegramBot.company_id),
             ("telegram_chats", TelegramChat, TelegramChat.company_id),
             ("users", User, User.customer_id),

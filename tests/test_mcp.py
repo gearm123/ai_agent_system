@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import io
+import zipfile
 
 import httpx2
 import pytest
@@ -132,7 +133,10 @@ async def test_listing_toggling_and_the_secret(api, fake):
         assert {spec.name for spec in specs} == {"crm__lookup", "crm__fail"}
         from app.core.company_data import delete_company, export_company
 
-        assert SECRET.encode() not in await export_company(session, "acme_test")
+        with zipfile.ZipFile(io.BytesIO(await export_company(session, "acme_test"))) as archive:
+            exported = "".join(archive.read(name).decode() for name in archive.namelist())
+        assert "http://localhost/mcp" in exported
+        assert SECRET not in exported and server.secret_enc not in exported
         await delete_company(session, "acme_test")
         assert await session.scalar(select(McpServer)) is None
 
