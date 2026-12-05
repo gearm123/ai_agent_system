@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { Button, notify } from "../ui";
+import { Advanced, Group } from "./sectionLayout";
 
 const TOOLS = ["company_api_request", "email_send", "drive_upload_file", "drive_move_file", "drive_create_draft_document"];
 const METHODS = ["POST", "PUT", "PATCH", "DELETE"];
@@ -91,8 +92,7 @@ export function WritePolicy() {
   const narrow = { width: "auto" } as const;
   return (
     <form className="cards" onSubmit={save}>
-      <section>
-        <h3>{t("wpTitle")}</h3>
+      <Group>
         <small style={{ ...help, marginBottom: 12 }}>{t("helpPolicy")}</small>
         <label style={block}>
           <strong style={{ display: "block", marginBottom: 4 }}>{t("wpMode")}</strong>
@@ -109,6 +109,8 @@ export function WritePolicy() {
           <strong style={{ display: "block", marginBottom: 4 }}>{t("wpBulk")}</strong>
           <input type="number" min={0} step={1} required value={bulk} onChange={(event) => setBulk(event.target.value)} />
         </label>
+      </Group>
+      <Advanced>
         <strong>{t("wpRules")}</strong>
         <small style={{ ...help, marginBottom: 8 }}>{t("wpRulesHelp")}</small>
         {rules.map((rule, index) => (
@@ -136,7 +138,7 @@ export function WritePolicy() {
           <small style={help}>{t("wpPathsHelp")}</small>
           <pre dir="ltr" style={{ ...help, overflowX: "auto" }}>{EXAMPLE}</pre>
         </label>
-      </section>
+      </Advanced>
       <Button type="submit" busy={saving} disabled={!loaded}>{t("save")}</Button>
       {error ? <p className="error" role="alert">{error}</p> : null}
     </form>

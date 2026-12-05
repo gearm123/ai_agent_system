@@ -58,8 +58,7 @@ export function TelegramSection({ id, check, saved }: { id: string; check?: () =
   ) : null;
 
   return (
-    <form className="card" onSubmit={save} noValidate>
-      <h4>{t("suTelegram")}</h4>
+    <form onSubmit={save} noValidate>
       {!bot ? null : bot.configured ? (
         <>
           <p role="status"><strong>{t("srcConnected")}</strong> · <a href={telegramLink(bot.bot_username || "")} target="_blank" rel="noreferrer"><bdi dir="ltr">@{bot.bot_username}</bdi></a></p>

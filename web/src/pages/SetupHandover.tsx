@@ -47,7 +47,7 @@ export function Handover({ companyId, check, version, website, admin, saved }: P
 
   return (
     <div className="card">
-      <h4>{t("suHandover")}</h4>
+      {!(website && snippet) && !telegram && !admin && !invites.length ? <p>{t("secNothing")}</p> : null}
       {website && snippet ? <CopyBlock key={snippet} label={t("suWidgetSnippet")} value={snippet} /> : null}
       {telegram ? <CopyBlock key={telegram} label={t("suTelegramLink")} value={telegram} /> : null}
       {admin ? (

@@ -69,6 +69,7 @@ export function McpSection({ id, check, saved }: { id: string; check: () => Prom
           <p><strong><bdi dir="ltr">{server.name}</bdi></strong> · <bdi dir="ltr">{server.url}</bdi></p>
           <Problem text={server.last_error} />
           {server.tools.length ? null : <small style={muted}>{t("mcpNoTools")}</small>}
+          {server.tools.length ? <details className="advanced"><summary>{t("secTools")} ({server.tools.filter((tool) => tool.enabled).length}/{server.tools.length})</summary>
           {server.tools.map((tool) => (
             <div key={tool.name}>
               <label style={{ display: "inline-block", marginInlineEnd: 12 }}>
@@ -83,6 +84,7 @@ export function McpSection({ id, check, saved }: { id: string; check: () => Prom
               {tool.description ? <small style={muted} dir="auto">{tool.description}</small> : null}
             </div>
           ))}
+          </details> : null}
           <div className="row">
             <ActionButton className="ghost" success={t("mcpTested")} action={() => test(server)}>{t("mcpTest")}</ActionButton>
             <ActionButton className="ghost" success={t("mcpRemoved")} action={() => remove(server)}>{t("mcpRemove")}</ActionButton>

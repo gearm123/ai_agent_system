@@ -1,10 +1,11 @@
-import { FormEvent, ReactNode, useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { localTime, RemoveUser } from "./Admin";
 import { ActionButton, Button } from "../ui";
 import { ApiCatalogs, Catalog } from "./ApiCatalogs";
 import { ImportApi, ImportedSettings, Step } from "./ImportApi";
+import { Advanced, Group } from "./sectionLayout";
 import { block, Company, muted, Problem, SaveRow, send, useAction, WebsitePages } from "./setupShared";
 
 interface Props { id: string; check: () => Promise<void>; saved: () => void }
@@ -70,26 +71,31 @@ export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websi
 
   const status = source && source.status in SYNC ? (source.status as keyof typeof SYNC) : "idle";
   return (
-    <form className="card" onSubmit={save} noValidate>
-      <h4>{t("suWebsite")}</h4>
-      <label style={block}>{t("suUrl")}<input dir="ltr" placeholder="https://www.example.com" value={url} onChange={(event) => setUrl(event.target.value)} /></label>
-      <p role="status">{t("suStatus")}: {t(SYNC[status])} · {t("suFailed")}: {source?.failed || 0} · {t("suLastSync")}: {source?.finished_at ? localTime(source.finished_at) : "—"}</p>
-      {source ? <WebsitePages source={source} /> : null}
-      <Problem text={source?.error || ""} />
-      {stored ? <ActionButton className="ghost" success={t("syncQueued")} action={async () => { await check(); await startSync(); }}>{t("suSyncAgain")}</ActionButton> : null}
-      <label style={block}>{t("suDisplay")}
-        <select value={form.display_mode} onChange={(event) => setForm({ ...form, display_mode: event.target.value })}>
-          <option value="bubble">{t("suBubble")}</option><option value="panel">{t("suPanel")}</option><option value="inline">{t("suInline")}</option>
-        </select>
-      </label>
-      <label style={block}>{t("suLanguage")}
-        <select value={form.language} onChange={(event) => setForm({ ...form, language: event.target.value })}><option value="en">English</option><option value="he">עברית</option></select>
-      </label>
-      <label style={block}>{t("suHandoff")}
-        <select value={form.handoff_mode} onChange={(event) => setForm({ ...form, handoff_mode: event.target.value })}><option value="team">{t("suTeam")}</option><option value="notify">{t("suNotify")}</option></select>
-      </label>
-      <label style={block}>{t("suEmail")}<input type="email" dir="ltr" value={form.handoff_email} onChange={(event) => setForm({ ...form, handoff_email: event.target.value })} /></label>
-      <label style={block}>{t("suOrigins")}<input dir="ltr" placeholder="https://www.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /></label>
+    <form className="cards" onSubmit={save} noValidate>
+      <Group title={t("secSite")}>
+        <label style={block}>{t("suUrl")}<input dir="ltr" placeholder="https://www.example.com" value={url} onChange={(event) => setUrl(event.target.value)} /></label>
+        <p role="status">{t("suStatus")}: {t(SYNC[status])} · {t("suFailed")}: {source?.failed || 0} · {t("suLastSync")}: {source?.finished_at ? localTime(source.finished_at) : "—"}</p>
+        {source ? <WebsitePages source={source} /> : null}
+        <Problem text={source?.error || ""} />
+        {stored ? <ActionButton className="ghost" success={t("syncQueued")} action={async () => { await check(); await startSync(); }}>{t("suSyncAgain")}</ActionButton> : null}
+      </Group>
+      <Group title={t("secWidget")}>
+        <label style={block}>{t("suDisplay")}
+          <select value={form.display_mode} onChange={(event) => setForm({ ...form, display_mode: event.target.value })}>
+            <option value="bubble">{t("suBubble")}</option><option value="panel">{t("suPanel")}</option><option value="inline">{t("suInline")}</option>
+          </select>
+        </label>
+        <label style={block}>{t("suLanguage")}
+          <select value={form.language} onChange={(event) => setForm({ ...form, language: event.target.value })}><option value="en">English</option><option value="he">עברית</option></select>
+        </label>
+        <label style={block}>{t("suOrigins")}<input dir="ltr" placeholder="https://www.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /></label>
+      </Group>
+      <Group title={t("suHandoff")}>
+        <label style={block}>{t("suHandoff")}
+          <select value={form.handoff_mode} onChange={(event) => setForm({ ...form, handoff_mode: event.target.value })}><option value="team">{t("suTeam")}</option><option value="notify">{t("suNotify")}</option></select>
+        </label>
+        <label style={block}>{t("suEmail")}<input type="email" dir="ltr" value={form.handoff_email} onChange={(event) => setForm({ ...form, handoff_email: event.target.value })} /></label>
+      </Group>
       {loaded ? <SaveRow action={action} /> : <Problem text={action.error} />}
     </form>
   );
@@ -105,7 +111,7 @@ interface Template { key: string; name: string; base_url: string; auth: string; 
 
 const pretty = (value: object) => JSON.stringify(value, null, 2);
 
-export function AdminSection({ check, saved, children }: Props & { children: ReactNode }) {
+export function AdminSection({ check, saved }: Props) {
   const { t } = useI18n();
   const [form, setForm] = useState({ base: "", kind: "bearer", param: "", secret: "", guide: "", paths: "", writes: "approve", origins: "", mappings: "[]", rules: "[]" });
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -200,8 +206,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
   const current = stored || { company_api_base_url: "", company_api_auth: "", company_api_guide: "", company_api_paths: [], company_api_write_paths: [] };
 
   return (
-    <div className="card">
-      <h4>{t("suAdmin")}</h4>
+    <div className="cards">
       <ImportApi
         current={current}
         ready={Boolean(stored)}
@@ -223,7 +228,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
           </div>
         ) : null}
       />
-      <form id="admin-api" onSubmit={save}>
+      <form id="admin-api" className="cards" onSubmit={save}>
         <Step number={3} title={t("stConnect")} help={t("stConnectHelp")}>
           <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>
           <label style={block}>{t("suAuth")}
@@ -233,7 +238,6 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
           </label>
           {form.kind === "header" || form.kind === "query" ? <label style={block}>{t("suAuthName")}<input dir="ltr" required value={form.param} onChange={(event) => setForm({ ...form, param: event.target.value })} /></label> : null}
           <label style={block}>{t("suSecret")}<input type="password" autoComplete="new-password" dir="ltr" placeholder={t(stored?.company_api_token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
-          {stored ? <SaveRow action={action} /> : null}
         </Step>
         <Step number={4} title={t("stTest")} help={t("suTestHelp")}>
           <div className="row">
@@ -250,23 +254,21 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
             <small style={muted}>{t("helpPolicy")}</small>
           </label>
         </Step>
-        <details style={block}>
-          <summary>{t("stAdvanced")}</summary>
+        <Advanced>
           <label style={block}>{t("suGuide")}<textarea dir="auto" rows={6} value={form.guide} onChange={(event) => setForm({ ...form, guide: event.target.value })} /></label>
           <label style={block}>{t("suPaths")}<textarea dir="ltr" rows={3} value={form.paths} onChange={(event) => setForm({ ...form, paths: event.target.value })} /><small style={muted}>{t("helpPaths")}</small></label>
           <ApiCatalogs rows={catalogs} change={setCatalogs} />
           <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={mono} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /><small style={muted}>{t("wpPathsHelp")}</small></label>
           <label style={block}>{t("suRules")}<textarea dir="ltr" rows={3} spellCheck={false} style={mono} value={form.rules} onChange={(event) => setForm({ ...form, rules: event.target.value })} /><small style={muted}>{t("helpRules")}</small></label>
           <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /><small style={muted}>{t("helpOrigins")}</small></label>
-        </details>
+        </Advanced>
         {stored ? <SaveRow action={action} /> : <Problem text={action.error} />}
       </form>
-      {children}
     </div>
   );
 }
 
-export function InternalSection({ id, check, saved, children }: Props & { children: ReactNode }) {
+export function InternalSection({ id, check, saved }: Props) {
   const { t } = useI18n();
   const [google, setGoogle] = useState<Company | null>(null);
   const [link, setLink] = useState({ url: "", expires_at: "" });
@@ -320,8 +322,8 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
   }
 
   return (
-    <div className="card">
-      <h4>{t("suInternal")}</h4>
+    <div className="cards">
+      <Group title="Google">
       <p>{google?.google ? <>{t("suConnected")}: <bdi>{google.google_email}</bdi> · {new Date(google.google_connected_at).toLocaleString()}</> : t("suNotConnected")}</p>
       {direct ? <ActionButton action={connectMine} success="">{t("suConnectMine")}</ActionButton> : null}
       <small style={muted}>{t("suLinkHelp")}</small>
@@ -332,11 +334,13 @@ export function InternalSection({ id, check, saved, children }: Props & { childr
         {copied ? <span role="status">{t("suCopied")}</span> : null}
       </div>
       {link.url ? <><pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{link.url}</pre><small style={muted}>{t("suExpires")}: {new Date(link.expires_at).toLocaleString()}</small></> : null}
-      <label style={{ ...block, marginTop: 12 }}>{t("suUpload")}<input type="file" multiple disabled={action.busy} onChange={(event) => { const chosen = Array.from(event.target.files || []); event.target.value = ""; if (chosen.length) upload(chosen); }} /></label>
+      </Group>
+      <Group title={t("source_uploads")}>
+      <label style={block}>{t("suUpload")}<input type="file" multiple disabled={action.busy} onChange={(event) => { const chosen = Array.from(event.target.files || []); event.target.value = ""; if (chosen.length) upload(chosen); }} /></label>
       {action.busy ? <p role="status">{t("suUploading")}</p> : null}
       {files.length ? <><p>{t("suUploaded")}</p><ul>{files.map((item) => <li key={item.id} dir="auto">{item.name}</li>)}</ul></> : null}
+      </Group>
       <Problem text={action.error} />
-      {children}
     </div>
   );
 }
@@ -369,8 +373,8 @@ export function People({ check, saved, version }: { check: () => Promise<void>; 
   }
 
   return (
-    <form onSubmit={invite} noValidate style={{ marginTop: 16 }}>
-      <strong>{t("suPeople")}</strong>
+    <form className="card" onSubmit={invite} noValidate>
+      <h4>{t("suPeople")}</h4>
       <div className="row">
         <input type="email" dir="ltr" aria-label={t("email")} placeholder={t("email")} value={email} onChange={(event) => setEmail(event.target.value)} />
         <select style={{ width: "auto" }} aria-label={t("role")} value={role} onChange={(event) => setRole(event.target.value)}>{["staff", "support", "manager", "admin"].map((item) => <option key={item}>{item}</option>)}</select>

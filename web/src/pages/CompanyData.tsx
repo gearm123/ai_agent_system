@@ -17,8 +17,7 @@ export function CompanyData({ company, platform }: { company: { id: string; name
   }
 
   return (
-    <section className="cards">
-      <h3>{t("dataTitle")}</h3>
+    <section className="card">
       <small style={help}>{t("dataExportHelp")}</small>
       <ActionButton success={t("done")} action={() => download(`/staff/company-export?company_id=${encodeURIComponent(company.id)}`, `${company.id}-export.zip`)}>{t("dataExport")}</ActionButton>
       {platform ? (

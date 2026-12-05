@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
@@ -7,7 +7,14 @@ import { McpSection } from "./McpSection";
 import { Handover } from "./SetupHandover";
 import { TelegramSection } from "./TelegramSection";
 import { AdminSection, InternalSection, People, WebsiteSection } from "./SetupSections";
-import { block, Company, muted, openSetup, Problem, PURPOSES, SaveRow, send, useAction } from "./setupShared";
+import { block, Company, openSetup, Problem, PURPOSES, SaveRow, send, useAction } from "./setupShared";
+import { Group, SectionHead, SectionLayout, useSection } from "./sectionLayout";
+import { PurposeCards, SetupHeader, useSetupStatus } from "./SetupOverview";
+
+const SECTIONS = ["overview", "company", "website", "admin", "internal", "telegram", "users", "handover"] as const;
+type SectionKey = (typeof SECTIONS)[number];
+const TITLES = { overview: "secOverview", company: "suBasics", website: "suWebsite", admin: "suAdmin", internal: "suInternal", telegram: "suTelegram", users: "suUsers", handover: "suHandover" } as const;
+const HELP = { overview: "secOverviewHelp", company: "secCompanyHelp", website: "secWebsiteHelp", admin: "secAdminHelp", internal: "secInternalHelp", telegram: "secTelegramHelp", users: "secUsersHelp", handover: "secHandoverHelp" } as const;
 
 /** One page that sets up the selected company, or creates a new one. Platform admins only. */
 export function Setup({ me }: { me: Me }) {
@@ -18,6 +25,8 @@ export function Setup({ me }: { me: Me }) {
   const [version, setVersion] = useState(0);
   const action = useAction();
   const purposes = useAction();
+  const { current, search } = useSection(SECTIONS, id ? "overview" : "company");
+  const seen = useRef(new Set<SectionKey>());
 
   useEffect(() => {
     if (!id) return;
@@ -33,6 +42,8 @@ export function Setup({ me }: { me: Me }) {
   }
   const saved = () => setVersion((count) => count + 1);
 
+  const status = useSetupStatus(id, check, version, company);
+
   function toggle(key: string, on: boolean) {
     if (!company) return;
     const chosen = on ? [...company.purposes, key] : company.purposes.filter((item) => item !== key);
@@ -43,31 +54,37 @@ export function Setup({ me }: { me: Me }) {
   }
 
   if (id && !company) return <Problem text={action.error} />;
+  if (id && !company) return <Problem text={action.error} />;
   const has = (key: string) => Boolean(company?.purposes.includes(key));
   const section = { check, saved, id };
-  const people = <People check={check} saved={saved} version={version} />;
+  // A section stays mounted once opened, so switching never throws away what was typed.
+  seen.current.add(current);
+  const panel = (key: SectionKey, body: () => ReactNode) => {
+    if (!seen.current.has(key)) return null;
+    const purpose = PURPOSES.find(([name]) => name === key);
+    return (
+      <div className="cards" data-section={key} hidden={key !== current}>
+        <SectionHead title={t(TITLES[key])} help={t(HELP[key])} />
+        {!company && key !== "company" ? <Group><p>{t("suSaveFirst")}</p></Group>
+          : purpose && !has(key) ? <Group><p>{t("secOff")} <Link to={{ search: search("overview") }}>{t("secOverview")}</Link></p></Group>
+          : body()}
+      </div>
+    );
+  };
   return (
     <div className="cards">
       <Link to="/admin/customers">{t("suBack")}</Link>
-      {company ? <h3 dir="auto">{company.name} <small>({company.company_id})</small></h3> : <h3>{t("suNew")}</h3>}
-      <Basics key={id} company={company} check={check} onSaved={setCompany} />
-      <fieldset className="card">
-        <legend>{t("suPurposes")}</legend>
-        {company ? null : <small style={muted}>{t("suSaveFirst")}</small>}
-        {PURPOSES.map(([key, label]) => (
-          <label key={key} style={{ marginInlineEnd: 18 }}>
-            <input type="checkbox" style={{ width: "auto", marginInlineEnd: 6 }} disabled={!company || purposes.busy} checked={has(key)} onChange={(event) => toggle(key, event.target.checked)} />
-            {t(label)}
-          </label>
-        ))}
-        <Problem text={purposes.error} />
-      </fieldset>
-      {company && has("website") ? <WebsiteSection {...section} websiteUrl={company.website_url} /> : null}
-      {company && has("admin") ? <AdminSection {...section}>{has("internal") ? null : people}</AdminSection> : null}
-      {company && has("admin") ? <McpSection {...section} /> : null}
-      {company && has("internal") ? <InternalSection {...section}>{people}</InternalSection> : null}
-      {company && has("telegram") ? <TelegramSection key={version} {...section} /> : null}
-      {company ? <Handover companyId={id} check={check} version={version} website={has("website")} admin={has("admin")} saved={saved} /> : null}
+      {company ? <SetupHeader company={company} status={status} /> : <header className="card setup-head"><h3>{t("suNew")}</h3></header>}
+      <SectionLayout items={SECTIONS.map((key) => ({ key, label: t(TITLES[key]) }))} current={current} search={search}>
+        {panel("overview", () => <PurposeCards company={company!} status={status} busy={purposes.busy} toggle={toggle} search={search} error={purposes.error} />)}
+        {panel("company", () => <Basics key={id} company={company} check={check} onSaved={(row) => { setCompany(row); saved(); }} />)}
+        {panel("website", () => <WebsiteSection {...section} websiteUrl={company!.website_url} />)}
+        {panel("admin", () => <><AdminSection {...section} /><McpSection {...section} /></>)}
+        {panel("internal", () => <InternalSection {...section} />)}
+        {panel("telegram", () => <Group><TelegramSection key={version} {...section} /></Group>)}
+        {panel("users", () => <People check={check} saved={saved} version={version} />)}
+        {panel("handover", () => <Handover companyId={id} check={check} version={version} website={has("website")} admin={has("admin")} saved={saved} />)}
+      </SectionLayout>
     </div>
   );
 }
@@ -98,8 +115,8 @@ function Basics({ company, check, onSaved }: { company: Company | null; check: (
   }
 
   return (
-    <form className="card" onSubmit={save}>
-      <h4>{t("suBasics")}</h4>
+    <form className="cards" onSubmit={save}>
+      <Group title={t("secDetails")}>
       <label style={block}>{t("suName")}<input dir="auto" required maxLength={200} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
       <label style={block}>{t("suDescription")}<textarea dir="auto" rows={2} maxLength={2000} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
       <label style={block}>{t("suType")}
@@ -108,7 +125,10 @@ function Basics({ company, check, onSaved }: { company: Company | null; check: (
           {STARTERS.map((item) => <option key={item.key} value={item.key}>{item.label[lang]}</option>)}
         </select>
       </label>
+      </Group>
+      <Group title={t("extraInstructions")}>
       <label style={block}>{t("extraInstructions")} ({form.extra_instructions.length}/4000)<textarea dir="auto" rows={7} maxLength={4000} value={form.extra_instructions} onChange={(event) => setForm({ ...form, extra_instructions: event.target.value })} /><small style={{ display: "block", color: "#777", marginBlock: 4 }}>{t("extraInstructionsHelp")}</small></label>
+      </Group>
       <SaveRow action={action} />
     </form>
   );

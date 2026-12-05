@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useEffect, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { NavLink, useOutletContext } from "react-router-dom";
 import { api, Me } from "../api";
 import { useI18n } from "../i18n";
@@ -10,6 +10,7 @@ import { Customers } from "./Customers";
 import { Setup } from "./Setup";
 import { TelegramSection } from "./TelegramSection";
 import { WebsitePages } from "./setupShared";
+import { Advanced, Group, SectionHead, SectionLayout, useSection } from "./sectionLayout";
 import { EMBED_PHP, EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
 
 const INTROS = {
@@ -55,10 +56,7 @@ export function Admin({ page }: { page: string }) {
       {page === "policies" ? <Policies /> : null}
       {page === "schedules" ? <Schedules /> : null}
       {page === "widgets" ? <Widgets /> : null}
-      {page === "settings" ? <Settings /> : null}
-      {page === "settings" && me.company && (me.user.role === "admin" || me.platform_admin) ? <TelegramSection key={me.company.id} id={me.company.id} /> : null}
-      {page === "settings" && (me.user.role === "admin" || me.platform_admin) ? <WritePolicy /> : null}
-      {page === "settings" && me.company && (me.user.role === "admin" || me.platform_admin) ? <CompanyData company={me.company} platform={me.platform_admin} /> : null}
+      {page === "settings" ? <SettingsPage me={me} /> : null}
     </div>
   );
 }
@@ -511,7 +509,34 @@ function Field({ label, help, children }: { label: string; help?: string; childr
   );
 }
 
-function Settings() {
+const SETTINGS = {
+  company: ["suBasics", "secCompanyHelp"], website: ["secEmbed", "secEmbedHelp"], admin: ["secApi", "secAdminHelp"],
+  rules: ["wpTitle", "secRulesHelp"], telegram: ["suTelegram", "secTelegramHelp"], data: ["dataTitle", "secDataHelp"],
+} as const;
+type SettingsKey = keyof typeof SETTINGS;
+
+function SettingsPage({ me }: { me: Me }) {
+  const { t } = useI18n();
+  const owner = me.user.role === "admin" || me.platform_admin;
+  const keys = (Object.keys(SETTINGS) as SettingsKey[]).filter((key) => key === "rules" ? owner : key === "telegram" || key === "data" ? owner && Boolean(me.company) : true);
+  const { current, search, open } = useSection(keys, "company");
+  const seen = useRef(new Set<SettingsKey>());
+  seen.current.add(current);
+  const form = current === "company" || current === "website" || current === "admin";
+  const panel = (key: SettingsKey, body: () => ReactNode) => keys.includes(key) && seen.current.has(key)
+    ? <div className="cards" data-panel={key} hidden={key !== current}>{body()}</div> : null;
+  return (
+    <SectionLayout items={keys.map((key) => ({ key, label: t(SETTINGS[key][0]) }))} current={current} search={search}>
+      <SectionHead title={t(SETTINGS[current][0])} help={t(SETTINGS[current][1])} />
+      <div className="cards" hidden={!form}><Settings current={current} open={open} /></div>
+      {panel("rules", () => <WritePolicy />)}
+      {panel("telegram", () => <Group><TelegramSection key={me.company!.id} id={me.company!.id} /></Group>)}
+      {panel("data", () => <CompanyData company={me.company!} platform={me.platform_admin} />)}
+    </SectionLayout>
+  );
+}
+
+function Settings({ current, open }: { current: SettingsKey; open: (key: SettingsKey) => void }) {
   const { t } = useI18n();
   const [form, setForm] = useState({ name: "", description: "", extra_instructions: "", website_url: "", timezone: "", business_hours: "{}", branding: "{}", custom_domains: "", embed_origins: "", embed_agent: "" });
   const [api_, setApi] = useState({ mode: "mock", base_url: "", token: "", token_set: false, kind: "bearer", param: "", guide: "", paths: "" });
@@ -573,25 +598,32 @@ function Settings() {
     });
   }
 
-  const section = { marginBottom: 28 } as const;
   return (
     <>
       <form className="cards" onSubmit={(event) => { event.preventDefault(); save(); }}
         onInvalid={(event) => {
           const field = event.target as HTMLInputElement;
+          const owning = field.closest<HTMLElement>("[data-section]")?.dataset.section as SettingsKey | undefined;
+          if (owning) open(owning);
           notify("error", field.validationMessage || "Please check the highlighted field");
         }}>
-        <section style={section}>
-          <h3>Company</h3>
+        <div className="cards" data-section="company" hidden={current !== "company"}>
+        <Group title={t("secDetails")}>
           <Field label="Name"><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></Field>
           <Field label="Description" help="Used by the agents to introduce the company"><textarea rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></Field>
           <Field label={t("extraInstructions")} help={`${t("extraInstructionsHelp")} (${form.extra_instructions.length}/4000)`}><textarea rows={6} maxLength={4000} dir="auto" value={form.extra_instructions} onChange={(event) => setForm({ ...form, extra_instructions: event.target.value })} /></Field>
           <Field label="Website URL" help="Synced as the website data source"><input type="url" placeholder="https://www.example.com" value={form.website_url} onChange={(event) => setForm({ ...form, website_url: event.target.value })} /></Field>
           <Field label="Timezone" help="Used for reminders and times shown to agents"><input placeholder="Asia/Jerusalem" value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })} /></Field>
-        </section>
+        </Group>
+        <Advanced>
+          <Field label="Business hours (JSON)"><textarea rows={4} value={form.business_hours} onChange={(event) => setForm({ ...form, business_hours: event.target.value })} /></Field>
+          <Field label="Branding (JSON)"><textarea rows={4} value={form.branding} onChange={(event) => setForm({ ...form, branding: event.target.value })} /></Field>
+          <Field label="Custom domains" help="Comma-separated, e.g. ai.example.com"><input placeholder="ai.example.com" value={form.custom_domains} onChange={(event) => setForm({ ...form, custom_domains: event.target.value })} /></Field>
+        </Advanced>
+        </div>
 
-        <section style={section}>
-          <h3>Embedding in your app</h3>
+        <div className="cards" data-section="website" hidden={current !== "website"}>
+        <Group>
           <Field label={t("lblOrigins")} help={t("helpOrigins")}><input placeholder="https://admin.example.com" value={form.embed_origins} onChange={(event) => setForm({ ...form, embed_origins: event.target.value })} /></Field>
           <Field label="Embedded chat agent" help="The only agent used in the embedded chat">
             <select value={form.embed_agent} onChange={(event) => setForm({ ...form, embed_agent: event.target.value })}>
@@ -609,10 +641,11 @@ function Settings() {
               <small style={{ color: "#777", marginLeft: 8 }}>Shown once</small>
             </div>
           ) : null}
-        </section>
+        </Group>
+        </div>
 
-        <section style={section}>
-          <h3>Company API</h3>
+        <div className="cards" data-section="admin" hidden={current !== "admin"}>
+        <Group>
           <Field label="Mode" help="mock = demo data, live = calls your system">
             <select value={api_.mode} onChange={(event) => setApi({ ...api_, mode: event.target.value })}>
               <option value="mock">mock</option>
@@ -631,28 +664,23 @@ function Settings() {
             </select>
           </Field>
           {api_.kind === "header" || api_.kind === "query" ? <Field label={api_.kind === "header" ? "Header name" : "Query parameter"}><input placeholder={api_.kind === "header" ? "X-Api-Key" : "api_key"} value={api_.param} onChange={(event) => setApi({ ...api_, param: event.target.value })} /></Field> : null}
+        </Group>
+        <Advanced>
           <Field label="API guide" help="Describe the endpoints in plain words; agents read this"><textarea rows={8} value={api_.guide} onChange={(event) => setApi({ ...api_, guide: event.target.value })} /></Field>
           <Field label={t("lblPaths")} help={t("helpPaths")}><textarea rows={4} placeholder="/v2/stock" value={api_.paths} onChange={(event) => setApi({ ...api_, paths: event.target.value })} /></Field>
-        </section>
+        </Advanced>
+        </div>
 
-        <details style={section}>
-          <summary><strong>Advanced</strong></summary>
-          <Field label="Business hours (JSON)"><textarea rows={4} value={form.business_hours} onChange={(event) => setForm({ ...form, business_hours: event.target.value })} /></Field>
-          <Field label="Branding (JSON)"><textarea rows={4} value={form.branding} onChange={(event) => setForm({ ...form, branding: event.target.value })} /></Field>
-          <Field label="Custom domains" help="Comma-separated, e.g. ai.example.com"><input placeholder="ai.example.com" value={form.custom_domains} onChange={(event) => setForm({ ...form, custom_domains: event.target.value })} /></Field>
-        </details>
-
-        <Button type="submit" busy={settings.saving}>{t("save")}</Button>
+        <div className="row"><Button type="submit" busy={settings.saving}>{t("save")}</Button></div>
       </form>
-      <EmbedDocs />
+      {current === "website" ? <EmbedDocs /> : null}
     </>
   );
 }
 
 function EmbedDocs() {
   return (
-    <section>
-      <h3>Embed in your app</h3>
+    <Advanced title="Embed in your app">
       <p>Add this tag to your app's pages. It shows an "AI assistant" button (add data-position="left" for the left side).</p>
       <textarea rows={2} readOnly aria-label="Embed script" value={EMBED_SCRIPT} />
       <p>Your server must answer the token URL for the signed-in user with JSON {"{ \"token\": \"...\" }"}. The token is base64url(JSON with company_id, email and exp, at most 15 minutes ahead), a dot, then base64url(HMAC-SHA256 of that body using your embed secret). Keep the secret on your server. Add your app's address to the embed origins above.</p>
@@ -662,6 +690,6 @@ function EmbedDocs() {
       <textarea rows={14} readOnly aria-label="Python example" value={embedPython("YOUR_COMPANY_ID")} />
       <h4>PHP</h4>
       <textarea rows={11} readOnly aria-label="PHP example" value={EMBED_PHP} />
-    </section>
+    </Advanced>
   );
 }

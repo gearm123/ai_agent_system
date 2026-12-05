@@ -33,8 +33,8 @@ function changes(before: string[], after: string[]) {
 
 export function Step({ number, title, help, children }: { number: number; title: string; help: string; children: ReactNode }) {
   return (
-    <section style={{ marginBottom: 20 }}>
-      <h5 style={{ marginBlock: 4 }}>{number}. {title}</h5>
+    <section className="card">
+      <h4>{number}. {title}</h4>
       <small style={{ ...muted, marginBottom: 8 }}>{help}</small>
       {children}
     </section>
