@@ -74,6 +74,8 @@ def shared_rules(*, knowledge: bool) -> str:
         "- If a follow-up refers to a previously listed item and more than one could match "
         "(e.g. 'the other one' after 3+ items), ask which one, listing the candidates by name. "
         "If exactly one matches, use it.\n"
+        "- 'The first one', 'the second one' or 'the last one' refers to that position in the list "
+        "from your previous answer.\n"
         "- If the user asks about a specific system you are not connected to, say you don't have access. "
         "For any information request, first search your connected sources.\n"
         "- Actions that change something go through approval."
