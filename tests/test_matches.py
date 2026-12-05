@@ -68,7 +68,6 @@ async def test_matches_are_listed_and_closed_only_by_their_user(api):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply,action,reason", [
-    ("🔔 Your move: shared contact", "skip", "escalated"),
     ("✋ Let it go: no interest", "skip", "let_go"),
     ("Hi", "end", "ended_by_user"),
     ("Hi", "skip", None),

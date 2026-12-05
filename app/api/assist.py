@@ -18,7 +18,7 @@ from app.core.match_thread import briefing, merge, stamp
 from app.core.runner import run_agent
 from app.db.models import CompanyKey, Conversation, Draft, MemoryNote, User
 from app.db.repositories import create_conversation, customer_agent_names, list_messages
-from app.deps import Actor, Actor, get_session, identify
+from app.deps import Actor, get_session, identify
 from app.staff.access import PLATFORM_ROLE
 from app.tools.input_documents import IMAGE_MAX_BYTES
 
