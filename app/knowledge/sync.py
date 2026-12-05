@@ -23,7 +23,7 @@ from app.companies import current_company, load_company, overlay
 from app.companies.events import flush_connection_events
 from app.config import Settings
 from app.core.permissions import drive_scope_of
-from app.db.models import CustomerSource, IndexedItem, Job, KnowledgeChunk, SourceItem, SourceSync, UploadedItem, utcnow
+from app.db.models import CompanyRecord, CustomerSource, IndexedItem, Job, KnowledgeChunk, SourceItem, SourceSync, UploadedItem, utcnow
 from app.knowledge.catalog import (
     build_source_map,
     catalog_digest,
@@ -35,6 +35,7 @@ from app.knowledge.catalog import (
     save_catalog,
     save_listing,
 )
+from app.knowledge import records
 from app.knowledge.index import DOCUMENT_TASK, replace_item_chunks, split_chunks
 from app.knowledge.sanitize import clean, clean_text
 from app.connectors.google_drive import GoogleDriveClient
@@ -66,7 +67,7 @@ GMAIL_LIMIT = 50
 READ_LIMIT = 20
 FOLDER_LIST_LIMIT = 200
 ACCOUNT_FILE_LIMIT = 200  # newest files synced when there are no folder limits
-EMBED_SOURCES = ("website", "drive")
+EMBED_SOURCES = ("website", "drive", records.SOURCE)
 EMBED_CHARS = 200_000  # characters embedded per item
 CONTENT_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 15 * 1024 * 1024  # larger files are not downloaded
@@ -134,6 +135,7 @@ def setup_hints(settings: Settings, company, sources) -> dict[str, str]:
         "outlook_mail": (lambda: GraphClient(bound).configured(), "Outlook mail is not configured"),
         "outlook_calendar": (lambda: GraphClient(bound).configured(), "Outlook calendar is not configured"),
     }
+    checks[records.SOURCE] = (lambda: bool(company.company_api_catalogs), "No API catalog is configured.")
     token = current_company.set(company)
     try:
         return {name: checks[name][1] for name in sources if name in checks and not checks[name][0]()}
@@ -238,6 +240,10 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
             )
         )
         await delete_catalog(session, customer_id, source, removed_ids)
+        if source == records.SOURCE:
+            await session.execute(
+                delete(CompanyRecord).where(CompanyRecord.customer_id == customer_id, CompanyRecord.item_id.in_(removed_ids))
+            )
         await session.commit()
     outcome = _outcome(processed, failed)
     if not seen and (existing or known) and not processed:
@@ -348,6 +354,8 @@ async def _sync_item(
         )
         return "skipped", None
     text = text[:MAX_TEXT_CHARS]
+    if source == records.SOURCE:
+        await records.store_record(session, customer_id, {**item, "text": text})
     image = item.pop("image", None)
     mime = item.pop("mime", None)
     if not isinstance(image, bytes):
@@ -551,6 +559,9 @@ async def _collect(
         return await _collect_website(settings, session, customer_id, incremental)
     if source == "uploads":
         return await _collect_uploads(session, customer_id)
+    if source == records.SOURCE:
+        company = current_company.get()
+        return await records.collect(settings, company.company_api_catalogs if company else [])
     if source == "gmail":
         return await asyncio.to_thread(_collect_gmail, settings)
     if source == "google_calendar":

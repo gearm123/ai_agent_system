@@ -12,6 +12,8 @@ from fastapi import Request
 HEADER = "x-staff-lang"
 
 EXACT = {
+    "Every catalog must be under one of the allowed API paths.": "כל קטלוג חייב להיות תחת אחד מנתיבי ה־API המותרים.",
+    "No API catalog is configured.": "לא הוגדר קטלוג API.",
     "MCP server not found.": "שרת ה־MCP לא נמצא.",
     "Tool not found.": "הכלי לא נמצא.",
     "The name needs English letters, digits or single underscores, starting with a letter.": "השם צריך להכיל אותיות באנגלית, ספרות או קו תחתון בודד, ולהתחיל באות.",

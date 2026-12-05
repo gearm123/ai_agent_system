@@ -3,6 +3,7 @@ import { api } from "../api";
 import { useI18n } from "../i18n";
 import { localTime } from "./Admin";
 import { ActionButton, Button } from "../ui";
+import { ApiCatalogs, Catalog } from "./ApiCatalogs";
 import { ImportApi, ImportedSettings, Step } from "./ImportApi";
 import { block, Company, muted, Problem, SaveRow, send, useAction, WebsitePages } from "./setupShared";
 
@@ -97,6 +98,7 @@ export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websi
 interface ApiSettings {
   company_api_base_url: string; company_api_auth: string; company_api_token_set: boolean; company_api_guide: string;
   company_api_paths: string[]; company_api_write_paths: object[]; write_policy: Policy; embed_origins: string[];
+  company_api_catalogs: Catalog[];
 }
 interface Policy { default: string; rules: object[] }
 interface Template { key: string; name: string; base_url: string; auth: string; guide: string; allowed_paths: string[]; write_paths: object[]; write_policy: Policy }
@@ -110,6 +112,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
   const [picked, setPicked] = useState<Template | null>(null);
   const [stored, setStored] = useState<ApiSettings | null>(null);
   const [path, setPath] = useState("");
+  const [catalogs, setCatalogs] = useState<Catalog[]>([]);
   const [result, setResult] = useState("");
   const action = useAction();
   const test = useAction();
@@ -123,6 +126,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
     setPicked(null);
     setStored(row);
     setPath(row.company_api_paths[0] || "");
+    setCatalogs(row.company_api_catalogs || []);
     setForm({ base: row.company_api_base_url, ...split(row.company_api_auth || "bearer"), secret: "", guide: row.company_api_guide, paths: row.company_api_paths.join("\n"), writes: row.write_policy.default, origins: row.embed_origins.join(", "), mappings: pretty(row.company_api_write_paths), rules: pretty(row.write_policy.rules) });
   }
 
@@ -167,6 +171,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
         company_api_guide: form.guide,
         company_api_paths: list(form.paths, "\n"),
         company_api_write_paths: mappings,
+        company_api_catalogs: catalogs.filter((item) => item.path.trim()),
         write_policy: { ...(picked?.write_policy || stored.write_policy), default: form.writes, rules },
         embed_origins: list(form.origins, ","),
       }));
@@ -249,6 +254,7 @@ export function AdminSection({ check, saved, children }: Props & { children: Rea
           <summary>{t("stAdvanced")}</summary>
           <label style={block}>{t("suGuide")}<textarea dir="auto" rows={6} value={form.guide} onChange={(event) => setForm({ ...form, guide: event.target.value })} /></label>
           <label style={block}>{t("suPaths")}<textarea dir="ltr" rows={3} value={form.paths} onChange={(event) => setForm({ ...form, paths: event.target.value })} /><small style={muted}>{t("helpPaths")}</small></label>
+          <ApiCatalogs rows={catalogs} change={setCatalogs} />
           <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={mono} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /><small style={muted}>{t("wpPathsHelp")}</small></label>
           <label style={block}>{t("suRules")}<textarea dir="ltr" rows={3} spellCheck={false} style={mono} value={form.rules} onChange={(event) => setForm({ ...form, rules: event.target.value })} /><small style={muted}>{t("helpRules")}</small></label>
           <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /><small style={muted}>{t("helpOrigins")}</small></label>

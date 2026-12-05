@@ -107,6 +107,7 @@ class CustomerConfig(Base):
     company_api_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
     write_policy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     company_api_write_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    company_api_catalogs: Mapped[list | None] = mapped_column(JSON, nullable=True)
     drive_folders_json: Mapped[str] = mapped_column(Text, default="{}")
     drive_scope: Mapped[str] = mapped_column(String(20), default="selected")
     google_delegated_user: Mapped[str] = mapped_column(String(320), default="")
@@ -527,6 +528,19 @@ class IndexedItem(Base):
     source: Mapped[str] = mapped_column(String(50), primary_key=True)
     item_id: Mapped[str] = mapped_column(String(500), primary_key=True)
     content_hash: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CompanyRecord(Base):
+    """The readable text of one record synced from a company API catalog."""
+
+    __tablename__ = "company_records"
+
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), primary_key=True)
+    item_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    path: Mapped[str] = mapped_column(String(200), default="")
+    name: Mapped[str] = mapped_column(String(500), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

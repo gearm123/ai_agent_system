@@ -51,6 +51,7 @@ SHORT_LABELS = {
     "google_calendar": "Google Calendar",
     "outlook_mail": "Outlook",
     "outlook_calendar": "Outlook Calendar",
+    "company_records": "Company records",
 }
 TOOL_PHRASE = {
     "drive": "Drive tools",
@@ -61,6 +62,7 @@ TOOL_PHRASE = {
     "google_calendar": "calendar tools",
     "outlook_mail": "Outlook mail tools",
     "outlook_calendar": "calendar tools",
+    "company_records": "company record tools",
 }
 MAIL_SOURCES = {"email", "gmail", "outlook_mail"}
 EVENT_SOURCES = {"google_calendar", "outlook_calendar"}

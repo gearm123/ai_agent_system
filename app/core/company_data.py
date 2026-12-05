@@ -11,7 +11,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
-    AgentRun, Approval, ApprovalPolicy, ChangeRecord, CompanyKey, Contact, ContactSession, Conversation, Customer,
+    CompanyRecord, AgentRun, Approval, ApprovalPolicy, ChangeRecord, CompanyKey, Contact, ContactSession, Conversation, Customer,
     CustomerAgent, CustomerConfig, CustomerConnection, CustomerSource, Draft, EmailLoginCode, GeminiCall, IndexedItem,
     Job, KnowledgeChunk, McpServer, MemoryNote, Message, Notification, Reminder, RunEvent, Schedule, SourceItem, SourceMap,
     SourceSync, StaffLoginToken, StaffSession, TelegramBot, TelegramChat, ToolCallRecord, UploadedItem, User, UserSource, Widget,
@@ -77,6 +77,7 @@ async def export_company(session: AsyncSession, company_id: str) -> bytes:
             "uploaded_items": await _rows(session, UploadedItem, UploadedItem.customer_id == company_id),
             "source_items": await _rows(session, SourceItem, SourceItem.customer_id == company_id),
             "chunks": await _rows(session, KnowledgeChunk, KnowledgeChunk.customer_id == company_id),
+            "company_records": await _rows(session, CompanyRecord, CompanyRecord.customer_id == company_id),
         },
         "settings": settings,
     }
@@ -122,7 +123,7 @@ async def delete_company(session: AsyncSession, company_id: str) -> None:
         for model in (Contact, Widget):
             await run(delete(model).where(model.company_id == company_id))
         for model in (
-            KnowledgeChunk, UploadedItem, IndexedItem, SourceSync, SourceItem, SourceMap, ApprovalPolicy, Schedule,
+            CompanyRecord, KnowledgeChunk, UploadedItem, IndexedItem, SourceSync, SourceItem, SourceMap, ApprovalPolicy, Schedule,
             Job, StaffLoginToken, CompanyKey, User, CustomerAgent, CustomerSource, CustomerConnection, CustomerConfig,
         ):
             await run(delete(model).where(model.customer_id == company_id))

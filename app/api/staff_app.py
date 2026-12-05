@@ -71,6 +71,8 @@ from app.db.repositories import (
     save_customer,
 )
 from app.deps import get_session, identify, require_actor
+from app.knowledge import records
+from app.knowledge.records import Catalog
 from app.knowledge.access import DATA_SOURCES, SOURCE_LABELS, effective_sources
 from app.oauth.flow import PLATFORM_SOURCES, consent_url, sign_state, sources_for
 from app.tools.email_tools import gmail_can_send
@@ -189,6 +191,7 @@ class SettingsIn(BaseModel):
     company_api_dataset: str | None = None
     write_policy: WritePolicy | None = None
     company_api_write_paths: list[WritePath] | None = None
+    company_api_catalogs: list[Catalog] | None = Field(default=None, max_length=20)
     extra_instructions: str | None = Field(default=None, max_length=4000)
 
 
@@ -1784,6 +1787,7 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
             if spec.side_effect
         ],
         "company_api_write_paths": list((config.company_api_write_paths if config else None) or []),
+        "company_api_catalogs": list((config.company_api_catalogs if config else None) or []),
         "extra_instructions": (config.extra_instructions if config else "") or "",
         "company_api_token_set": bool(
             config and config.secrets_enc and decrypt_secrets(request.app.state.settings, config.secrets_enc).get("company_api_token")
@@ -1850,8 +1854,18 @@ async def staff_settings_save(
         values["write_policy"] = body.write_policy.model_dump()
     if body.company_api_write_paths is not None:
         values["company_api_write_paths"] = [item.model_dump(exclude_none=True) for item in body.company_api_write_paths]
+    stored = await session.get(CustomerConfig, actor.customer_id)
+    catalogs_before = list((stored.company_api_catalogs if stored else None) or [])
+    if body.company_api_catalogs is not None:
+        values["company_api_catalogs"] = [item.model_dump() for item in body.company_api_catalogs]
+        paths = values.get("company_api_paths", list((stored.company_api_paths if stored else None) or []))
+        if not all(records.allowed(item.path, paths) for item in body.company_api_catalogs):
+            raise HTTPException(status_code=400, detail="Every catalog must be under one of the allowed API paths.")
     secrets = {"company_api_token": body.company_api_token.strip()} if body.company_api_token else {}
     await save_company_config(session, request.app.state.settings, actor.customer_id, values, secrets)
+    catalogs = values.get("company_api_catalogs")
+    if catalogs is not None and catalogs != catalogs_before:
+        await records.apply_catalogs(session, actor.customer_id, catalogs)
     await ensure_embed_secret(session, request.app.state.settings, actor.customer_id)
     return await staff_settings(request, session)
 

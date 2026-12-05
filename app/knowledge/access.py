@@ -28,6 +28,7 @@ DATA_SOURCES = (
     "google_calendar",
     "outlook_mail",
     "outlook_calendar",
+    "company_records",
 )
 
 SOURCE_LABELS = {
@@ -39,6 +40,7 @@ SOURCE_LABELS = {
     "google_calendar": "Google Calendar",
     "outlook_mail": "Outlook mail",
     "outlook_calendar": "Outlook calendar",
+    "company_records": "Company records",
 }
 
 

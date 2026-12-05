@@ -44,7 +44,7 @@ Good answer (Hebrew): "thesis_pipeline.ipynb נמצא ב-Drive, מתאריך 202
         "list_reminders",
         "escalate_to_human",
     ],
-    "data_sources": ["drive", "uploads", "gmail", "google_calendar", "outlook_calendar"],
+    "data_sources": ["drive", "uploads", "gmail", "google_calendar", "outlook_calendar", "company_records"],
 }
 
 KNOWLEDGE_BASE = {
@@ -376,7 +376,7 @@ Output:
 - No internal tool names.
 """,
     "tools": ["company_api_request"],
-    "data_sources": ["website", "uploads"],
+    "data_sources": ["website", "uploads", "company_records"],
 }
 
 DATING_COACH = {

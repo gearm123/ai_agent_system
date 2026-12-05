@@ -164,8 +164,10 @@ async def save_customer(
     )
     previous = set(existing.scalars().all())
     chosen = sources
+    if chosen is not None and "company_records" in previous:
+        chosen = [*chosen, "company_records"]  # follows the API catalogs, not the source list
     if chosen is None and not previous:
-        chosen = list(DATA_SOURCES)
+        chosen = [source for source in DATA_SOURCES if source != "company_records"]  # on once a catalog is saved
     added: list[str] = []
     if chosen is not None:
         # A source that stays keeps its row, and with it its settings.

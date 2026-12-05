@@ -212,6 +212,8 @@ async def run_agent(
         user_id=user_id,
         agent=agent,
     )
+    if user_id is None and trigger == "chat":  # synced API records are for staff, never for visitors
+        sources = [source for source in sources if source != "company_records"]
     company = await load_company(session, settings, customer_id)
     bound = overlay(settings, company)
     company_token = current_company.set(company)

@@ -701,6 +701,7 @@ function sourceLabel(source: string, t: (key: "calendar" | "mail" | "uploads" | 
   if (source === "outlook_mail" || source === "email") return t("mail");
   if (source === "uploads") return t("uploads");
   if (source === "website") return t("website");
+  if (source === "company_records") return t("source_company_records");
   return source;
 }
 
