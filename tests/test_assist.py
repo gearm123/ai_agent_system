@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
@@ -111,3 +112,41 @@ async def test_the_chat_on_the_app_is_recorded_once_and_drives_the_reply(api):
         answer = await client.post("/assist", headers=headers, json={"thread_key": key, "profile": True})
         assert answer.json()["card_saved"] is expected
     assert "Conversation record" not in application.state.gemini.calls[-1]["contents"][-1].parts[0].text
+
+
+@pytest.mark.asyncio
+async def test_a_silent_match_closes_and_reopens_when_she_writes(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("One."), text_response("Two.")])
+    async with application.state.session_factory() as session:
+        await save_customer(session, customer_id="mine", name="Mine", agents=["dating-coach"], sources=["uploads"])
+        session.add(User(id="gil", customer_id="mine", name="Gil", role="admin", email="gil@mine.test", active=True, allowed_agents=[]))
+        await session.commit()
+        company = {"X-API-Key": await issue_key(session, "mine", "gil")}
+    headers = {"X-API-Key": (await client.post("/staff/access-keys", headers=company)).json()["key"]}
+    key = "okcupid.com/match/Dana/id-1"
+    chat = [{"mine": False, "text": "hi"}, {"mine": True, "text": "hey"}]
+    assert (await client.post("/assist", headers=headers, json={"thread_key": key, "messages": chat})).status_code == 200
+
+    async def listed():
+        row = (await client.get("/matches?platform=okcupid", headers=headers)).json()[0]
+        return row["status"], row.get("close_reason")
+
+    assert await listed() == ("active", None)
+    async with application.state.session_factory() as session:
+        row = (await session.execute(select(Conversation))).scalars().one()
+        old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+        row.match_thread = [{**message, "at": old} for message in row.match_thread]
+        await session.commit()
+    # Reading the same chat again does not make the silence younger.
+    assert (await client.post(f"/matches/{key}/thread", headers=headers, json={"messages": chat})).status_code == 200
+    assert await listed() == ("closed", "no_reply")
+    assert (await client.post("/assist", headers=headers, json={"thread_key": key, "messages": chat})).status_code == 409
+    again = [*chat, {"mine": False, "text": "sorry, busy week"}]
+    assert (await client.post("/assist", headers=headers, json={"thread_key": key, "messages": again})).status_code == 200
+    assert await listed() == ("active", None)
+
+    # Other reasons stay closed whatever she writes.
+    closed = await client.post(f"/matches/{key}/close", headers=headers, json={"reason": "unmatched"})
+    assert closed.json()["close_reason"] == "unmatched"
+    assert (await client.post("/assist", headers=headers, json={"thread_key": key, "messages": again})).status_code == 409

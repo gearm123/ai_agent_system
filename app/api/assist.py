@@ -11,10 +11,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.drafts import AGENT, ThreadMessage, delete_card, kind_of, thread_title
+from app.api.drafts import AGENT, ThreadMessage, delete_card, kind_of, reopen_if_she_wrote, thread_title
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
-from app.core.match_thread import briefing, merge
+from app.core.match_thread import briefing, merge, stamp
 from app.core.runner import run_agent
 from app.db.models import CompanyKey, Conversation, Draft, MemoryNote, User
 from app.db.repositories import create_conversation, customer_agent_names, list_messages
@@ -96,7 +96,9 @@ def _image(data: str) -> list[dict]:
     return [{"name": "screenshot.png", "mime_type": "image/png", "data_base64": data}]
 
 
-async def _thread(session: AsyncSession, customer_id: str, user_id: str, agent: str, thread_key: str) -> Conversation:
+async def _thread(
+    session: AsyncSession, customer_id: str, user_id: str, agent: str, thread_key: str, messages: list | None = None
+) -> Conversation:
     """The user's one conversation for this thread. A closed one gives its key to a new one."""
     result = await session.execute(
         select(Conversation).where(
@@ -106,6 +108,8 @@ async def _thread(session: AsyncSession, customer_id: str, user_id: str, agent: 
         )
     )
     found = result.scalars().first()
+    if found is not None:
+        reopen_if_she_wrote(found, messages)
     if found is not None and found.match_status == "closed":
         raise HTTPException(status_code=409, detail="This match is closed.")
     if found is not None and found.handled_by != "closed":
@@ -151,7 +155,8 @@ async def assist(
     if agent is None or not _allowed_agent(user, body.agent, enabled):
         raise HTTPException(status_code=403, detail="This agent is not enabled for you.")
     documents = _image(body.image_png_base64) if body.image_png_base64 else []
-    conversation = await _thread(session, customer_id, user_id, body.agent, body.thread_key)
+    conversation = await _thread(session, customer_id, user_id, body.agent, body.thread_key, body.messages)
+    await session.commit()
     title = thread_title(body.thread_key, body.her_name) if body.agent == AGENT else None
     if title and conversation.title == body.thread_key[:200]:
         conversation.title = title
@@ -162,7 +167,7 @@ async def assist(
     record = conversation.match_thread or []
     if body.agent == AGENT:
         if body.messages is not None:
-            record = merge(record, [m.model_dump() for m in body.messages])
+            record = stamp(merge(record, [m.model_dump() for m in body.messages]))
             if record != (conversation.match_thread or []):
                 conversation.match_thread = record
                 await session.commit()

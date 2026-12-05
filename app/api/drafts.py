@@ -10,6 +10,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.staff_app import _allowed_agent, _ready
+from app.core.match_thread import rebuild, stamp, unanswered
 from app.db.models import Conversation, Draft, MemoryNote, User, utcnow
 from app.db.repositories import create_conversation, customer_agent_names
 from app.deps import Actor, allow_personal_key, get_session, identify, require_actor
@@ -21,7 +22,7 @@ TAGS = {"🔔 Your move:": "your_move", "⏸ Her move:": "her_move", "✋ Let it
 SENDABLE = ("reply", "opener")
 Kind = Literal["reply", "opener", "your_move", "her_move", "let_go"]
 Status = Literal["pending", "approved", "skipped", "sent", "stale"]
-CloseReason = Literal["escalated", "let_go", "ended_by_user"]
+CloseReason = Literal["escalated", "let_go", "ended_by_user", "unmatched", "no_reply"]
 # Dismissing one of these drafts ends the match.
 CLOSES = {"your_move": "escalated", "let_go": "let_go"}
 
@@ -137,9 +138,19 @@ async def _close(session: AsyncSession, actor: Actor, conversation: Conversation
         )
         .values(status="stale", updated_at=utcnow())
     )
-    await delete_card(session, actor.customer_id, actor.user_id, thread_key)
+    # A match closed for silence reopens when she writes, so her card stays.
+    if conversation.close_reason != "no_reply":
+        await delete_card(session, actor.customer_id, actor.user_id, thread_key)
     await session.commit()
     return {"thread_key": thread_key, "status": conversation.match_status, "close_reason": conversation.close_reason}
+
+
+def reopen_if_she_wrote(conversation: Conversation, messages: list | None) -> None:
+    """A match closed for silence is active again once the app shows a message from her at the end."""
+    if conversation.match_status == "closed" and conversation.close_reason == "no_reply" and messages and not messages[-1].mine:
+        conversation.match_status = "active"
+        conversation.close_reason = None
+        conversation.closed_at = None
 
 
 async def _close_for_draft(session: AsyncSession, actor: Actor, draft: dict, reason: str) -> dict:
@@ -280,12 +291,18 @@ async def list_matches(request: Request, platform: str = "", session: AsyncSessi
     names = dict(named.all())
     wanted = platform.strip().lower()
     rows = []
-    for row in conversations.scalars():
+    days = request.app.state.settings.dating_no_reply_days
+    for row in conversations.scalars().all():
         # "tinder" and "tinder.com" both name the host of tinder.com/chat/1.
         host = row.thread_key.split("://", 1)[-1].split("/", 1)[0].lower()
         if wanted and wanted != host and wanted not in host.split("."):
             continue
-        rows.append({"thread_key": row.thread_key, "her_name": names.get(row.thread_key, ""), "status": row.match_status})
+        if row.match_status != "closed" and unanswered(row.match_thread or [], days):
+            await _close(session, actor, row, row.thread_key, "no_reply")
+        item = {"thread_key": row.thread_key, "her_name": names.get(row.thread_key, ""), "status": row.match_status}
+        if row.match_status == "closed":
+            item["close_reason"] = row.close_reason
+        rows.append(item)
     return rows
 
 
@@ -317,9 +334,11 @@ async def replace_thread(thread_key: str, body: ThreadIn, request: Request, sess
             title=thread_title(thread_key, body.her_name) or thread_key[:200],
         )
         conversation.thread_key = thread_key
-    elif conversation.match_status == "closed":
-        raise HTTPException(status_code=409, detail="This match is closed.")
-    conversation.match_thread = [message.model_dump() for message in body.messages]
+    else:
+        reopen_if_she_wrote(conversation, body.messages)
+        if conversation.match_status == "closed":
+            raise HTTPException(status_code=409, detail="This match is closed.")
+    conversation.match_thread = rebuild(conversation.match_thread or [], [message.model_dump() for message in body.messages])
     await session.commit()
     return {"thread_messages": len(conversation.match_thread)}
 
@@ -336,7 +355,7 @@ async def record_sent(thread_key: str, body: SentIn, request: Request, session: 
     conversation = await _match(session, actor, thread_key)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Match not found.")
-    conversation.match_thread = [*(conversation.match_thread or []), {"mine": True, "text": body.text}]
+    conversation.match_thread = [*(conversation.match_thread or []), *stamp([{"mine": True, "text": body.text}])]
     await session.commit()
     return {"thread_messages": len(conversation.match_thread)}
 

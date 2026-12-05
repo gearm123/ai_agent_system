@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
 RECORD_LIMIT = 19_000
@@ -23,6 +24,31 @@ def merge(stored: list[dict], seen: list[dict]) -> list[dict]:
         if tag != "equal":
             result.extend(seen[seen_start:seen_end])
     return result
+
+
+def stamp(record: list[dict]) -> list[dict]:
+    """Date each message by when it was first recorded."""
+    now = datetime.now(timezone.utc).isoformat()
+    return [message if message.get("at") else {**message, "at": now} for message in record]
+
+
+def rebuild(stored: list[dict], seen: list[dict]) -> list[dict]:
+    """The record exactly as the page shows it, keeping the dates of messages already known."""
+    result = [dict(message) for message in seen]
+    matcher = SequenceMatcher(a=[_key(m) for m in stored], b=[_key(m) for m in seen], autojunk=False)
+    for block in matcher.get_matching_blocks():
+        for offset in range(block.size):
+            at = stored[block.a + offset].get("at")
+            if at:
+                result[block.b + offset]["at"] = at
+    return stamp(result)
+
+
+def unanswered(record: list[dict], days: int) -> bool:
+    """True when the user wrote last and she has not answered for this many days. 0 days turns this off."""
+    if days <= 0 or not record or not record[-1]["mine"] or not record[-1].get("at"):
+        return False
+    return datetime.now(timezone.utc) - datetime.fromisoformat(record[-1]["at"]) >= timedelta(days=days)
 
 
 def briefing(record: list[dict]) -> str:

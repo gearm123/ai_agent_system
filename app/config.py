@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     gemini_backend: str = "api_key"  # or "vertex": application default credentials, no key
     gcp_project: str = ""
     gcp_location: str = ""
+    dating_no_reply_days: int = 7  # a dating match she has not answered for this long is closed; 0 never
     run_migrations_on_start: bool = True  # false: `alembic` does nothing here, migrations run as their own step
     gemini_model: str = "gemini-2.5-flash"
     gemini_expansion_model: str = "gemini-3.5-flash-lite"
