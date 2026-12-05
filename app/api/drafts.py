@@ -293,6 +293,23 @@ class CloseIn(BaseModel):
     reason: CloseReason
 
 
+class SentIn(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+
+
+@match_router.post("/{thread_key:path}/sent")
+@allow_personal_key
+async def record_sent(thread_key: str, body: SentIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """The message the user sent, as sent, added to the match's conversation record."""
+    actor = await _owner(request, session)
+    conversation = await _match(session, actor, thread_key)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    conversation.match_thread = [*(conversation.match_thread or []), {"mine": True, "text": body.text}]
+    await session.commit()
+    return {"thread_messages": len(conversation.match_thread)}
+
+
 @match_router.post("/{thread_key:path}/close")
 @allow_personal_key
 async def close_match(thread_key: str, body: CloseIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:

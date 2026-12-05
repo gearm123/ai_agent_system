@@ -61,3 +61,37 @@ async def test_a_personal_key_may_only_call_assist(api):
         assert (await client.request(method, path, headers=personal)).status_code == 403, path
     assert (await client.get("/agents", headers=company)).status_code == 200
     assert (await client.get("/staff/conversations", headers=company)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_the_chat_on_the_app_is_recorded_once_and_drives_the_reply(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response(text) for text in ("Opener.", "Reply.", "Again.", "Next.")])
+    async with application.state.session_factory() as session:
+        await save_customer(session, customer_id="mine", name="Mine", agents=["dating-coach"], sources=["uploads"])
+        session.add(User(id="gil", customer_id="mine", name="Gil", role="admin", email="gil@mine.test", active=True, allowed_agents=[]))
+        await session.commit()
+        company = {"X-API-Key": await issue_key(session, "mine", "gil")}
+    headers = {"X-API-Key": (await client.post("/staff/access-keys", headers=company)).json()["key"]}
+    key = "okcupid.com/match/Dana/id-1"
+
+    async def ask(**extra):
+        answer = await client.post("/assist", headers=headers, json={"thread_key": key, **extra})
+        assert answer.status_code == 200
+        return answer.json()["thread_messages"], application.state.gemini.calls[-1]["contents"][-1].parts[0].text
+
+    count, prompt = await ask(messages=[])
+    assert count == 0 and "no messages yet" in prompt
+    chat = [{"mine": True, "text": "hi"}, {"mine": False, "text": "haha"}, {"mine": False, "text": "haha"}]
+    count, prompt = await ask(messages=chat)
+    assert count == 3 and "Me: hi\nHer: haha\nHer: haha" in prompt and "write his reply to it" in prompt
+
+    sent = await client.post(f"/matches/{key}/sent", headers=headers, json={"text": "edited  line"})
+    assert sent.json() == {"thread_messages": 4}
+    # The page now shows only the newer part, with the sent message and nothing new to duplicate.
+    count, prompt = await ask(messages=[chat[2], {"mine": True, "text": "edited line"}])
+    assert count == 4 and "He wrote last" in prompt
+    # An unread page keeps the record.
+    count, prompt = await ask()
+    assert count == 4 and "Me: edited line" in prompt
+    assert (await client.post("/matches/okcupid.com/match/No/1/sent", headers=headers, json={"text": "x"})).status_code == 404

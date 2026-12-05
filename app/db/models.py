@@ -317,6 +317,8 @@ class Conversation(Base):
     channel: Mapped[str] = mapped_column(String(20), default="web")
     channel_address: Mapped[str | None] = mapped_column(String(200), nullable=True)
     thread_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # What was really written on the dating app: [{"mine": bool, "text": str}], oldest first.
+    match_thread: Mapped[list | None] = mapped_column(JSON, nullable=True)
     handled_by: Mapped[str] = mapped_column(String(20), default="agent")
     match_status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
     close_reason: Mapped[str | None] = mapped_column(String(20), nullable=True)
