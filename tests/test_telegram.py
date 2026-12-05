@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.channels import telegram
+from app.core.monitoring import company_monitoring
 from app.core.runner import VISITOR_BLOCKED_TOOLS
 from app.db.models import Conversation, Job, Message, TelegramBot, TelegramChat, User, Widget
 from app.db.repositories import save_customer, sync_agents
@@ -162,3 +163,23 @@ async def test_each_chat_runs_in_order_and_apart_from_the_main_queue(session):
     assert (await claim_chat_job(session, "w")).id == first.id
     assert (await claim_chat_job(session, "w")).id == other.id
     assert await claim_chat_job(session, "w") is None
+
+
+async def test_setup_purpose_and_monitoring(api, api_calls):
+    client, factory, ctx, path, headers = await _connected(api, api_calls, text_response("hi"))
+    await client.post(path, json=_update(1, "Hello"), headers=headers)
+    await _drain(factory, ctx)
+    async with factory() as session:
+        assert (await company_monitoring(session))["acme_test"]["telegram"] == 1
+        session.add(User(id="root", customer_id=None, name="Root", role="platform_admin", allowed_agents=[]))
+        await session.commit()
+        root = {"X-Staff-Session": await open_staff_session(session, user_id="root", customer_id="acme_test", platform_admin=True)}
+    url = "/staff/onboarding/acme_test"
+    assert "telegram" in (await client.get(url, headers=root)).json()["purposes"]
+    refused = await client.put(f"{url}/purposes", json={"purposes": []}, headers=root)
+    assert refused.status_code == 400
+    await client.delete("/telegram/acme_test", headers=ADMIN)
+    chosen = await client.put(f"{url}/purposes", json={"purposes": ["telegram"]}, headers=root)
+    assert chosen.json()["purposes"] == ["telegram"]
+    cleared = await client.put(f"{url}/purposes", json={"purposes": []}, headers=root)
+    assert cleared.json()["purposes"] == []

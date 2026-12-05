@@ -7,10 +7,10 @@ export interface Company {
   company_id: string; name: string; description: string; business_type: string; extra_instructions: string; website_url: string;
   purposes: string[]; website_synced: boolean; widgets: number; api: boolean; google: boolean; uploads: number; users: number;
   google_email: string; google_connected_at: string;
-  monitoring?: { last_activity: string | null; conversations: number; handoffs: number; failed_runs: number; sync_errors: number; cost: number };
+  monitoring?: { last_activity: string | null; conversations: number; telegram: number; handoffs: number; failed_runs: number; sync_errors: number; cost: number };
 }
 
-export const PURPOSES = [["website", "suWebsite"], ["admin", "suAdmin"], ["internal", "suInternal"]] as const;
+export const PURPOSES = [["website", "suWebsite"], ["admin", "suAdmin"], ["internal", "suInternal"], ["telegram", "suTelegram"]] as const;
 
 export const block = { display: "block", marginBottom: 12 } as const;
 export const muted = { display: "block", color: "#777", marginBlock: 4 } as const;

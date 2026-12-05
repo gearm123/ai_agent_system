@@ -144,3 +144,4 @@ async def test_monitoring_keeps_two_companies_apart(api):
     assert numbers("noa-bakery") == (2, 1, 2, 0, 0.5)
     assert numbers("other") == (1, 1, 1, 1, 4.0)
     assert numbers("quiet") == (0, 0, 0, 0, 0)
+    assert [rows[name]["telegram"] for name in ("noa-bakery", "other", "quiet")] == [0, 0, 0]

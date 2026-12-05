@@ -4,6 +4,7 @@ import { api, Me } from "../api";
 import { useI18n } from "../i18n";
 import { STARTERS } from "./onboardingStarters";
 import { Handover } from "./SetupHandover";
+import { TelegramSection } from "./TelegramSection";
 import { AdminSection, InternalSection, People, WebsiteSection } from "./SetupSections";
 import { block, Company, muted, openSetup, Problem, PURPOSES, SaveRow, send, useAction } from "./setupShared";
 
@@ -63,6 +64,7 @@ export function Setup({ me }: { me: Me }) {
       {company && has("website") ? <WebsiteSection {...section} websiteUrl={company.website_url} /> : null}
       {company && has("admin") ? <AdminSection {...section}>{has("internal") ? null : people}</AdminSection> : null}
       {company && has("internal") ? <InternalSection {...section}>{people}</InternalSection> : null}
+      {company && has("telegram") ? <TelegramSection key={version} {...section} /> : null}
       {company ? <Handover companyId={id} check={check} version={version} website={has("website")} admin={has("admin")} saved={saved} /> : null}
     </div>
   );

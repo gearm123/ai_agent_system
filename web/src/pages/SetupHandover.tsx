@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import { EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
 import { ActionButton } from "../ui";
 import { CopyBlock, muted, Problem, useAction } from "./setupShared";
+import { TelegramBot, telegramLink } from "./TelegramSection";
 
 interface Invite { id: string; email: string; role: string; link: string; expired: boolean }
 interface WidgetRow { agent_name: string; display_mode: string; snippets: { bubble: string } }
@@ -16,12 +17,15 @@ export function Handover({ companyId, check, version, website, admin, saved }: P
   const [secretSet, setSecretSet] = useState(false);
   const [secret, setSecret] = useState("");
   const [invites, setInvites] = useState<Invite[]>([]);
+  const [telegram, setTelegram] = useState("");
   const action = useAction();
 
   useEffect(() => {
     action.run(async () => {
       await check();
       setInvites(await api<Invite[]>(`/staff/onboarding/${companyId}/invites`));
+      const bot = await api<TelegramBot>(`/telegram/${companyId}`);
+      setTelegram(bot.configured && bot.bot_username ? telegramLink(bot.bot_username) : "");
       const widget = (await api<WidgetRow[]>("/staff/widgets")).find((item) => item.agent_name === "website-assistant");
       const bubble = widget?.snippets.bubble || "";
       setSnippet(widget?.display_mode === "inline" ? `<div id="bot-chat"></div>\n${bubble.replace("<script ", '<script data-target="#bot-chat" ')}` : bubble);
@@ -45,6 +49,7 @@ export function Handover({ companyId, check, version, website, admin, saved }: P
     <div className="card">
       <h4>{t("suHandover")}</h4>
       {website && snippet ? <CopyBlock key={snippet} label={t("suWidgetSnippet")} value={snippet} /> : null}
+      {telegram ? <CopyBlock key={telegram} label={t("suTelegramLink")} value={telegram} /> : null}
       {admin ? (
         <>
           <CopyBlock label={t("suEmbedSnippet")} value={EMBED_SCRIPT} />

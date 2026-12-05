@@ -8,6 +8,7 @@ import { CompanyData } from "./CompanyData";
 import { ChangeHistory } from "./ChangeHistory";
 import { Customers } from "./Customers";
 import { Setup } from "./Setup";
+import { TelegramSection } from "./TelegramSection";
 import { WebsitePages } from "./setupShared";
 import { EMBED_PHP, EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
 
@@ -55,6 +56,7 @@ export function Admin({ page }: { page: string }) {
       {page === "schedules" ? <Schedules /> : null}
       {page === "widgets" ? <Widgets /> : null}
       {page === "settings" ? <Settings /> : null}
+      {page === "settings" && me.company && (me.user.role === "admin" || me.platform_admin) ? <TelegramSection key={me.company.id} id={me.company.id} /> : null}
       {page === "settings" && (me.user.role === "admin" || me.platform_admin) ? <WritePolicy /> : null}
       {page === "settings" && me.company && (me.user.role === "admin" || me.platform_admin) ? <CompanyData company={me.company} platform={me.platform_admin} /> : null}
     </div>

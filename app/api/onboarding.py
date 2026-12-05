@@ -24,6 +24,7 @@ from app.db.models import (
     CustomerConnection,
     SourceSync,
     StaffLoginToken,
+    TelegramBot,
     UploadedItem,
     User,
     UserSource,
@@ -54,7 +55,7 @@ class BasicsIn(BaseModel):
 
 
 class PurposesIn(BaseModel):
-    purposes: list[Literal["website", "admin", "internal"]]
+    purposes: list[Literal["website", "admin", "internal", "telegram"]]
 
 
 class WebsiteIn(BaseModel):
@@ -122,6 +123,9 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         return await session.scalar(select(func.count()).select_from(model).where(column == company_id)) or 0
 
     connected = bool(google and google.refresh_token and google.status != "needs_reconnect")
+    purposes = [purpose for purpose, agent in PURPOSE_AGENTS.items() if agent in enabled]
+    if ((config.onboarding if config else None) or {}).get("telegram") or await count(TelegramBot, TelegramBot.company_id):
+        purposes.append("telegram")  # it has no agent of its own: the bot uses a widget's
     return {
         "company_id": company_id,
         "name": company.name,
@@ -129,7 +133,7 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         "business_type": ((config.onboarding if config else None) or {}).get("business_type", ""),
         "extra_instructions": (config.extra_instructions if config else "") or "",
         "website_url": (config.website_url if config else "") or "",
-        "purposes": [purpose for purpose, agent in PURPOSE_AGENTS.items() if agent in enabled],
+        "purposes": purposes,
         "website_synced": bool(sync and sync.status in {"ok", "ready"}),
         "widgets": await count(Widget, Widget.company_id),
         "api": bool(config and config.company_api_base_url),
@@ -209,7 +213,11 @@ async def save_purposes(
     _platform_admin(request)
     _company_row, config = await _company(session, company_id)
     enabled = await _agents(session, company_id)
-    wanted = {PURPOSE_AGENTS[purpose] for purpose in body.purposes}
+    telegram = "telegram" in body.purposes
+    if not telegram and await session.scalar(select(TelegramBot.id).where(TelegramBot.company_id == company_id)):
+        raise HTTPException(status_code=400, detail="Disconnect the Telegram bot first.")
+    config.onboarding = {**(config.onboarding or {}), "telegram": telegram}
+    wanted = {PURPOSE_AGENTS[purpose] for purpose in body.purposes if purpose in PURPOSE_AGENTS}
     for agent in PURPOSE_AGENTS.values():
         if agent in wanted and agent not in enabled:
             session.add(CustomerAgent(customer_id=company_id, agent_name=agent))
