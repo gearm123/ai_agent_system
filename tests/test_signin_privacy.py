@@ -104,6 +104,7 @@ async def test_three_links_per_email_in_15_minutes(api):
 @pytest.mark.asyncio
 async def test_ten_requests_per_ip_in_an_hour(api):
     client, application = api
+    application.state.settings.render = True  # behind the proxy that appends the address
     factory = await _prepare(application)
     for number in range(10):
         await _ask(client, f"nobody{number}@example.com")

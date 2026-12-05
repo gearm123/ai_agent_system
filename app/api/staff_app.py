@@ -83,6 +83,7 @@ from app.staff.access import COMPANY_ROLES, PLATFORM_ROLE, require_section, sect
 from app.staff.invite_mail import queue_invite_email
 from app.staff.login import INVITE_DAYS, ensure_embed_secret, issue_token
 from app.staff.access import is_member
+from app.staff.removal import is_last_admin, is_removed, remove_user
 from app.staff.sessions import request_is_https, revoke_user_sessions
 from app.staff.hebrew import localized
 from app.widgets import frame_ancestors, new_identity_secret, new_public_key, seal_secret
@@ -1112,7 +1113,7 @@ async def staff_users(request: Request, session: AsyncSession = Depends(get_sess
     if not actor.customer_id:
         result = await session.execute(select(Customer).order_by(Customer.name))
         return {"users": [], "roles": list(COMPANY_ROLES), "companies": [{"id": row.id, "name": row.name} for row in result.scalars()]}
-    result = await session.execute(select(User).where(User.customer_id == actor.customer_id))
+    result = await session.execute(select(User).where(User.customer_id == actor.customer_id).order_by(User.name))
     policies = await session.execute(select(ApprovalPolicy.approver_role).where(ApprovalPolicy.customer_id == actor.customer_id))
     roles = list(COMPANY_ROLES)
     for role in policies.scalars():
@@ -1129,7 +1130,7 @@ async def staff_users(request: Request, session: AsyncSession = Depends(get_sess
                 "allowed_agents": row.allowed_agents or [],
             }
             for row in result.scalars()
-            if row.role != PLATFORM_ROLE
+            if row.role != PLATFORM_ROLE and not is_removed(row)
         ],
         "roles": roles,
     }
@@ -1184,7 +1185,7 @@ async def staff_user_patch(
 ) -> dict:
     actor, _user = await _ready(request, session, "admin")
     row = await session.get(User, user_id)
-    if row is None or row.customer_id != actor.customer_id or row.role == PLATFORM_ROLE:
+    if row is None or row.customer_id != actor.customer_id or row.role == PLATFORM_ROLE or is_removed(row):
         raise HTTPException(status_code=404, detail="User not found.")
     if body.role is not None and body.role != PLATFORM_ROLE:
         row.role = body.role.strip()
@@ -1196,6 +1197,21 @@ async def staff_user_patch(
             await revoke_user_sessions(session, row.id)
     await session.commit()
     return {"id": row.id, "role": row.role, "active": row.active}
+
+
+@router.delete("/staff/users/{user_id}")
+async def staff_user_remove(user_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Anonymise and deactivate a person. Their history stays."""
+    actor, _user = await _ready(request, session, "admin")
+    row = await session.get(User, user_id)
+    if row is None or row.customer_id != actor.customer_id or row.role == PLATFORM_ROLE or is_removed(row):
+        raise HTTPException(status_code=404, detail="User not found.")
+    if row.id == actor.user_id:
+        raise HTTPException(status_code=400, detail="You cannot remove yourself.")
+    if await is_last_admin(session, row):
+        raise HTTPException(status_code=400, detail="You cannot remove the last admin.")
+    await remove_user(session, row)
+    return {"removed": True}
 
 
 @router.post("/staff/companies")

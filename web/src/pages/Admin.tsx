@@ -49,7 +49,7 @@ export function Admin({ page }: { page: string }) {
       {page === "changes" ? <ChangeHistory /> : null}
       {page === "customers" && me.platform_admin ? <Customers /> : null}
       {page === "setup" && me.platform_admin ? <Setup me={me} /> : null}
-      {page === "users" ? <Users /> : null}
+      {page === "users" ? <Users meId={me.user.id} /> : null}
       {page === "agents" ? <Agents /> : null}
       {page === "sources" ? <Sources /> : null}
       {page === "policies" ? <Policies /> : null}
@@ -63,7 +63,7 @@ export function Admin({ page }: { page: string }) {
   );
 }
 
-function Users() {
+function Users({ meId }: { meId: string }) {
   const { t } = useI18n();
   const [data, setData] = useState<{ users: { id: string; name: string; email: string; role: string; active: boolean }[]; roles: string[] }>({ users: [], roles: [] });
   const [email, setEmail] = useState("");
@@ -89,11 +89,22 @@ function Users() {
             {data.roles.map((item) => <option key={item}>{item}</option>)}
           </select>
           <ActionButton className="ghost" action={() => patch(user.id, { active: !user.active }).then(load)}>{user.active ? "Deactivate" : "Activate"}</ActionButton>
+          {user.id === meId ? null : <RemoveUser id={user.id} who={user.email || user.name} done={load} />}
         </article>
       ))}
       <AccessKeys />
     </div>
   );
+}
+
+export function RemoveUser({ id, who, done }: { id: string; who: string; done: () => unknown }) {
+  const { t } = useI18n();
+  async function remove() {
+    if (!window.confirm(t("userRemoveConfirm").replace("{who}", who))) return false;
+    await api(`/staff/users/${id}`, { method: "DELETE" });
+    await done();
+  }
+  return <ActionButton className="ghost" success={t("userRemoved")} action={remove}>{t("userRemove")}</ActionButton>;
 }
 
 function AccessKeys() {

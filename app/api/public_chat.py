@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.security.client_ip import client_ip
 from app.companies import load_company, overlay
 from app.core.runner import run_agent
 from app.db.models import Contact, Conversation, Customer, Message, Widget
@@ -81,12 +82,6 @@ def _limiter(request: Request) -> RateLimiter:
     return limiter
 
 
-def _client_ip(request: Request) -> str:
-    if request.client is None:
-        return "unknown"
-    return request.client.host or "unknown"
-
-
 def _mark_cors(request: Request) -> None:
     if request.headers.get("origin"):
         request.state.public_cors = True
@@ -109,7 +104,7 @@ async def _guard(request: Request, widget: Widget, session_token: str | None = N
         raise HTTPException(status_code=403, detail="This site cannot use this chat.")
     _mark_cors(request)
     limiter = _limiter(request)
-    if not limiter.allow("ip:" + _client_ip(request), 60, 60):
+    if not limiter.allow("ip:" + client_ip(request), 60, 60):
         raise HTTPException(status_code=429, detail="Too many requests.")
     if session_token and not limiter.allow("session:" + session_token[:24], 30, 60):
         raise HTTPException(status_code=429, detail="Too many requests.")

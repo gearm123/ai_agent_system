@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.security.client_ip import client_ip
 from app.companies import load_company, overlay
 from app.db.models import Customer, CustomerConnection, User, new_id
 from app.deps import get_session
@@ -90,13 +91,6 @@ def _limiter(request: Request) -> RateLimiter:
         limiter = RateLimiter()
         request.app.state.staff_limiter = limiter
     return limiter
-
-
-def _client_ip(request: Request) -> str:
-    """The visitor's address. On Render the connection comes from its proxy, which passes the address in a header."""
-    forwarded = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for") or ""
-    address = forwarded.split(",")[0].strip()
-    return address or (request.client.host if request.client else "") or "unknown"
 
 
 def _origin(request: Request) -> str:
@@ -220,7 +214,7 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
     # The limits come first and count every email, so they also slow down guessing which emails have accounts.
     limiter = _limiter(request)
-    if not limiter.allow("staff-link-ip:" + _client_ip(request), LINKS_PER_IP, 3600):
+    if not limiter.allow("staff-link-ip:" + client_ip(request), LINKS_PER_IP, 3600):
         raise HTTPException(status_code=429, detail=TOO_MANY)
     if not limiter.allow("staff-link:" + email, LINKS_PER_EMAIL, 15 * 60):
         raise HTTPException(status_code=429, detail=TOO_MANY)

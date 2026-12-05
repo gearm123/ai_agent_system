@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     dating_coach_model: str = "gemini-4-carbon"
     database_url: str = "sqlite+aiosqlite:///./bot_system.db"
     api_key: str = ""
+    # Rate limits read the caller's address from a proxy header only on Render, or when one is named here.
+    render: bool = False  # Render sets RENDER=true
+    client_ip_header: str = ""  # such as cf-connecting-ip; empty means x-forwarded-for on Render
+    trusted_proxy_hops: int = 1  # which address from the end of that header
     encryption_key: str = ""
     knowledge_sync_minutes: int = 60
     worker_poll_seconds: float = 2

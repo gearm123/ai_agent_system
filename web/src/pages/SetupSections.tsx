@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import { localTime } from "./Admin";
+import { localTime, RemoveUser } from "./Admin";
 import { ActionButton, Button } from "../ui";
 import { ApiCatalogs, Catalog } from "./ApiCatalogs";
 import { ImportApi, ImportedSettings, Step } from "./ImportApi";
@@ -376,7 +376,7 @@ export function People({ check, saved, version }: { check: () => Promise<void>; 
         <select style={{ width: "auto" }} aria-label={t("role")} value={role} onChange={(event) => setRole(event.target.value)}>{["staff", "support", "manager", "admin"].map((item) => <option key={item}>{item}</option>)}</select>
         <Button type="submit" busy={action.busy} busyText={t("inProgress")}>{t("suInvite")}</Button>
       </div>
-      <ul>{people.map((person) => <li key={person.id}><bdi>{person.email || person.name}</bdi> · {person.role} · {t(person.active ? "suActive" : "suInvited")}</li>)}</ul>
+      <ul>{people.map((person) => <li key={person.id}><bdi>{person.email || person.name}</bdi> · {person.role} · {t(person.active ? "suActive" : "suInvited")} <RemoveUser id={person.id} who={person.email || person.name} done={async () => { await load(); saved(); }} /></li>)}</ul>
       <Problem text={action.error} />
     </form>
   );
