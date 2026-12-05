@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from dataclasses import replace
 
 from sqlalchemy import select
@@ -16,7 +17,8 @@ from app.db.repositories import customer_agent_names
 DELEGATION_TIMEOUT = 90
 PARALLEL_LIMIT = 3
 _sqlite_gate = asyncio.Lock()
-_pair_locks: dict[tuple[str, str], asyncio.Lock] = {}
+# Weak values: a lock lives only while someone holds or awaits it.
+_pair_locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def register(registry: Registry) -> None:

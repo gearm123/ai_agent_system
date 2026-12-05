@@ -69,6 +69,9 @@ ACCOUNT_FILE_LIMIT = 200  # newest files synced when there are no folder limits
 EMBED_SOURCES = ("website", "drive")
 EMBED_CHARS = 200_000  # characters embedded per item
 CONTENT_BYTES = 8 * 1024 * 1024
+MAX_FILE_BYTES = 15 * 1024 * 1024  # larger files are not downloaded
+MAX_TEXT_CHARS = 1_000_000  # extracted text kept per item
+MEDIA_PREFIXES = ("image/", "video/", "audio/")
 FOLDER_MIME = "application/vnd.google-apps.folder"
 DOCUMENT_MIMES = {
     "application/pdf",
@@ -211,6 +214,9 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
             changed += 1
             chunks += embedded
         await _touch(session, customer_id, source, found, processed, failed, started)
+        # Items are handled one at a time; a finished one keeps no content.
+        entry.pop("text", None)
+        entry.pop("image", None)
     known = await known_item_ids(session, customer_id, source)
     removed_ids = sorted((set(existing) | known) - seen)
     # An empty listing is a failed refresh, not proof that the source is empty.
@@ -341,6 +347,7 @@ async def _sync_item(
             text_chars=len(text),
         )
         return "skipped", None
+    text = text[:MAX_TEXT_CHARS]
     image = item.pop("image", None)
     mime = item.pop("mime", None)
     if not isinstance(image, bytes):
@@ -555,15 +562,25 @@ async def _collect(
     return []
 
 
+def _close(client) -> None:
+    """Release a Google client's connections. Test doubles have nothing to release."""
+    close = getattr(client, "close", None)
+    if close is not None:
+        close()
+
+
 def _drive_plan(settings: Settings) -> tuple[list[dict], bool]:
     """List the limited folders, or without limits the account's newest files."""
     client = GoogleDriveClient(settings)
     if not client.configured():
         raise RuntimeError("Drive is not configured")
     chosen = {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id}
-    if drive_scope_of(settings) == "selected":
-        return _plan_folders(client, chosen)
-    return _plan_account(client)
+    try:
+        if drive_scope_of(settings) == "selected":
+            return _plan_folders(client, chosen)
+        return _plan_account(client)
+    finally:
+        _close(client)
 
 
 def _plan_account(client: GoogleDriveClient) -> tuple[list[dict], bool]:
@@ -677,9 +694,9 @@ def _extracted_text_too_big(name: str, mime: str, text: str) -> bool:
 
 
 def _select_reads(plan: list[dict], chosen: dict[str, str], done: set[str]) -> None:
-    """Open every in-scope document for a summary. Files over the size cap stay name-only.
+    """Open every in-scope document for a summary. Media and files over the size caps stay name-only.
 
-    Word and PDF are opened even when the file is large. Their cap is the extracted text.
+    Word and PDF are opened up to MAX_FILE_BYTES. Their lower cap is the extracted text.
     """
     del done
     for entry in plan:
@@ -689,10 +706,10 @@ def _select_reads(plan: list[dict], chosen: dict[str, str], done: set[str]) -> N
         size = _file_size(meta)
         parents = [str(item) for item in (meta.get("parents") or []) if item]
         entry["analyze"] = False
-        if not _is_document(name, mime):
+        if mime.startswith(MEDIA_PREFIXES) or not _is_document(name, mime):
             entry["skip_reason"] = "type"
             continue
-        if size is not None and size > CONTENT_BYTES and not _sized_by_extracted_text(name, mime):
+        if size is not None and (size > MAX_FILE_BYTES or (size > CONTENT_BYTES and not _sized_by_extracted_text(name, mime))):
             entry["skip_reason"] = "size"
             continue
         if chosen and not any(parent in chosen for parent in parents):
@@ -755,6 +772,7 @@ def _listing_type(name: str, mime: str) -> str:
 def _load_drive_file(settings: Settings, folder: str, meta: dict) -> dict:
     """Download one file. A failed download stays in the source so the next sync retries it."""
     client = GoogleDriveClient(settings)
+    client.max_download_bytes = MAX_FILE_BYTES
     name = meta.get("name") or meta.get("id") or ""
     mime = meta.get("mimeType") or ""
     item = {
@@ -773,6 +791,8 @@ def _load_drive_file(settings: Settings, folder: str, meta: dict) -> dict:
         item["failed"] = True
         item["error"] = str(exc)
         return item
+    finally:
+        _close(client)
     item["text"] = text
     scan = mime.startswith("image/") or (not text.strip() and (mime == "application/pdf" or name.lower().endswith(".pdf")))
     if scan and data:
@@ -882,29 +902,32 @@ def _collect_gmail(settings: Settings) -> list[dict]:
     client = GmailClient(settings)
     if not client.configured():
         raise RuntimeError("Gmail is not configured")
-    _progress(f"gmail: listing the newest {GMAIL_LIMIT} messages")
-    rows, _token = client.search("", None, None, None, None, GMAIL_LIMIT, None)
-    _progress(f"gmail: listed {len(rows)} messages")
-    items = []
-    total = len(rows)
-    for index, row in enumerate(rows, start=1):
-        if index == 1 or index == total or index % 10 == 0:
-            _progress(f"gmail: reading message {index}/{total}")
-        message = client.read(row["id"])
-        text = message.get("body") or ""
-        items.append(
-            {
-                "item_id": row["id"],
-                "name": message.get("subject") or row["id"],
-                "text": text,
-                "path": "INBOX",
-                "item_type": "email",
-                "item_date": format_stamp(message.get("date")) or None,
-                "author": message.get("from"),
-                "snippet": row.get("snippet") or message.get("snippet") or "",
-                "skip_describe": True,
-            }
-        )
+    try:
+        _progress(f"gmail: listing the newest {GMAIL_LIMIT} messages")
+        rows, _token = client.search("", None, None, None, None, GMAIL_LIMIT, None)
+        _progress(f"gmail: listed {len(rows)} messages")
+        items = []
+        total = len(rows)
+        for index, row in enumerate(rows, start=1):
+            if index == 1 or index == total or index % 10 == 0:
+                _progress(f"gmail: reading message {index}/{total}")
+            message = client.read(row["id"])
+            text = message.get("body") or ""
+            items.append(
+                {
+                    "item_id": row["id"],
+                    "name": message.get("subject") or row["id"],
+                    "text": text,
+                    "path": "INBOX",
+                    "item_type": "email",
+                    "item_date": format_stamp(message.get("date")) or None,
+                    "author": message.get("from"),
+                    "snippet": row.get("snippet") or message.get("snippet") or "",
+                    "skip_describe": True,
+                }
+            )
+    finally:
+        _close(client)
     return items
 
 
@@ -914,15 +937,18 @@ def _collect_google_calendar(settings: Settings) -> list[dict]:
     client = CalendarClient(settings)
     if not client.configured():
         raise RuntimeError("Google Calendar is not configured")
-    _progress("google_calendar: listing events")
     try:
-        zone = ZoneInfo((settings.timezone or "").strip() or "UTC")
-    except Exception:
-        zone = ZoneInfo("UTC")
-    today = datetime.now(zone).date()
-    start = (today - timedelta(days=PAST_DAYS)).isoformat()
-    end = (today + timedelta(days=FUTURE_DAYS)).isoformat()
-    rows = client.events_between(start, end, "primary")
+        _progress("google_calendar: listing events")
+        try:
+            zone = ZoneInfo((settings.timezone or "").strip() or "UTC")
+        except Exception:
+            zone = ZoneInfo("UTC")
+        today = datetime.now(zone).date()
+        start = (today - timedelta(days=PAST_DAYS)).isoformat()
+        end = (today + timedelta(days=FUTURE_DAYS)).isoformat()
+        rows = client.events_between(start, end, "primary")
+    finally:
+        _close(client)
     upcoming = sorted((row for row in rows if (row.get("date") or "") >= today.isoformat()), key=lambda row: row.get("date") or "")
     past = sorted((row for row in rows if (row.get("date") or "") < today.isoformat()), key=lambda row: row.get("date") or "", reverse=True)
     chosen = (upcoming + past)[:READ_LIMIT]

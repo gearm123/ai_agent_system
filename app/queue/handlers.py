@@ -37,6 +37,7 @@ class WorkerContext:
     agents: dict[str, AgentConfig]
     worker_id: str
     handoff_checked_at: datetime | None = None
+    isolate_syncs: bool = False  # the served worker runs each source sync in a child process
 
 
 async def handle_backup(session: AsyncSession, _payload: dict, ctx: WorkerContext) -> None:

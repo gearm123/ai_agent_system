@@ -16,6 +16,7 @@ from app.config import Settings
 
 DRIVE_SCOPE = ["https://www.googleapis.com/auth/drive"]
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+DOWNLOAD_CHUNK_BYTES = 1024 * 1024  # the library's default would take 100 MB before the limit is checked
 
 GOOGLE_DOC = "application/vnd.google-apps.document"
 GOOGLE_SHEET = "application/vnd.google-apps.spreadsheet"
@@ -34,6 +35,12 @@ class GoogleDriveClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._service = None
+        self.max_download_bytes = MAX_DOWNLOAD_BYTES
+
+    def close(self) -> None:
+        if self._service is not None:
+            self._service.close()
+            self._service = None
 
     def configured(self) -> bool:
         if google_refresh():
@@ -113,11 +120,11 @@ class GoogleDriveClient:
         from googleapiclient.http import MediaIoBaseDownload
 
         buffer = io.BytesIO()
-        downloader = MediaIoBaseDownload(buffer, request)
+        downloader = MediaIoBaseDownload(buffer, request, chunksize=DOWNLOAD_CHUNK_BYTES)
         done = False
         while not done:
             _, done = downloader.next_chunk()
-            if buffer.tell() > MAX_DOWNLOAD_BYTES:
+            if buffer.tell() > self.max_download_bytes:
                 raise ValueError("File is larger than the download limit.")
         return buffer.getvalue()
 

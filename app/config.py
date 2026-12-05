@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     knowledge_sync_minutes: int = 60
     worker_poll_seconds: float = 2
     worker_stale_seconds: int = 900
+    sync_timeout_seconds: int = 3600  # one sync job's child process
     whatsapp_token: str = ""
     whatsapp_phone_id: str = ""
     telegram_bot_token: str = ""

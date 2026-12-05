@@ -17,6 +17,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 
 import httpx
 import trafilatura
+from trafilatura.meta import reset_caches
 
 from app.tools.web import _is_public_url
 
@@ -27,6 +28,8 @@ SPARE_ATTEMPTS = 30
 GONE = (404, 410)
 PAGE_BYTES = 1_000_000
 SITEMAP_BYTES = 5_000_000
+DOWNLOAD_BYTES = 15 * 1024 * 1024  # a larger response is dropped
+MEDIA_TYPES = ("image/", "video/", "audio/", "application/pdf", "application/zip")
 SKIP_EXTENSIONS = (
     ".css", ".js", ".mjs", ".json", ".xml", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp",
     ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".zip", ".gz", ".rar", ".7z",
@@ -101,11 +104,22 @@ async def _get(client: httpx.AsyncClient, url: str) -> tuple[httpx.Response | No
     if not await asyncio.to_thread(_is_public_url, url):
         return None, f"{url} is not a reachable public address"
     try:
-        response = await client.get(url, headers=HEADERS)
+        async with client.stream("GET", url, headers=HEADERS) as response:
+            if response.status_code >= 400:
+                return None, f"{url} answered HTTP {response.status_code}"
+            body = bytearray()
+            # Media is never downloaded: the caller sees its type and an empty body.
+            if not response.headers.get("content-type", "").lower().startswith(MEDIA_TYPES):
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > DOWNLOAD_BYTES:
+                    return None, f"{url} is too large to read"
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > DOWNLOAD_BYTES:
+                        return None, f"{url} is too large to read"
+            response._content = bytes(body)  # what aread() stores, so .content and .text work
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         return None, f"{url} could not be fetched ({type(exc).__name__})"
-    if response.status_code >= 400:
-        return None, f"{url} answered HTTP {response.status_code}"
     return response, ""
 
 
@@ -160,6 +174,13 @@ def _is_app_shell(raw: str) -> bool:
 
 async def crawl(base: str, limit: int, parent: str | None = None, known: dict[str, Known] | None = None) -> Crawl:
     """Up to `limit` pages with text. With `known`, pages whose lastmod has not changed are not fetched."""
+    try:
+        return await _crawl(base, limit, parent, known)
+    finally:
+        reset_caches()  # trafilatura and its helpers keep page data in module caches
+
+
+async def _crawl(base: str, limit: int, parent: str | None, known: dict[str, Known] | None) -> Crawl:
     known = known or {}
     sites = {_site(base)}
     pages: list[Page] = []

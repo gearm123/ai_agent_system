@@ -22,6 +22,11 @@ class GmailClient:
         self.settings = settings
         self._service = None
 
+    def close(self) -> None:
+        if self._service is not None:
+            self._service.close()
+            self._service = None
+
     def configured(self) -> bool:
         if google_refresh():
             return True

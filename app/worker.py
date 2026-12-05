@@ -24,10 +24,13 @@ from app.db.models import Job, Reminder, utcnow
 from app.db.session import make_engine, make_session_factory
 from app.llm.gemini_client import GeminiClient
 from app.logging_config import setup_logging
+from app.memory import rss_mb
 from app.queue.handlers import WorkerContext, dispatch
+from app.queue.isolate import run_in_child, sync_in_child
 from app.queue.jobs import (
     CHAT_KINDS,
     SIGNIN_EMAIL,
+    SYNC_KNOWLEDGE,
     claim_chat_job,
     claim_job,
     fail_job,
@@ -172,9 +175,13 @@ async def serve_chats(factory: async_sessionmaker[AsyncSession], ctx: WorkerCont
 
 
 async def _run_job(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext, job: Job) -> None:
+    logger.info("Job started kind=%s id=%s rss_mb=%s", job.kind, job.id, rss_mb())
     try:
-        async with factory() as session:
-            await dispatch(session, job, ctx)
+        if job.kind == SYNC_KNOWLEDGE and ctx.isolate_syncs:
+            await run_in_child(sync_in_child, ctx.settings, job.payload or {}, timeout=ctx.settings.sync_timeout_seconds)
+        else:
+            async with factory() as session:
+                await dispatch(session, job, ctx)
         async with factory() as session:
             await finish_job(session, job.id)
         logger.info("Job finished kind=%s id=%s", job.kind, job.id)
@@ -182,6 +189,8 @@ async def _run_job(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext
         logger.exception("Job failed kind=%s id=%s", job.kind, job.id)
         async with factory() as session:
             await fail_job(session, job.id, str(exc))
+    finally:
+        logger.info("Job ended kind=%s id=%s rss_mb=%s", job.kind, job.id, rss_mb())
 
 
 async def process_available(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext, *, limit: int = 50) -> int:
@@ -239,6 +248,7 @@ async def enqueue_due_reminders(session: AsyncSession) -> None:
 async def serve(settings: Settings) -> None:
     setup_logging()
     ctx = build_context(settings)
+    ctx.isolate_syncs = True
     engine = make_engine(settings)
     factory = make_session_factory(engine)
     logger.info("Worker started id=%s", ctx.worker_id)

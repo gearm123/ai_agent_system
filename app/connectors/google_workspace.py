@@ -30,13 +30,16 @@ def user_service(settings: Settings, refresh_token: str, scopes: list[str], api:
         client_secret=settings.google_oauth_client_secret,
         scopes=scopes,
     )
+    request = Request()
     try:
-        credentials.refresh(Request())
+        credentials.refresh(request)
     except Exception as exc:
         if "invalid_grant" in str(exc).lower():
             note_reconnect("google")
             raise GoogleNotConfigured("Google needs to be reconnected.") from exc
         raise
+    finally:
+        request.session.close()
     rotated = credentials.refresh_token or ""
     if rotated and rotated != refresh_token:
         note_rotated_refresh("google", rotated)
