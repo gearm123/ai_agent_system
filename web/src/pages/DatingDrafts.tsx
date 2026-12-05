@@ -15,6 +15,14 @@ interface Draft {
   failure_reason: string;
 }
 
+interface Skipped {
+  id: string;
+  thread_key: string;
+  her_name: string;
+  reason: string;
+  status: "skipped" | "adopt";
+}
+
 const PLATFORMS = ["Tinder", "OkCupid", "Bumble"];
 
 function platformName(host: string) {
@@ -26,10 +34,12 @@ export function DatingDrafts() {
   const { t } = useI18n();
   const [rows, setRows] = useState<Draft[] | null>(null);
   const [edits, setEdits] = useState<Record<string, string>>({});
+  const [skipped, setSkipped] = useState<Skipped[]>([]);
   const [error, setError] = useState("");
 
   function load() {
     api<Draft[]>("/staff/drafts").then(setRows).catch((reason: Error) => setError(reason.message));
+    api<Skipped[]>("/staff/skipped").then(setSkipped).catch((reason: Error) => setError(reason.message));
   }
 
   useEffect(() => {
@@ -41,6 +51,11 @@ export function DatingDrafts() {
   function decide(id: string, path: "approve" | "skip" | "end" | "retry", body?: unknown) {
     setError("");
     return api(`/staff/drafts/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined }).then(load);
+  }
+
+  function adopt(id: string) {
+    setError("");
+    return api(`/staff/skipped/${id}/adopt`, { method: "POST" }).then(load);
   }
 
   const matches = new Map<string, Draft[]>();
@@ -111,6 +126,24 @@ export function DatingDrafts() {
           );
         })}
       </div>
+      {skipped.length > 0 ? (
+        <>
+          <h3>{t("skippedChats")} ({skipped.length})</h3>
+          <div className="cards">
+            {skipped.map((row) => (
+              <article key={row.id} className="card">
+                <div><strong dir="auto">{row.her_name || row.thread_key}</strong></div>
+                <p dir="auto">{row.reason}</p>
+                <div className="row">
+                  {row.status === "adopt"
+                    ? <span className="pill">{t("adoptWaiting")}</span>
+                    : <ActionButton success={t("done")} action={() => adopt(row.id)}>{t("adopt")}</ActionButton>}
+                </div>
+              </article>
+            ))}
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }

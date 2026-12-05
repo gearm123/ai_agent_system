@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.staff_app import _allowed_agent, _ready
 from app.core.match_thread import rebuild, stamp, unanswered
-from app.db.models import Conversation, Draft, MemoryNote, User, utcnow
+from app.db.models import Conversation, Draft, MemoryNote, SkippedChat, User, utcnow
 from app.db.repositories import create_conversation, customer_agent_names
 from app.deps import Actor, allow_personal_key, get_session, identify, require_actor
 from app.staff.access import PLATFORM_ROLE
@@ -31,6 +31,8 @@ PLATFORMS = ("Tinder", "OkCupid", "Bumble")
 router = APIRouter(prefix="/drafts", dependencies=[Depends(identify)])
 staff_router = APIRouter(prefix="/staff/drafts", dependencies=[Depends(identify)])
 match_router = APIRouter(prefix="/matches", dependencies=[Depends(identify)])
+skipped_router = APIRouter(prefix="/skipped", dependencies=[Depends(identify)])
+staff_skipped_router = APIRouter(prefix="/staff/skipped", dependencies=[Depends(identify)])
 
 
 def thread_title(thread_key: str, her_name: str) -> str | None:
@@ -424,3 +426,104 @@ async def close_match(thread_key: str, body: CloseIn, request: Request, session:
         # Closed by name before anything was saved for it: record it, so that it stays closed.
         conversation = await _new_match(session, actor, thread_key, body.her_name)
     return await _close(session, actor, conversation, thread_key, body.reason)
+
+
+class SkippedIn(BaseModel):
+    thread_key: str = Field(min_length=1, max_length=500)
+    her_name: str = Field(default="", max_length=200)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class SkippedBatch(BaseModel):
+    chats: list[SkippedIn] = Field(max_length=1000)
+
+
+def _skipped(row: SkippedChat) -> dict:
+    return {"id": row.id, "thread_key": row.thread_key, "her_name": row.her_name, "reason": row.reason, "status": row.status}
+
+
+async def _skipped_rows(session: AsyncSession, actor: Actor, *statuses: str) -> list[SkippedChat]:
+    result = await session.execute(
+        select(SkippedChat)
+        .where(SkippedChat.company_id == actor.customer_id, SkippedChat.user_id == actor.user_id, SkippedChat.status.in_(statuses))
+        .order_by(SkippedChat.created_at, SkippedChat.id)
+    )
+    return list(result.scalars())
+
+
+async def _own_skipped(session: AsyncSession, actor: Actor, skipped_id: str) -> SkippedChat:
+    row = await session.get(SkippedChat, skipped_id)
+    if row is None or row.company_id != actor.customer_id or row.user_id != actor.user_id:
+        raise HTTPException(status_code=404, detail="Skipped chat not found.")
+    return row
+
+
+async def _recorded(session: AsyncSession, actor: Actor) -> set[str]:
+    """The thread keys that have a match record."""
+    result = await session.execute(
+        select(Conversation.thread_key).where(
+            Conversation.customer_id == actor.customer_id,
+            Conversation.user_id == actor.user_id,
+            Conversation.agent_name == AGENT,
+            Conversation.thread_key.is_not(None),
+        )
+    )
+    return set(result.scalars())
+
+
+@skipped_router.post("")
+@allow_personal_key
+async def record_skipped(body: SkippedBatch, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Chats the automation left alone. One already listed takes the new name and reason; its status stays."""
+    actor = await _owner(request, session)
+    known = {row.thread_key: row for row in await _skipped_rows(session, actor, "skipped", "adopt", "adopted")}
+    matched = await _recorded(session, actor)
+    for chat in body.chats:
+        row = known.get(chat.thread_key)
+        if row is None:
+            if chat.thread_key in matched:
+                continue
+            row = SkippedChat(company_id=actor.customer_id, user_id=actor.user_id, thread_key=chat.thread_key, status="skipped")
+            session.add(row)
+            known[chat.thread_key] = row
+        row.her_name, row.reason = chat.her_name.strip(), chat.reason
+    await session.commit()
+    return {"recorded": len(body.chats)}
+
+
+@skipped_router.get("")
+@allow_personal_key
+async def list_to_adopt(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    """The chats the user asked to adopt, which the automation has not read yet."""
+    return [_skipped(row) for row in await _skipped_rows(session, await _owner(request, session), "adopt")]
+
+
+@skipped_router.post("/{skipped_id}/adopted")
+@allow_personal_key
+async def mark_adopted(skipped_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    row = await _own_skipped(session, await _owner(request, session), skipped_id)
+    if row.status != "adopt":
+        raise HTTPException(status_code=409, detail="This chat is not waiting to be adopted.")
+    row.status = "adopted"
+    await session.commit()
+    return _skipped(row)
+
+
+@staff_skipped_router.get("")
+async def staff_skipped(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
+    actor = await _staff(request, session)
+    matched = await _recorded(session, actor)
+    rows = await _skipped_rows(session, actor, "skipped", "adopt")
+    return [_skipped(row) for row in rows if row.status == "adopt" or row.thread_key not in matched]
+
+
+@staff_skipped_router.post("/{skipped_id}/adopt")
+async def staff_adopt(skipped_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Make the chat a match. The automation reads it on its next run."""
+    actor = await _staff(request, session)
+    row = await _own_skipped(session, actor, skipped_id)
+    if await _match(session, actor, row.thread_key) is None:
+        await _new_match(session, actor, row.thread_key, row.her_name)
+    row.status = "adopt"
+    await session.commit()
+    return _skipped(row)

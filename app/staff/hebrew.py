@@ -43,6 +43,8 @@ EXACT = {
     "Customer not found.": "הלקוח לא נמצא.",
     "Disconnect the Telegram bot first.": "קודם נתקו את בוט הטלגרם.",
     "Draft not found.": "הטיוטה לא נמצאה.",
+    "Skipped chat not found.": "השיחה שדולגה לא נמצאה.",
+    "This chat is not waiting to be adopted.": "השיחה הזו לא ממתינה לאימוץ.",
     "Each origin needs a scheme, such as https://example.com.": "כל כתובת אתר צריכה פרוטוקול, למשל https://example.com.",
     "Enter a valid email address.": "הזינו כתובת דוא״ל תקינה.",
     "Enter a valid lead email.": "הזינו כתובת דוא״ל תקינה לפניות.",

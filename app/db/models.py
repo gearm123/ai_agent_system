@@ -407,6 +407,24 @@ class Draft(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class SkippedChat(Base):
+    """A dating chat the automation saw and left alone, until its user adopts it as a match."""
+
+    __tablename__ = "skipped_chats"
+    __table_args__ = (UniqueConstraint("company_id", "user_id", "thread_key", name="uq_skipped_chats_thread"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"))
+    user_id: Mapped[str] = mapped_column(String(200))
+    thread_key: Mapped[str] = mapped_column(String(500))
+    her_name: Mapped[str] = mapped_column(String(200), default="")
+    reason: Mapped[str] = mapped_column(Text)
+    # "skipped", then "adopt" once the user asks, then "adopted" once the automation has read the chat.
+    status: Mapped[str] = mapped_column(String(20), default="skipped")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class MemoryNote(Base):
     __tablename__ = "memory_notes"
     __table_args__ = (Index("ix_memory_notes_agent_user", "agent_name", "user_id"),)

@@ -128,3 +128,29 @@ async def test_a_your_move_card_closes_the_match_and_stays_until_dismissed(api):
 
     assert (await client.post(f"/staff/drafts/{card}/skip", headers=company)).json()["status"] == "skipped"
     assert (await client.get("/staff/drafts", headers=company)).json() == []
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_chat_becomes_a_match_only_when_adopted(api):
+    client, application = api
+    keys = await _users(application)
+    company, personal = keys["gil"]
+    other_company, _ = keys["other"]
+    thread = "tinder.com/app/messages/ab12"
+    seen = {"chats": [{"thread_key": thread, "her_name": "Chen", "reason": "you have already written there"}]}
+
+    for _ in range(2):
+        assert (await client.post("/skipped", headers=personal, json=seen)).status_code == 200
+    listed = (await client.get("/staff/skipped", headers=company)).json()
+    assert [(row["her_name"], row["status"]) for row in listed] == [("Chen", "skipped")]
+    assert (await client.get("/matches", headers=personal)).json() == []
+    assert (await client.get("/skipped", headers=personal)).json() == []
+    adopt = f"/staff/skipped/{listed[0]['id']}/adopt"
+    assert (await client.post(adopt, headers=other_company)).status_code == 404
+    assert (await client.post(adopt, headers=personal)).status_code == 403
+
+    assert (await client.post(adopt, headers=company)).json()["status"] == "adopt"
+    assert [(row["thread_key"], row["status"]) for row in (await client.get("/matches", headers=personal)).json()] == [(thread, "active")]
+    assert [row["id"] for row in (await client.get("/skipped", headers=personal)).json()] == [listed[0]["id"]]
+    assert (await client.post(f"/skipped/{listed[0]['id']}/adopted", headers=personal)).status_code == 200
+    assert (await client.get("/staff/skipped", headers=company)).json() == []
