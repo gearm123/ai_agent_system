@@ -111,6 +111,32 @@ async def sync_customer(
     return {"customer_id": customer_id, "sources": report}
 
 
+def setup_hints(settings: Settings, company, sources) -> dict[str, str]:
+    """The sources among these that this company has not set up, each with what is missing.
+
+    A connection that needs reconnecting counts as set up, so its failure stays visible.
+    """
+    from app.connectors.gmail import GmailClient
+    from app.connectors.google_calendar import CalendarClient
+    from app.connectors.microsoft_graph import GraphClient
+
+    bound = overlay(settings, company)
+    checks = {
+        "drive": (lambda: GoogleDriveClient(bound).configured(), "Drive is not configured"),
+        "email": (lambda: bound.imap_configured, "Email is not configured"),
+        "website": (lambda: bool(urlparse(bound.company_website_url.strip()).scheme), "This company's website is not configured."),
+        "gmail": (lambda: GmailClient(bound).configured(), "Gmail is not configured"),
+        "google_calendar": (lambda: CalendarClient(bound).configured(), "Google Calendar is not configured"),
+        "outlook_mail": (lambda: GraphClient(bound).configured(), "Outlook mail is not configured"),
+        "outlook_calendar": (lambda: GraphClient(bound).configured(), "Outlook calendar is not configured"),
+    }
+    token = current_company.set(company)
+    try:
+        return {name: checks[name][1] for name in sources if name in checks and not checks[name][0]()}
+    finally:
+        current_company.reset(token)
+
+
 async def _sync_source(session, settings, gemini, customer_id: str, source: str) -> dict:
     """Run one source; whatever happens, leave a final status behind."""
     started = utcnow()

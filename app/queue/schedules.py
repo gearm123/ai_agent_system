@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.models import Customer, CustomerConfig, Schedule, utcnow
+from app.db.models import Customer, CustomerConfig, Schedule, SourceSync, utcnow
 from app.queue.jobs import RESUME_RUN, SYNC_KNOWLEDGE, enqueue
 
 
@@ -72,7 +72,7 @@ async def ensure_sync_schedules(session: AsyncSession, settings: Settings) -> No
         await session.commit()
 
 
-async def enqueue_due_schedules(session: AsyncSession) -> None:
+async def enqueue_due_schedules(session: AsyncSession, settings: Settings) -> None:
     now = utcnow()
     result = await session.execute(select(Schedule).where(Schedule.enabled.is_(True)))
     due = []
@@ -96,9 +96,7 @@ async def enqueue_due_schedules(session: AsyncSession) -> None:
             continue
         changed = True
         if row.job_kind == SYNC_KNOWLEDGE:
-            from app.knowledge.trigger import request_sync
-
-            await request_sync(session, row.customer_id, commit=False)
+            await _scheduled_sync(session, settings, row.customer_id)
         elif row.agent_name:
             await enqueue(
                 session,
@@ -116,3 +114,21 @@ async def enqueue_due_schedules(session: AsyncSession) -> None:
             )
     if changed:
         await session.commit()
+
+
+async def _scheduled_sync(session: AsyncSession, settings: Settings, customer_id: str) -> None:
+    """Queue the company's sources that are set up. The others are skipped, not failed."""
+    from app.companies import load_company
+    from app.db.repositories import customer_source_names
+    from app.knowledge.sync import setup_hints
+    from app.knowledge.trigger import request_sync
+
+    names = list(await customer_source_names(session, customer_id) or [])
+    hints = setup_hints(settings, await load_company(session, settings, customer_id), names)
+    for source, hint in hints.items():
+        row = await session.get(SourceSync, (customer_id, source))
+        if row is not None and row.status not in ("pending", "running"):
+            # An earlier failure no longer counts as a sync error.
+            row.status = "not_set_up"
+            row.error = hint
+    await request_sync(session, customer_id, [name for name in names if name not in hints], commit=False)

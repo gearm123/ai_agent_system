@@ -49,6 +49,15 @@ async def company_monitoring(session: AsyncSession) -> dict[str, dict]:
         select(AgentRun.customer_id, func.sum(GeminiCall.cost)).join(GeminiCall, GeminiCall.run_id == AgentRun.id)
         .where(GeminiCall.started_at >= since).group_by(AgentRun.customer_id),
     )
+    # Notify-mode requests stay with the agent but wait in the Inbox until settled.
+    follow_ups = await session.execute(
+        select(Conversation.customer_id, Conversation.escalation_contact).where(
+            Conversation.handled_by == "agent", Conversation.escalation_contact.is_not(None)
+        )
+    )
+    for company_id, contact in follow_ups:
+        if (contact or {}).get("follow_up"):
+            found.setdefault(company_id, empty())["handoffs"] += 1
     for row in found.values():
         last = row["last_activity"]
         if last is not None:

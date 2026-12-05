@@ -1397,10 +1397,13 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
     }
     company = await load_company(session, request.app.state.settings, actor.customer_id)
     page_limit = await website_page_limit(session, actor.customer_id)
+    from app.knowledge.sync import setup_hints
+
+    hints = setup_hints(request.app.state.settings, company, DATA_SOURCES)
     sources = []
     for name in DATA_SOURCES:
         sync = syncs.get(name)
-        sources.append(
+        entry = (
             {
                 "source": name,
                 "label": SOURCE_LABELS.get(name, name),
@@ -1418,6 +1421,10 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
                 ),
             }
         )
+        # A queued or running sync keeps its status, so the page goes on polling.
+        if name in hints and entry["status"] not in ("pending", "running"):
+            entry.update(status="not_set_up", error=hints[name])
+        sources.append(entry)
     connections = []
     for platform in ("google", "microsoft"):
         row = stored.get(platform)

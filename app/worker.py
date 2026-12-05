@@ -78,7 +78,7 @@ async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext
         await release_stale_syncs(session)
         await enqueue_due_reminders(session)
         await ensure_sync_schedules(session, ctx.settings)
-        await enqueue_due_schedules(session)
+        await enqueue_due_schedules(session, ctx.settings)
         await enqueue_due_backup(session, ctx.settings)
         await maybe_nudge_handoffs(session, ctx)
         job = await claim_job(session, ctx.worker_id)

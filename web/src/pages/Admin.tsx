@@ -202,22 +202,25 @@ function AgentCard({ row, onSaved }: { row: AgentRow; onSaved: () => void }) {
 }
 
 const STATUS_COLORS: Record<string, [string, string]> = {
-  pending: ["#fbf3dc", "#7a5a00"], partial: ["#fbf3dc", "#7a5a00"], ready: ["#e3f4e6", "#1a7f37"], failed: ["#fbe7e5", "#c62828"], running: ["#e6effb", "#1d5fb4"], queued: ["#fbf3dc", "#7a5a00"],
+  pending: ["#fbf3dc", "#7a5a00"], partial: ["#fbf3dc", "#7a5a00"], ready: ["#e3f4e6", "#1a7f37"], failed: ["#fbe7e5", "#c62828"], running: ["#e6effb", "#1d5fb4"], queued: ["#fbf3dc", "#7a5a00"], not_set_up: ["#ececea", "#555"],
 };
 
 function folderError(text: string) {
   try {
     const value: unknown = JSON.parse(text || "{}");
-    if (!value || typeof value !== "object" || Array.isArray(value)) return "Enter a JSON object, e.g. {\"name\": \"folder id\"}.";
-    if (Object.values(value).some((item) => typeof item !== "string")) return "Every value must be text in quotes.";
+    if (!value || typeof value !== "object" || Array.isArray(value)) return "srcNotObject" as const;
+    if (Object.values(value).some((item) => typeof item !== "string")) return "srcNotText" as const;
     return "";
   } catch {
-    return "Invalid JSON.";
+    return "srcBadJson" as const;
   }
 }
 
 function Sources() {
   const { t } = useI18n();
+  type Key = Parameters<typeof t>[0];
+  /** A translated text for a value the server sends, or the value itself when there is none. */
+  const named = (prefix: string, value: string, fallback = value) => t(`${prefix}_${value}` as Key) || fallback;
   const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string; enabled: boolean; sitemap_pages?: number; page_limit?: number }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
   const [folders, setFolders] = useState("{}");
   const [loaded, setLoaded] = useState(false);
@@ -236,12 +239,12 @@ function Sources() {
   const queue = (query = "") => api(`/staff/sources/sync${query}`, { method: "POST" }).then(load);
   return (
     <div className="cards">
-      <p>Synced content agents can search. Live records come from Settings → Company API.</p>
+      <p>{t("srcIntro")}</p>
       {data.connections.map((item) => {
         const needsConnect = !item.connected || item.needs_reconnect || (item.platform === "google" && !item.can_send);
         return (
           <article key={item.platform} className="card row">
-            <span>{item.platform} · {item.needs_reconnect ? "Needs reconnect" : item.connected ? item.account_email || "Connected" : "Not connected"}{item.platform === "google" && item.connected ? (item.can_send ? " · send permission: yes" : " · send permission: no") : ""}</span>
+            <span>{named("platform", item.platform)} · {item.needs_reconnect ? t("srcReconnect") : item.connected ? <bdi>{item.account_email || t("srcConnected")}</bdi> : t("srcNotConnected")}{item.platform === "google" && item.connected ? ` · ${t(item.can_send ? "srcSendYes" : "srcSendNo")}` : ""}</span>
             {needsConnect ? <ActionButton success="" action={() => api<{ url: string }>(`/staff/sources/${item.platform}/connect`, { method: "POST" }).then((result) => { location.href = result.url; })}>{t("connect")}</ActionButton> : null}
           </article>
         );
@@ -249,24 +252,28 @@ function Sources() {
       {loaded && !data.sources.length ? <Empty text="noSources" ask="noSourcesAsk" /> : null}
       {data.sources.map((item) => {
         const [background, color] = STATUS_COLORS[item.status] || ["#f1f1ee", "#555"];
+        const unset = item.status === "not_set_up";
+        const noFiles = item.source === "drive" && item.status === "partial" && !item.items;
+        const message = unset ? named("hint", item.source, item.error) : noFiles ? t(Object.keys(data.drive_folders || {}).length ? "srcNoFilesLimited" : "srcNoFiles") : item.error;
+        const counts = item.source === "website" ? "" : `${t("srcFiles").replace("{done}", String(item.processed || 0)).replace("{total}", String(item.items || 0))}, `;
         return (
           <article key={item.source} className="card">
-            <strong>{item.label}</strong> <span style={{ ...tagStyle, background, color, marginInlineStart: 8 }}>{item.status}</span>
-            <p>{item.source === "website" ? "" : `${item.processed || 0} of ${item.items || 0} files, `}{item.failed || 0} failed · Last sync: {localTime(item.finished_at)}</p>
+            <strong>{named("source", item.source, item.label)}</strong> <span style={{ ...tagStyle, background, color, marginInlineStart: 8 }}>{named("status", item.status)}</span>
+            {unset ? null : <p>{counts}{t("srcFailed").replace("{count}", String(item.failed || 0))} · {t("suLastSync")}: {item.finished_at ? localTime(item.finished_at) : t("srcNever")}</p>}
             {item.source === "website" ? <WebsitePages source={item} saved={load} /> : null}
-            {item.error ? <p style={{ color: "#c62828" }}>{item.error}</p> : null}
+            {message ? <p style={{ color: unset ? "#555" : "#c62828" }}>{message}</p> : null}
             {item.enabled ? <ActionButton className="ghost" success={t("syncQueued")} action={() => queue(`?source=${item.source}`)}>{t("syncNow")}</ActionButton> : null}
           </article>
         );
       })}
       <div>
         <ActionButton success={t("syncQueued")} action={() => queue()}>{t("syncAll")}</ActionButton>
-        <small style={helpStyle}>Queues a fresh sync of every source.</small>
+        <small style={helpStyle}>{t("srcSyncAllHelp")}</small>
       </div>
       <details>
-        <summary><strong>Advanced: Drive folder limits</strong></summary>
-        <Field label="Drive folders (JSON)" help='Folder names and their Drive folder IDs, e.g. {"invoices": "1AbC..."}'><textarea rows={5} value={folders} aria-invalid={!!invalid} onChange={(event) => setFolders(event.target.value)} /></Field>
-        {invalid ? <p role="alert" style={{ color: "#c62828" }}>{invalid}</p> : null}
+        <summary><strong>{t("srcFolderLimits")}</strong></summary>
+        <Field label={t("srcFolders")} help={t("srcFoldersHelp")}><textarea dir="ltr" rows={5} value={folders} aria-invalid={!!invalid} onChange={(event) => setFolders(event.target.value)} /></Field>
+        {invalid ? <p role="alert" style={{ color: "#c62828" }}>{t(invalid)}</p> : null}
         <Button busy={limits.saving} disabled={!!invalid} onClick={() => limits.run(() => api("/staff/sources/folders", { method: "PUT", body: JSON.stringify({ drive_folders: JSON.parse(folders || "{}") }) }), load)}>{t("save")}</Button>
       </details>
     </div>
