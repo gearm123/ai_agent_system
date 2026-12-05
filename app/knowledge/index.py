@@ -12,6 +12,7 @@ from sqlalchemy import bindparam, delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import KnowledgeChunk
+from app.knowledge.sanitize import clean, clean_text
 
 DOCUMENT_TASK = "RETRIEVAL_DOCUMENT"
 QUERY_TASK = "RETRIEVAL_QUERY"
@@ -67,6 +68,9 @@ async def replace_item_chunks(
     item_type: str | None = None,
     author: str | None = None,
 ) -> int:
+    item_id, item_name, folder, owner_id, item_date, item_type, author = clean(
+        [item_id, item_name, folder, owner_id, item_date, item_type, author]
+    )
     await session.execute(
         delete(KnowledgeChunk).where(
             KnowledgeChunk.customer_id == customer_id,
@@ -87,7 +91,7 @@ async def replace_item_chunks(
             item_type=item_type,
             author=author,
             chunk_index=index,
-            text=passage,
+            text=clean_text(passage),
             embedding=embedding,
         )
         session.add(row)

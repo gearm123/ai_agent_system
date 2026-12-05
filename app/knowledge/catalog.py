@@ -23,6 +23,7 @@ from app.companies import drive_folders_are_limited
 from app.config import Settings
 from app.core.types import AgentConfig
 from app.db.models import CustomerConnection, KnowledgeChunk, SourceItem, SourceMap, SourceSync, UploadedItem, utcnow
+from app.knowledge.sanitize import clean, clean_text
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +220,7 @@ async def save_listing(
     item: dict,
 ) -> None:
     """Store name, folder, type, size, and date from a listing. Does not read the file."""
+    item = clean(item)
     item_id = str(item["item_id"])
     row = await session.get(SourceItem, (customer_id, source, item_id))
     if row is None:
@@ -250,6 +252,7 @@ async def save_catalog(
     entry: dict,
     content_hash: str | None,
 ) -> None:
+    item, entry = clean(item), clean(entry)
     item_id = str(item["item_id"])
     row = await session.get(SourceItem, (customer_id, source, item_id))
     if row is None:
@@ -288,6 +291,7 @@ async def mark_analysis(
     text_chars: int | None = None,
 ) -> None:
     """Record whether a catalog item was analyzed, skipped, or failed."""
+    item_id, reason = clean_text(item_id), clean_text(reason)
     if not item_id:
         return
     row = await session.get(SourceItem, (customer_id, source, item_id))
@@ -318,6 +322,7 @@ async def build_source_map(session: AsyncSession, gemini, model: str, customer_i
         "recent": _recent(rows, 10),
         "status": status,
     }
+    body = clean(body)
     if stored is None:
         stored = SourceMap(customer_id=customer_id, source=source, body=body, updated_at=utcnow())
         session.add(stored)

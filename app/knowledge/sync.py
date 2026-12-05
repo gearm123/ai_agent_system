@@ -36,6 +36,7 @@ from app.knowledge.catalog import (
     save_listing,
 )
 from app.knowledge.index import DOCUMENT_TASK, replace_item_chunks, split_chunks
+from app.knowledge.sanitize import clean, clean_text
 from app.connectors.google_drive import GoogleDriveClient
 from app.connectors.imap_smtp import MailClient
 from app.db.repositories import customer_source_names, website_page_limit
@@ -186,184 +187,29 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
     folder_model = settings.gemini_folder_model
     await _touch(session, customer_id, source, found, processed, failed, started)
     for entry in entries:
-        if source == "drive":
-            listing = entry["listing"]
-            item_id = str(listing.get("item_id") or "")
-            if item_id:
-                seen.add(item_id)
-                await save_listing(session, customer_id=customer_id, source=source, item=listing)
-            if not entry["analyze"]:
-                await mark_analysis(
-                    session,
-                    customer_id=customer_id,
-                    source=source,
-                    item_id=item_id,
-                    status="skipped",
-                    reason=str(entry.get("skip_reason") or "not selected"),
-                )
-                continue
-            _progress(f"drive: opening {listing.get('name') or item_id}")
-            try:
-                item = await asyncio.wait_for(
-                    asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"]),
-                    ITEM_TIMEOUT,
-                )
-            except Exception as exc:
-                exc = TimeoutError(f"timed out after {ITEM_TIMEOUT}s") if isinstance(exc, asyncio.TimeoutError) else exc
-                logger.warning("Could not read a %s item: %s", source, exc)
-                await mark_analysis(
-                    session,
-                    customer_id=customer_id,
-                    source=source,
-                    item_id=item_id,
-                    status="failed",
-                    reason=str(exc)[:500],
-                )
-                failed += 1
-                await _touch(session, customer_id, source, found, processed, failed, started)
-                continue
-            item["size"] = listing.get("size")
-            item["listing_mime"] = listing.get("listing_mime")
-        else:
-            item = entry
-        item_id = str(item.get("item_id") or "")
-        if item.get("unchanged"):
+        listed = clean(entry["listing"] if source == "drive" else {k: v for k, v in entry.items() if k not in ("text", "image")})
+        item_id = str(listed.get("item_id") or "")
+        if item_id:
             seen.add(item_id)
-            processed += 1
-            await _touch(session, customer_id, source, found, processed, failed, started)
-            continue
-        if not item_id:
-            failed += 1
-            await _touch(session, customer_id, source, found, processed, failed, started)
-            continue
-        seen.add(item_id)
-        if item.get("failed"):
-            oversized = (
-                source == "drive"
-                and _sized_by_extracted_text(str(item.get("name") or ""), str(item.get("listing_mime") or ""))
-                and int(item.get("size") or 0) > CONTENT_BYTES
-            )
-            if oversized:
-                await mark_analysis(
-                    session,
-                    customer_id=customer_id,
-                    source=source,
-                    item_id=item_id,
-                    status="skipped",
-                    reason="size",
-                    text_chars=len(item.get("text") or ""),
-                )
-                continue
-            logger.warning("Could not read %s %s: %s", source, item_id, item.get("error") or "read failed")
-            await mark_analysis(
-                session,
-                customer_id=customer_id,
-                source=source,
-                item_id=item_id,
-                status="failed",
-                reason=str(item.get("error") or "read failed")[:500],
-            )
-            failed += 1
-            await _touch(session, customer_id, source, found, processed, failed, started)
-            continue
-        text = item.get("text") or ""
-        if source == "drive" and _extracted_text_too_big(
-            str(item.get("name") or ""),
-            str(item.get("listing_mime") or ""),
-            text,
-        ):
-            await mark_analysis(
-                session,
-                customer_id=customer_id,
-                source=source,
-                item_id=item_id,
-                status="skipped",
-                reason="size",
-                text_chars=len(text),
-            )
-            continue
-        image = item.pop("image", None)
-        mime = item.pop("mime", None)
-        if not isinstance(image, bytes):
-            image = None
-        digest = catalog_digest(text, image)
-        need_catalog = catalog.get(item_id) != digest
         try:
-            if item.get("skip_describe"):
-                described = _plain_entry(item)
-                await save_catalog(
-                    session,
-                    customer_id=customer_id,
-                    source=source,
-                    item=item,
-                    entry=described,
-                    content_hash=digest,
-                )
-            elif need_catalog:
-                described = await asyncio.wait_for(
-                    describe_item(gemini, summary_model, item, text, image, mime),
-                    ITEM_TIMEOUT,
-                )
-                if not described.get("generated"):
-                    if getattr(gemini, "structured_extract", None) is None:
-                        described = _plain_entry(item)
-                    else:
-                        failed += 1
-                        await mark_analysis(
-                            session,
-                            customer_id=customer_id,
-                            source=source,
-                            item_id=item_id,
-                            status="failed",
-                            reason="summary failed",
-                            text_chars=len(text),
-                        )
-                        await _touch(session, customer_id, source, found, processed, failed, started)
-                        continue
-                await save_catalog(
-                    session,
-                    customer_id=customer_id,
-                    source=source,
-                    item=item,
-                    entry=described,
-                    content_hash=digest,
-                )
-            if source == "website" and not need_catalog:
-                # A new lastmod with the same text is remembered, so the page is not fetched next time.
-                row = await session.get(SourceItem, (customer_id, source, item_id))
-                if row is not None:
-                    row.item_date = item.get("item_date")
-            if settings.semantic_search_enabled and source in EMBED_SOURCES:
-                embedded = await _embed_item(session, gemini, customer_id, source, item, text)
-                if embedded is not None:
-                    changed += 1
-                    chunks += embedded
-            processed += 1
-            await mark_analysis(
-                session,
-                customer_id=customer_id,
-                source=source,
-                item_id=item_id,
-                status="analyzed",
-                reason="",
-                text_chars=len(text),
+            result, embedded = await _sync_item(
+                session, settings, gemini, customer_id, source, entry, catalog, summary_model
             )
-            _progress(f"{source}: saved {item.get('name') or item_id} ({processed} saved, {failed} failed)")
+            await session.commit()
         except Exception as exc:
-            if isinstance(exc, asyncio.TimeoutError):
-                exc = TimeoutError(f"timed out after {ITEM_TIMEOUT}s")
+            # Whatever broke, including a failed flush, costs this item only.
             logger.warning("Catalog item failed customer=%s source=%s item=%s: %s", customer_id, source, item_id, exc)
-            await mark_analysis(
-                session,
-                customer_id=customer_id,
-                source=source,
-                item_id=item_id,
-                status="failed",
-                reason=str(exc)[:500],
-                text_chars=len(text),
-            )
+            await session.rollback()
+            await _record_failure(session, customer_id, source, listed, _reason(exc))
+            result, embedded = "failed", None
+        if result == "processed":
+            processed += 1
+            _progress(f"{source}: saved {listed.get('name') or item_id} ({processed} saved, {failed} failed)")
+        elif result == "failed":
             failed += 1
-        image = None
+        if embedded is not None:
+            changed += 1
+            chunks += embedded
         await _touch(session, customer_id, source, found, processed, failed, started)
     known = await known_item_ids(session, customer_id, source)
     removed_ids = sorted((set(existing) | known) - seen)
@@ -399,6 +245,7 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
         await build_source_map(session, gemini, folder_model, customer_id, source, outcome)
     except Exception:
         logger.warning("Source map failed for %s %s", customer_id, source, exc_info=True)
+        await session.rollback()
     result = {
         "items": found,
         "changed": changed,
@@ -425,8 +272,157 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
     return result
 
 
+async def _sync_item(
+    session, settings, gemini, customer_id: str, source: str, entry: dict, catalog: dict, summary_model: str
+) -> tuple[str, int | None]:
+    """Catalog and embed one entry. Returns processed, failed or skipped, and the new chunk count if embedded."""
+    if source == "drive":
+        listing = clean(entry["listing"])
+        item_id = str(listing.get("item_id") or "")
+        if item_id:
+            await save_listing(session, customer_id=customer_id, source=source, item=listing)
+            await session.commit()
+        if not entry["analyze"]:
+            await mark_analysis(
+                session,
+                customer_id=customer_id,
+                source=source,
+                item_id=item_id,
+                status="skipped",
+                reason=str(entry.get("skip_reason") or "not selected"),
+            )
+            return "skipped", None
+        _progress(f"drive: opening {listing.get('name') or item_id}")
+        item = await asyncio.wait_for(
+            asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"]),
+            ITEM_TIMEOUT,
+        )
+        item = clean(item)
+        item["size"] = listing.get("size")
+        item["listing_mime"] = listing.get("listing_mime")
+    else:
+        item = clean(entry)
+    item_id = str(item.get("item_id") or "")
+    if item.get("unchanged"):
+        return "processed", None
+    if not item_id:
+        return "failed", None
+    if item.get("failed"):
+        oversized = (
+            source == "drive"
+            and _sized_by_extracted_text(str(item.get("name") or ""), str(item.get("listing_mime") or ""))
+            and int(item.get("size") or 0) > CONTENT_BYTES
+        )
+        if oversized:
+            await mark_analysis(
+                session,
+                customer_id=customer_id,
+                source=source,
+                item_id=item_id,
+                status="skipped",
+                reason="size",
+                text_chars=len(item.get("text") or ""),
+            )
+            return "skipped", None
+        raise RuntimeError(str(item.get("error") or "read failed"))
+    text = item.get("text") or ""
+    if source == "drive" and _extracted_text_too_big(
+        str(item.get("name") or ""),
+        str(item.get("listing_mime") or ""),
+        text,
+    ):
+        await mark_analysis(
+            session,
+            customer_id=customer_id,
+            source=source,
+            item_id=item_id,
+            status="skipped",
+            reason="size",
+            text_chars=len(text),
+        )
+        return "skipped", None
+    image = item.pop("image", None)
+    mime = item.pop("mime", None)
+    if not isinstance(image, bytes):
+        image = None
+    digest = catalog_digest(text, image)
+    need_catalog = catalog.get(item_id) != digest
+    if item.get("skip_describe") or need_catalog:
+        if item.get("skip_describe"):
+            described = _plain_entry(item)
+        else:
+            described = await asyncio.wait_for(
+                describe_item(gemini, summary_model, item, text, image, mime),
+                ITEM_TIMEOUT,
+            )
+            if not described.get("generated"):
+                if getattr(gemini, "structured_extract", None) is not None:
+                    await mark_analysis(
+                        session,
+                        customer_id=customer_id,
+                        source=source,
+                        item_id=item_id,
+                        status="failed",
+                        reason="summary failed",
+                        text_chars=len(text),
+                    )
+                    return "failed", None
+                described = _plain_entry(item)
+        await save_catalog(
+            session,
+            customer_id=customer_id,
+            source=source,
+            item=item,
+            entry=described,
+            content_hash=digest,
+        )
+    if source == "website" and not need_catalog:
+        # A new lastmod with the same text is remembered, so the page is not fetched next time.
+        row = await session.get(SourceItem, (customer_id, source, item_id))
+        if row is not None:
+            row.item_date = item.get("item_date")
+    embedded = None
+    if settings.semantic_search_enabled and source in EMBED_SOURCES:
+        embedded = await _embed_item(session, gemini, customer_id, source, item, text)
+    await mark_analysis(
+        session,
+        customer_id=customer_id,
+        source=source,
+        item_id=item_id,
+        status="analyzed",
+        reason="",
+        text_chars=len(text),
+    )
+    return "processed", embedded
+
+
+def _reason(exc: Exception) -> str:
+    """One short line. A database error keeps the driver's message, not the statement and its values."""
+    if isinstance(exc, asyncio.TimeoutError):
+        return f"timed out after {ITEM_TIMEOUT}s"
+    lines = str(getattr(exc, "orig", None) or exc).strip().splitlines()
+    return (lines[0] if lines else type(exc).__name__)[:300]
+
+
+async def _record_failure(session, customer_id: str, source: str, listed: dict, reason: str) -> None:
+    item_id = str(listed.get("item_id") or "")
+    if not item_id:
+        return
+    try:
+        if await session.get(SourceItem, (customer_id, source, item_id)) is None:
+            await save_listing(session, customer_id=customer_id, source=source, item=listed)
+        await mark_analysis(
+            session, customer_id=customer_id, source=source, item_id=item_id, status="failed", reason=reason
+        )
+        await session.commit()
+    except Exception:
+        logger.warning("Could not record the failed item %s %s %s", customer_id, source, item_id, exc_info=True)
+        await session.rollback()
+
+
 async def _embed_item(session: AsyncSession, gemini, customer_id: str, source: str, item: dict, text: str) -> int | None:
     """Embed one item whose text is new or changed, and return its chunk count. None means unchanged."""
+    item, text = clean(item), clean_text(text)
     item_id = str(item["item_id"])
     name = str(item.get("name") or item_id)[:500]
     folder = item.get("folder")
@@ -527,12 +523,14 @@ async def _backfill_source(session, settings, gemini, customer_id: str, source: 
             ):
                 continue
             embedded = await _embed_item(session, gemini, customer_id, source, item, text)
+            await session.commit()
             if embedded:
                 result["items"] += 1
                 result["chunks"] += embedded
                 _progress(f"{source}: embedded {item.get('name')} ({embedded} chunks)")
         except Exception as exc:
             logger.warning("Backfill failed customer=%s source=%s: %s", customer_id, source, exc)
+            await session.rollback()
             result["failed"] += 1
     return result
 
@@ -1083,7 +1081,7 @@ async def _status(
     if finish:
         row.chunks = chunks
         row.removed = removed
-    row.error = error
+    row.error = clean_text(error) if error else error
     row.started_at = started
     row.finished_at = utcnow() if finish else None
     if not finish:

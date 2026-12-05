@@ -9,6 +9,7 @@ from app.db.models import UploadedItem, new_id, utcnow
 from app.db.repositories import enable_customer_sources
 from app.deps import get_session, identify, require_actor
 from app.knowledge.index import DOCUMENT_TASK, replace_item_chunks, split_chunks
+from app.knowledge.sanitize import clean_text
 from app.knowledge.sync import _file_text
 from app.llm.gemini_client import GeminiNotConfigured
 
@@ -27,8 +28,8 @@ async def upload_file(
         raise HTTPException(status_code=400, detail="The file is empty.")
     if len(data) > 20 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="The file is larger than 20 MB.")
-    name = file.filename or "upload"
-    text = _file_text(name, file.content_type or "", data)
+    name = clean_text(file.filename or "") or "upload"
+    text = clean_text(_file_text(name, file.content_type or "", data))
     item = UploadedItem(
         id=new_id(),
         customer_id=actor.customer_id,
