@@ -15,9 +15,14 @@ export class ApiError extends Error {
 
 let staffSession = "";
 
+/** The staff app's language, so the server's messages come back in it. */
+const staffLang = () => localStorage.getItem("staff-lang") || "en";
+
 export function setStaffSession(token: string) {
   staffSession = token;
 }
+
+const failed = () => (staffLang() === "he" ? "הבקשה נכשלה" : "Request failed");
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
@@ -27,6 +32,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   }
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) headers.set("X-CSRF-Token", csrfToken());
   if (staffSession) headers.set("X-Staff-Session", staffSession);
+  headers.set("X-Staff-Lang", staffLang());
   const response = await fetch(base + path, { ...options, headers, credentials: "include" });
   if (response.status === 204) return undefined as T;
   const body = await response.json().catch(() => ({}));
@@ -34,7 +40,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     const invalid: { loc?: unknown[]; msg?: string }[] = Array.isArray(body.detail) ? body.detail : [];
     const detail = typeof body.detail === "string"
       ? body.detail
-      : invalid.map((item) => `${(item.loc || []).slice(1).join(".")}: ${item.msg}`).join("; ") || "Request failed";
+      : invalid.map((item) => `${(item.loc || []).slice(1).join(".")}: ${item.msg}`).join("; ") || failed();
     throw new ApiError(response.status, detail);
   }
   return body as T;
@@ -43,10 +49,11 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export async function download(path: string, filename: string): Promise<void> {
   const headers = new Headers();
   if (staffSession) headers.set("X-Staff-Session", staffSession);
+  headers.set("X-Staff-Lang", staffLang());
   const response = await fetch(base + path, { headers, credentials: "include" });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new ApiError(response.status, typeof body.detail === "string" ? body.detail : "Request failed");
+    throw new ApiError(response.status, typeof body.detail === "string" ? body.detail : failed());
   }
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");

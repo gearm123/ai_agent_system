@@ -14,12 +14,17 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
 from app.api import telegram
 from app.api import assist, approvals, auth_staff, connect_link, connections, conversations, customers, drafts, health, inbox, jobs, notes, notifications, onboarding, public_chat, runs, schedules, staff_app, uploads, widgets
 from app.api.agents import build_agent_router
 from app.api.conversations import register_conversation_lists
 from app.api.notes import register_note_routes
 from app.agents.loader import load_agents
+from app.staff.hebrew import localized, translate, wants_hebrew
 from app.config import Settings, get_settings
 from app.core.registry import Registry
 from app.companies import seed_local_from_server
@@ -73,6 +78,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.registry = registry
     app.state.agents = agents
 
+    @app.exception_handler(StarletteHTTPException)
+    async def staff_language_error(request: Request, exc: StarletteHTTPException) -> Response:
+        if wants_hebrew(request) and isinstance(exc.detail, str):
+            exc = StarletteHTTPException(exc.status_code, translate(exc.detail), exc.headers)
+        return await http_exception_handler(request, exc)
+
+    @app.exception_handler(RequestValidationError)
+    async def staff_language_invalid(request: Request, exc: RequestValidationError) -> Response:
+        if wants_hebrew(request):
+            exc = RequestValidationError([{**error, "msg": translate(error["msg"])} for error in exc.errors()])
+        return await request_validation_exception_handler(request, exc)
+
     app.include_router(health.router)
     agent_router = build_agent_router(agents)
     register_conversation_lists(agent_router, list(agents))
@@ -120,7 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.method == "OPTIONS" and _staff_origin_ok(request):
             return Response(status_code=204, headers=_staff_cors_headers(request))
         if _csrf_rejected(request):
-            response = JSONResponse({"detail": "The security token is missing."}, status_code=403)
+            response = JSONResponse({"detail": localized(request, "The security token is missing.")}, status_code=403)
             return _apply_staff_cors(request, response)
         response = await call_next(request)
         response = public_chat.public_cors(request, response)
@@ -170,7 +187,7 @@ def _staff_cors_headers(request: Request) -> dict:
     return {
         "Access-Control-Allow-Origin": origin,
         "Access-Control-Allow-Credentials": "true",
-        "Access-Control-Allow-Headers": "Content-Type, X-CSRF-Token, X-API-Key",
+        "Access-Control-Allow-Headers": "Content-Type, X-CSRF-Token, X-API-Key, X-Staff-Lang",
         "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
         "Access-Control-Max-Age": "600",
         "Vary": "Origin",

@@ -81,6 +81,7 @@ from app.staff.invite_mail import queue_invite_email
 from app.staff.login import INVITE_DAYS, ensure_embed_secret, issue_token
 from app.staff.access import is_member
 from app.staff.sessions import request_is_https, revoke_user_sessions
+from app.staff.hebrew import localized
 from app.widgets import frame_ancestors, new_identity_secret, new_public_key, seal_secret
 
 logger = logging.getLogger(__name__)
@@ -1412,7 +1413,7 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
                 "items": sync.items if sync else 0,
                 "processed": sync.processed if sync else 0,
                 "failed": sync.failed if sync else 0,
-                "error": sync.error if sync else "",
+                "error": localized(request, sync.error if sync else ""),
                 "finished_at": sync.finished_at.isoformat() if sync and sync.finished_at else "",
                 **(
                     {"page_limit": page_limit, "sitemap_pages": (sync.sitemap_pages if sync else 0) or 0}
@@ -1423,7 +1424,7 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
         )
         # A queued or running sync keeps its status, so the page goes on polling.
         if name in hints and entry["status"] not in ("pending", "running"):
-            entry.update(status="not_set_up", error=hints[name])
+            entry.update(status="not_set_up", error=localized(request, hints[name]))
         sources.append(entry)
     connections = []
     for platform in ("google", "microsoft"):
@@ -1896,7 +1897,8 @@ async def staff_company_api_import(
             raise HTTPException(status_code=502, detail="The setup helper could not be reached. Try again.") from error
     except api_import.ImportRejected as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return {"kind": "ai", "limit": api_import.MAX_ENDPOINTS, "endpoints": [], "proposal": proposal, "warnings": warnings}
+    return {"kind": "ai", "limit": api_import.MAX_ENDPOINTS, "endpoints": [], "proposal": proposal,
+            "warnings": [localized(request, item) for item in warnings]}
 
 
 class ApiTestIn(BaseModel):
@@ -1951,9 +1953,11 @@ async def staff_company_api_test(
         call = get_company_api(bound).request("GET", path, **({"params": params} if params else {}))
         answer = await asyncio.wait_for(call, timeout=bound.tool_timeout_seconds)
     except Exception as exc:
-        return {"ok": False, "mode": mode, "detail": f"The company API could not be reached ({type(exc).__name__})."}
+        unreached = f"The company API could not be reached ({type(exc).__name__})."
+        return {"ok": False, "mode": mode, "detail": localized(request, unreached)}
     failed = isinstance(answer, dict) and "error" in answer
-    return {"ok": not failed, "mode": mode, "detail": _test_failure(answer, bound.company_api_token) if failed else ""}
+    detail = _test_failure(answer, bound.company_api_token) if failed else ""
+    return {"ok": not failed, "mode": mode, "detail": localized(request, detail)}
 
 
 @router.post("/staff/settings/embed-secret")

@@ -12,6 +12,7 @@ import logging
 import os
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.loader import load_agents
@@ -55,6 +56,7 @@ def build_context(settings: Settings) -> WorkerContext:
 
 
 WORKER_HEARTBEAT = "worker-heartbeat"
+HEARTBEAT_SECONDS = 30
 SIGNIN_POLL_SECONDS = 1
 CHAT_POLL_SECONDS = 1
 CHATS_AT_ONCE = 4
@@ -80,7 +82,21 @@ async def _touch_worker(session: AsyncSession, worker_id: str) -> None:
         row.finished_at = now
         row.locked_by = worker_id
         row.error = None
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:  # the other writer made the first row
+        await session.rollback()
+
+
+async def serve_heartbeat(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> None:
+    """Beats beside the main loop, so a long sync does not look like a dead worker."""
+    while True:
+        try:
+            async with factory() as session:
+                await _touch_worker(session, ctx.worker_id)
+        except Exception:
+            logger.exception("Heartbeat failed.")
+        await asyncio.sleep(HEARTBEAT_SECONDS)
 
 
 async def run_once(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> bool:
@@ -229,6 +245,7 @@ async def serve(settings: Settings) -> None:
     last_purge = 0.0
     signin = asyncio.create_task(serve_signin_emails(factory, ctx))
     chats = asyncio.create_task(serve_chats(factory, ctx))
+    heartbeat = asyncio.create_task(serve_heartbeat(factory, ctx))
     try:
         while True:
             now = asyncio.get_running_loop().time()
@@ -244,7 +261,8 @@ async def serve(settings: Settings) -> None:
     finally:
         signin.cancel()
         chats.cancel()
-        await asyncio.gather(signin, chats, return_exceptions=True)
+        heartbeat.cancel()
+        await asyncio.gather(signin, chats, heartbeat, return_exceptions=True)
         await engine.dispose()
 
 
