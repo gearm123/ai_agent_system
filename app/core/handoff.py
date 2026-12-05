@@ -43,10 +43,14 @@ def message_asks_for_a_person(text: str) -> bool:
     return False
 
 
-def contact_line(contact: dict | None) -> str:
+def contact_line(contact: dict | None, who: str = "Visitor") -> str:
     """The visitor's details as one line, for notifications."""
-    parts = [(label, str((contact or {}).get(key) or "").strip()) for label, key in (("Visitor", "name"), ("Contact", "contact"))]
+    parts = [(label, str((contact or {}).get(key) or "").strip()) for label, key in ((who, "name"), ("Contact", "contact"))]
     return " · ".join(f"{label}: {value}" for label, value in parts if value)
+
+
+def visitor_label(conversation: Conversation) -> str:
+    return "Telegram user" if conversation.channel == "telegram" else "Visitor"
 
 
 def delivery_channels(settings: Settings) -> list[str]:
@@ -121,9 +125,9 @@ async def pass_to_team(
         conversation.escalation_contact = {**contact, "follow_up": False, "delivered": True}
     if conversation.handled_by == "human":
         if contact:
-            await record_event(session, conversation, contact_line(contact), run_id=run_id)
+            await record_event(session, conversation, contact_line(contact, visitor_label(conversation)), run_id=run_id)
             await session.commit()
-            await notify_waiting_staff(session, conversation, contact_line(contact), settings)
+            await notify_waiting_staff(session, conversation, contact_line(contact, visitor_label(conversation)), settings)
         return
     conversation.handled_by = "human"
     conversation.assigned_to = None
@@ -144,8 +148,8 @@ async def pass_to_team(
         {
             "reason": conversation.escalation_reason or "",
             "summary": conversation.escalation_summary or "",
-            "contact": contact_line(conversation.escalation_contact),
-            "subject": "A customer needs a person",
+            "contact": contact_line(conversation.escalation_contact, visitor_label(conversation)),
+            "subject": "A Telegram user needs a person" if conversation.channel == "telegram" else "A customer needs a person",
         },
         settings,
         conversation,
@@ -271,7 +275,7 @@ async def remind_unclaimed_handoffs(session: AsyncSession, settings: Settings) -
             "reason": conversation.escalation_reason or "",
             "summary": conversation.escalation_summary or "",
             "waiting": waiting,
-            "contact": contact_line(conversation.escalation_contact),
+            "contact": contact_line(conversation.escalation_contact, visitor_label(conversation)),
             "subject": "A customer is still waiting",
         }
         if age > UNCLAIMED_GIVE_UP_AFTER or age < UNCLAIMED_SUPPORT_AFTER:

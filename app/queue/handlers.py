@@ -23,7 +23,7 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import BACKUP_DATABASE, RESUME_RUN, SIGNIN_EMAIL, enqueue
+from app.queue.jobs import BACKUP_DATABASE, RESUME_RUN, SIGNIN_EMAIL, TELEGRAM_SEND, TELEGRAM_UPDATE, enqueue
 from app.security.crypto import decrypt_text
 
 logger = logging.getLogger(__name__)
@@ -142,6 +142,20 @@ async def handle_notify(session: AsyncSession, payload: dict, ctx: WorkerContext
     await session.commit()
     if retry:
         raise RuntimeError("A notification will be retried.")
+
+
+async def handle_telegram_update(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.telegram_chat import answer_update
+
+    await answer_update(
+        session, payload, settings=ctx.settings, registry=ctx.registry, gemini=ctx.gemini, agents=ctx.agents
+    )
+
+
+async def handle_telegram_send(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.telegram_chat import send_reply
+
+    await send_reply(session, ctx.settings, payload)
 
 
 async def handle_deliver(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
@@ -315,4 +329,6 @@ HANDLERS = {
     "fire_reminder": handle_fire_reminder,
     "resume_run": handle_resume,
     "sync_knowledge": handle_sync,
+    TELEGRAM_UPDATE: handle_telegram_update,
+    TELEGRAM_SEND: handle_telegram_send,
 }

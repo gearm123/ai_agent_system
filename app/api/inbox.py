@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.conversations import _readable
 from app.core.handoff import STAFF_ROLES, record_event, staff_member, waiting_seconds
 from app.db.models import Conversation, User, utcnow
+from app.channels.telegram_chat import queue_reply
 from app.db.repositories import add_message, list_messages
 from app.deps import get_session, identify, require_actor
 from app.schemas import ConversationDetail, ConversationOut, InboxItem, MessageOut, StaffReply
@@ -132,7 +133,10 @@ async def reply(
         content={"text": body.text, "author_id": user.id, "author_name": user.name},
         author_id=user.id,
     )
-    return MessageOut.model_validate(message, from_attributes=True)
+    out = MessageOut.model_validate(message, from_attributes=True)
+    if conversation.channel == "telegram":
+        await queue_reply(session, conversation, body.text)
+    return out
 
 
 @router.post("/conversations/{conversation_id}/return-to-agent", response_model=ConversationOut)

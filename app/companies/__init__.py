@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.models import Customer, CustomerConfig, CustomerConnection, Widget
+from app.db.models import Customer, CustomerConfig, CustomerConnection, TelegramBot, Widget
 from app.security.crypto import decrypt_secrets, decrypt_text, encrypt_secrets, encrypt_text
 
 current_company: ContextVar["CompanyCredentials | None"] = ContextVar("current_company", default=None)
@@ -65,6 +65,7 @@ class CompanyCredentials:
     company_api_write_paths: list[dict] = field(default_factory=list)
     extra_instructions: str = ""
     contact_email: str = ""
+    telegram_bot_token: str = ""
 
     def secret_flags(self) -> dict[str, bool]:
         return {
@@ -87,6 +88,7 @@ def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
             "company_extra_instructions": company.extra_instructions,
             "company_contact_email": company.contact_email,
             "smtp_reply_to": "",
+            "company_telegram_bot_token": company.telegram_bot_token,
             "company_website_url": company.website_url,
             "company_api_mode": company.company_api_mode or "mock",
             "company_api_dataset": company.company_api_dataset,
@@ -130,6 +132,11 @@ async def _contact_email(session: AsyncSession, customer_id: str) -> str:
         if re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+", address):
             return address
     return ""
+
+
+async def _telegram_token(session: AsyncSession, settings: Settings, customer_id: str) -> str:
+    stored = await session.scalar(select(TelegramBot.token_enc).where(TelegramBot.company_id == customer_id))
+    return _token(settings, stored or "")
 
 
 async def load_company(session: AsyncSession, settings: Settings, customer_id: str) -> CompanyCredentials:
@@ -183,6 +190,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         company_api_write_paths=list((config.company_api_write_paths if config else None) or []),
         extra_instructions=(config.extra_instructions if config else "") or "",
         contact_email=await _contact_email(session, customer_id),
+        telegram_bot_token=await _telegram_token(session, settings, customer_id),
     )
 
 

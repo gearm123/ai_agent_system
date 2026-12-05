@@ -24,7 +24,16 @@ from app.db.session import make_engine, make_session_factory
 from app.llm.gemini_client import GeminiClient
 from app.logging_config import setup_logging
 from app.queue.handlers import WorkerContext, dispatch
-from app.queue.jobs import SIGNIN_EMAIL, claim_job, fail_job, finish_job, release_stale, release_stale_syncs
+from app.queue.jobs import (
+    CHAT_KINDS,
+    SIGNIN_EMAIL,
+    claim_chat_job,
+    claim_job,
+    fail_job,
+    finish_job,
+    release_stale,
+    release_stale_syncs,
+)
 from app.queue.schedules import enqueue_due_schedules, ensure_sync_schedules
 from app.tools import register_all
 
@@ -47,6 +56,8 @@ def build_context(settings: Settings) -> WorkerContext:
 
 WORKER_HEARTBEAT = "worker-heartbeat"
 SIGNIN_POLL_SECONDS = 1
+CHAT_POLL_SECONDS = 1
+CHATS_AT_ONCE = 4
 
 
 async def _touch_worker(session: AsyncSession, worker_id: str) -> None:
@@ -108,6 +119,40 @@ async def serve_signin_emails(factory: async_sessionmaker[AsyncSession], ctx: Wo
         except Exception:
             logger.exception("Sign-in email loop failed.")
         await asyncio.sleep(SIGNIN_POLL_SECONDS)
+
+
+async def run_chat_job(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> bool:
+    async with factory() as session:
+        job = await claim_chat_job(session, ctx.worker_id)
+    if job is None:
+        return False
+    await _run_job(factory, ctx, job)
+    return True
+
+
+async def serve_chats(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext) -> None:
+    """Chat messages run beside the main loop: several chats at once, each chat in order."""
+    running: set[asyncio.Task] = set()
+    try:
+        while True:
+            try:
+                async with factory() as session:
+                    await release_stale(session, ctx.settings.worker_stale_seconds, CHAT_KINDS)
+                while len(running) < CHATS_AT_ONCE:
+                    async with factory() as session:
+                        job = await claim_chat_job(session, ctx.worker_id)
+                    if job is None:
+                        break
+                    task = asyncio.create_task(_run_job(factory, ctx, job))
+                    running.add(task)
+                    task.add_done_callback(running.discard)
+            except Exception:
+                logger.exception("Chat loop failed.")
+            await asyncio.sleep(CHAT_POLL_SECONDS)
+    finally:
+        for task in list(running):
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
 
 async def _run_job(factory: async_sessionmaker[AsyncSession], ctx: WorkerContext, job: Job) -> None:
@@ -183,6 +228,7 @@ async def serve(settings: Settings) -> None:
     logger.info("Worker started id=%s", ctx.worker_id)
     last_purge = 0.0
     signin = asyncio.create_task(serve_signin_emails(factory, ctx))
+    chats = asyncio.create_task(serve_chats(factory, ctx))
     try:
         while True:
             now = asyncio.get_running_loop().time()
@@ -197,7 +243,8 @@ async def serve(settings: Settings) -> None:
                 await asyncio.sleep(max(0.2, settings.worker_poll_seconds))
     finally:
         signin.cancel()
-        await asyncio.gather(signin, return_exceptions=True)
+        chats.cancel()
+        await asyncio.gather(signin, chats, return_exceptions=True)
         await engine.dispose()
 
 

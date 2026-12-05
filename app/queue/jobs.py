@@ -23,10 +23,15 @@ RESUME_RUN = "resume_run"
 SYNC_KNOWLEDGE = "sync_knowledge"
 BACKUP_DATABASE = "backup_database"
 SIGNIN_EMAIL = "signin_email"
+TELEGRAM_UPDATE = "telegram_update"
+TELEGRAM_SEND = "telegram_send"
+# Claimed only by the chat loop, so a message never waits behind a sync.
+CHAT_KINDS = (TELEGRAM_UPDATE, TELEGRAM_SEND)
 
 
 def claim_sql(dialect: str, kind: str | None = None) -> str:
-    only = " AND kind = :kind" if kind else ""
+    chats = ", ".join(f"'{name}'" for name in CHAT_KINDS)
+    only = " AND kind = :kind" if kind else f" AND kind NOT IN ({chats})"
     locking = "\n                FOR UPDATE SKIP LOCKED" if dialect == "postgresql" else ""
     return f"""
                 SELECT id FROM jobs
@@ -93,13 +98,37 @@ async def claim_job(session: AsyncSession, worker_id: str, kind: str | None = No
         job_id = result.scalar_one_or_none()
     else:
         query = select(Job.id).where(Job.status == "queued", Job.run_after <= now)
-        if kind:
-            query = query.where(Job.kind == kind)
+        query = query.where(Job.kind == kind if kind else Job.kind.not_in(CHAT_KINDS))
         result = await session.execute(query.order_by(Job.created_at).limit(1))
         job_id = result.scalar_one_or_none()
     if job_id is None:
         await session.rollback()
         return None
+    return await _take(session, job_id, worker_id)
+
+
+async def claim_chat_job(session: AsyncSession, worker_id: str) -> Job | None:
+    """The next chat job whose chat is free. Each chat runs one job at a time, oldest first."""
+    now = utcnow()
+    rows = await session.execute(
+        select(Job.id, Job.status, Job.run_after, Job.payload)
+        .where(Job.kind.in_(CHAT_KINDS), Job.status.in_(("queued", "running")))
+        .order_by(Job.status.desc(), Job.created_at, Job.id)
+    )
+    seen: set[str] = set()
+    for job_id, status, run_after, payload in rows.all():
+        chat = str((payload or {}).get("chat") or job_id)
+        if chat in seen:
+            continue
+        seen.add(chat)  # this chat's running or oldest job; a retry that is still waiting holds the rest back
+        if status == "queued" and _as_utc(run_after) <= now:
+            return await _take(session, job_id, worker_id)
+    await session.rollback()
+    return None
+
+
+async def _take(session: AsyncSession, job_id: str, worker_id: str) -> Job | None:
+    now = utcnow()
     updated = await session.execute(
         update(Job)
         .where(Job.id == job_id, Job.status == "queued")
@@ -162,9 +191,12 @@ async def release_stale_syncs(session: AsyncSession) -> None:
         await session.commit()
 
 
-async def release_stale(session: AsyncSession, older_than_seconds: int) -> None:
+async def release_stale(session: AsyncSession, older_than_seconds: int, kinds: tuple[str, ...] = ()) -> None:
     cutoff = utcnow() - timedelta(seconds=older_than_seconds)
-    result = await session.execute(select(Job).where(Job.status == "running"))
+    query = select(Job).where(Job.status == "running")
+    if kinds:
+        query = query.where(Job.kind.in_(kinds))
+    result = await session.execute(query)
     changed = False
     for job in result.scalars():
         locked = _as_utc(job.locked_at)

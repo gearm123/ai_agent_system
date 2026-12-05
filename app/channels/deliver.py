@@ -19,7 +19,8 @@ async def push_external(conversation: Conversation, text: str, *, settings: Sett
     if channel == "whatsapp":
         await send_whatsapp(settings, address, body)
     elif channel == "telegram":
-        await send_telegram(settings, address, body)
+        own = settings.model_copy(update={"telegram_bot_token": settings.company_telegram_bot_token})
+        await send_telegram(own, address, body)
     elif channel == "email":
         await send_email(settings, address, body, {"subject": conversation.title or "Message"})
     else:

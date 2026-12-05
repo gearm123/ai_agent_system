@@ -6,6 +6,7 @@ import asyncio
 
 import httpx
 
+from app.channels import telegram
 from app.config import Settings
 from app.connectors.imap_smtp import MailClient
 
@@ -53,7 +54,4 @@ async def send_telegram(settings: Settings, chat_id: str, body: str) -> None:
     address = (chat_id or "").strip()
     if not address or not settings.telegram_bot_token.strip():
         raise ChannelNotConfigured("Telegram is not configured.")
-    url = f"https://api.telegram.org/bot{settings.telegram_bot_token.strip()}/sendMessage"
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.post(url, json={"chat_id": address, "text": body[:4000]})
-        response.raise_for_status()
+    await telegram.send_text(settings.telegram_bot_token.strip(), address, body)

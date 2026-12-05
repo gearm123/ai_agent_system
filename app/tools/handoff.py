@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 
-from app.core.handoff import HANDOFF_REPLY, LEAD_TEMPLATE, NOTIFY_REPLY, can_email_staff, pass_to_team, record_event
+from app.core.handoff import HANDOFF_REPLY, LEAD_TEMPLATE, NOTIFY_REPLY, can_email_staff, pass_to_team, record_event, visitor_label
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.db.models import Contact, ContactSession, Conversation, Widget, utcnow
@@ -105,9 +105,10 @@ async def _notify(
         return {"error": "Ask the visitor for their name and a phone number or email first, then call escalate_to_human again with visitor_name and visitor_contact."}
     reason = (reason or "").strip() or "the assistant could not help"
     link = f"{ctx.settings.public_base_url.rstrip('/')}/app/inbox?conversation={conversation.id}"
-    subject = "A website visitor needs a representative"
+    who = visitor_label(conversation)
+    subject = f"A {'website visitor' if who == 'Visitor' else who} needs a representative"
     body = (
-        f"Visitor: {name}\nContact: {contact}\nReason: {reason}\n"
+        f"{who}: {name}\nContact: {contact}\nReason: {reason}\n"
         f"Summary: {(summary or '').strip()}\nConversation: {link}"
     )
     to = widget.handoff_email.strip()

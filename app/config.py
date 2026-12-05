@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     whatsapp_token: str = ""
     whatsapp_phone_id: str = ""
     telegram_bot_token: str = ""
+    company_telegram_bot_token: str = ""  # filled per company by the overlay, never from the server
     timezone: str = "Asia/Jerusalem"
     company_name: str = "Demo Manufacturing Ltd"
     company_description: str = ""

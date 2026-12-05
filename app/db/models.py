@@ -246,6 +246,37 @@ class User(Base):
     last_company_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
+class TelegramBot(Base):
+    """A company's own Telegram bot. The widget gives its agent, greeting and handoff rules."""
+
+    __tablename__ = "telegram_bots"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), unique=True)
+    widget_id: Mapped[str] = mapped_column(ForeignKey("widgets.id"))
+    token_enc: Mapped[str] = mapped_column(Text)
+    webhook_secret_hash: Mapped[str] = mapped_column(String(64))
+    bot_username: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TelegramChat(Base):
+    """One private chat with a company's bot, and the conversation it is in now."""
+
+    __tablename__ = "telegram_chats"
+    __table_args__ = (UniqueConstraint("bot_id", "chat_id", name="uq_telegram_chats_bot_chat"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("telegram_bots.id"))
+    chat_id: Mapped[str] = mapped_column(String(40))
+    contact_id: Mapped[str] = mapped_column(ForeignKey("contacts.id"))
+    contact_session_id: Mapped[str] = mapped_column(ForeignKey("contact_sessions.id"))
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (
