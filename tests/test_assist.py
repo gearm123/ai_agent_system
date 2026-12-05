@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.companies.keys import issue_key
 from app.db.models import Conversation, User
 from app.db.repositories import save_customer
-from tests.fakes import FakeGemini, text_response
+from tests.fakes import FakeGemini, call_response, text_response
 
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 32).decode()
 
@@ -95,3 +95,19 @@ async def test_the_chat_on_the_app_is_recorded_once_and_drives_the_reply(api):
     count, prompt = await ask()
     assert count == 4 and "Me: edited line" in prompt
     assert (await client.post("/matches/okcupid.com/match/No/1/sent", headers=headers, json={"text": "x"})).status_code == 404
+
+    # Resync makes the record match the page exactly, and creates the match if it is new.
+    page = [{"mine": False, "text": "only this"}]
+    for target in (key, "okcupid.com/match/New/id-2"):
+        synced = await client.post(f"/matches/{target}/thread", headers=headers, json={"messages": page, "her_name": "Dana"})
+        assert synced.json() == {"thread_messages": 1}
+    count, prompt = await ask()
+    assert count == 1 and "Her: only this" in prompt and "edited line" not in prompt.split("Conversation record")[1]
+    assert (await client.post(f"/matches/{key}/thread", headers=headers, json={"messages": []})).status_code == 422
+
+    card = {"note": "Match Dana: 29", "key": f"Match {key}", "scope": "user"}
+    application.state.gemini = FakeGemini([call_response("save_note", card, "c1"), text_response("Saved."), text_response("Nothing.")])
+    for expected in (True, False):
+        answer = await client.post("/assist", headers=headers, json={"thread_key": key, "profile": True})
+        assert answer.json()["card_saved"] is expected
+    assert "Conversation record" not in application.state.gemini.calls[-1]["contents"][-1].parts[0].text

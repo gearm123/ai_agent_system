@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.staff_app import _allowed_agent, _ready
 from app.db.models import Conversation, Draft, MemoryNote, User, utcnow
-from app.db.repositories import customer_agent_names
+from app.db.repositories import create_conversation, customer_agent_names
 from app.deps import Actor, allow_personal_key, get_session, identify, require_actor
 from app.staff.access import PLATFORM_ROLE
 
@@ -291,6 +291,37 @@ async def list_matches(request: Request, platform: str = "", session: AsyncSessi
 
 class CloseIn(BaseModel):
     reason: CloseReason
+
+
+class ThreadMessage(BaseModel):
+    mine: bool
+    text: str = Field(min_length=1, max_length=5000)
+
+
+class ThreadIn(BaseModel):
+    messages: list[ThreadMessage] = Field(min_length=1, max_length=1000)
+    her_name: str = Field(default="", max_length=200)
+
+
+@match_router.post("/{thread_key:path}/thread")
+@allow_personal_key
+async def replace_thread(thread_key: str, body: ThreadIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Rebuild the match's conversation record from what the app shows now."""
+    actor = await _owner(request, session)
+    conversation = await _match(session, actor, thread_key)
+    if conversation is None:
+        if len(thread_key) > 500:
+            raise HTTPException(status_code=400, detail="The thread key is too long.")
+        conversation = await create_conversation(
+            session, customer_id=actor.customer_id, agent_name=AGENT, user_id=actor.user_id, trigger="chat",
+            title=thread_title(thread_key, body.her_name) or thread_key[:200],
+        )
+        conversation.thread_key = thread_key
+    elif conversation.match_status == "closed":
+        raise HTTPException(status_code=409, detail="This match is closed.")
+    conversation.match_thread = [message.model_dump() for message in body.messages]
+    await session.commit()
+    return {"thread_messages": len(conversation.match_thread)}
 
 
 class SentIn(BaseModel):

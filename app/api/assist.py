@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import base64
 import binascii
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.drafts import AGENT, delete_card, kind_of, thread_title
+from app.api.drafts import AGENT, ThreadMessage, delete_card, kind_of, thread_title
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
 from app.core.match_thread import briefing, merge
 from app.core.runner import run_agent
-from app.db.models import CompanyKey, Conversation, Draft, User
+from app.db.models import CompanyKey, Conversation, Draft, MemoryNote, User
 from app.db.repositories import create_conversation, customer_agent_names, list_messages
 from app.deps import Actor, get_session, identify
 from app.staff.access import PLATFORM_ROLE
@@ -67,11 +68,6 @@ async def revoke_key(key_id: str, request: Request, session: AsyncSession = Depe
     return {"revoked": True}
 
 
-class ThreadMessage(BaseModel):
-    mine: bool
-    text: str = Field(min_length=1, max_length=5000)
-
-
 class AssistIn(BaseModel):
     agent: str = "dating-coach"
     thread_key: str = Field(min_length=1, max_length=500)
@@ -83,6 +79,8 @@ class AssistIn(BaseModel):
     her_last_messages: str | None = Field(default=None, max_length=20_000)
     # The chat as the page shows it, oldest first. Omit when it was not read; [] means it is empty.
     messages: list[ThreadMessage] | None = Field(default=None, max_length=1000)
+    # Her profile is being shared: nothing about the chat is asked, and the answer says if her card was saved.
+    profile: bool = False
 
 
 def _image(data: str) -> list[dict]:
@@ -124,6 +122,18 @@ async def _thread(session: AsyncSession, customer_id: str, user_id: str, agent: 
     return created
 
 
+async def _card_saved_at(session: AsyncSession, customer_id: str, user_id: str, thread_key: str) -> datetime | None:
+    result = await session.execute(
+        select(func.max(MemoryNote.created_at)).where(
+            MemoryNote.customer_id == customer_id,
+            MemoryNote.agent_name == AGENT,
+            or_(MemoryNote.user_id == user_id, MemoryNote.user_id.is_(None)),
+            func.lower(MemoryNote.key) == func.lower(f"Match {thread_key}".strip()[:200]),
+        )
+    )
+    return result.scalar()
+
+
 @router.post("/assist")
 async def assist(
     body: AssistIn,
@@ -156,7 +166,7 @@ async def assist(
             if record != (conversation.match_thread or []):
                 conversation.match_thread = record
                 await session.commit()
-        if record or body.messages is not None:
+        if not body.profile and (record or body.messages is not None):
             message = f"{message}\n\n{briefing(record)}"
     host = body.thread_key.split("://", 1)[-1].split("/", 1)[0]
     message = f"Platform: {host}\n{message}"
@@ -164,6 +174,7 @@ async def assist(
         message = f"{message}\n\nThread: {body.thread_key}"
     queue = body.create_draft and body.agent == AGENT
     first = queue and not await list_messages(session, conversation.id)
+    saved_before = await _card_saved_at(session, customer_id, user_id, body.thread_key) if body.profile else None
     result = await run_agent(
         session=session,
         agent=agent,
@@ -187,6 +198,9 @@ async def assist(
         await session.commit()
         raise HTTPException(status_code=409, detail="This match is closed.")
     answer = {"conversation_id": result.conversation_id, "reply": result.reply, "thread_messages": len(record)}
+    if body.profile:
+        saved = await _card_saved_at(session, customer_id, user_id, body.thread_key)
+        answer["card_saved"] = saved is not None and saved != saved_before
     kind = kind_of(result.reply, first) if queue and result.status == "completed" else None
     if kind:
         draft = Draft(
