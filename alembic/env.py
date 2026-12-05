@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from logging.config import fileConfig
 
 from alembic import context
@@ -48,5 +49,7 @@ def run_migrations_online() -> None:
 
 if context.is_offline_mode():
     run_migrations_offline()
-else:
+elif get_settings().run_migrations_on_start:
     run_migrations_online()
+else:
+    print("RUN_MIGRATIONS_ON_START is false: no migrations were run. Set it to true for the migrate step.", file=sys.stderr)

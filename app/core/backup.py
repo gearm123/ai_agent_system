@@ -93,9 +93,10 @@ def dump_database(settings: Settings, path: str) -> None:
     url = make_url(settings.sqlalchemy_url)
     if not url.drivername.startswith("postgresql"):
         raise BackupError("DATABASE_URL is not a Postgres database.")
+    # A socket URL, as for Cloud SQL, has no host part: postgresql://user:pass@/db?host=/cloudsql/...
     values = {
-        "PGHOST": url.host, "PGPORT": url.port, "PGUSER": url.username, "PGPASSWORD": url.password,
-        "PGDATABASE": url.database, "PGSSLMODE": url.query.get("sslmode"),
+        "PGHOST": _query(url, "host") or url.host, "PGPORT": _query(url, "port") or url.port, "PGUSER": url.username, "PGPASSWORD": url.password,
+        "PGDATABASE": url.database, "PGSSLMODE": _query(url, "sslmode"),
     }
     env = {**os.environ, **{key: str(value) for key, value in values.items() if value}}
     command = ["pg_dump", "--format=custom", "--compress=9", "--no-password", f"--file={path}"]
@@ -108,6 +109,11 @@ def dump_database(settings: Settings, path: str) -> None:
     if done.returncode != 0:
         detail = " ".join(done.stderr.decode("utf-8", errors="replace").split())[:300]
         raise BackupError(_redact(f"pg_dump failed: {detail}", settings, url.password))
+
+
+def _query(url, name: str) -> str | None:
+    value = url.query.get(name)
+    return value[0] if isinstance(value, tuple) else value
 
 
 def _redact(text: str, settings: Settings, password: object = None) -> str:

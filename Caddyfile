@@ -1,0 +1,5 @@
+# HTTPS for the compose "https" profile. Caddy gets the certificate for DOMAIN itself.
+# It keeps the Host header and sets X-Forwarded-For and X-Forwarded-Proto.
+{$DOMAIN} {
+	reverse_proxy web:8000
+}

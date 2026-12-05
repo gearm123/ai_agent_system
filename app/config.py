@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     )
 
     gemini_api_key: str = ""
+    gemini_backend: str = "api_key"  # or "vertex": application default credentials, no key
+    gcp_project: str = ""
+    gcp_location: str = ""
+    run_migrations_on_start: bool = True  # false: `alembic` does nothing here, migrations run as their own step
     gemini_model: str = "gemini-2.5-flash"
     gemini_expansion_model: str = "gemini-3.5-flash-lite"
     gemini_summary_model: str = "gemini-3.5-flash-lite"
@@ -127,6 +131,31 @@ class Settings(BaseSettings):
         if value is None or str(value).strip() == "":
             return "sqlite+aiosqlite:///./bot_system.db"
         return value
+
+    @field_validator("gemini_backend", mode="before")
+    @classmethod
+    def _known_gemini_backend(cls, value: object) -> str:
+        name = str(value or "").strip().lower() or "api_key"
+        if name not in ("api_key", "vertex"):
+            raise ValueError("GEMINI_BACKEND must be api_key or vertex.")
+        return name
+
+    @field_validator("run_migrations_on_start", mode="before")
+    @classmethod
+    def _blank_run_migrations(cls, value: object) -> object:
+        return True if value is None or str(value).strip() == "" else value
+
+    @property
+    def gemini_configured(self) -> bool:
+        if self.gemini_backend == "vertex":
+            return bool(self.gcp_project.strip() and self.gcp_location.strip())
+        return bool(self.gemini_api_key)
+
+    @property
+    def gemini_missing(self) -> str:
+        if self.gemini_backend == "vertex":
+            return "GCP_PROJECT and GCP_LOCATION are not configured"
+        return "GEMINI_API_KEY is not configured"
 
     @property
     def sqlalchemy_url(self) -> str:

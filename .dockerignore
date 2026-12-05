@@ -7,3 +7,6 @@ venv
 .env
 fixtures/generated
 tests
+web/node_modules
+.env.*
+!.env.example

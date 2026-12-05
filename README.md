@@ -86,21 +86,9 @@ pytest
 
 A live smoke test calls Gemini only when `GEMINI_API_KEY` is set. Otherwise it is skipped.
 
-## Render
+## Deployment
 
-`render.yaml` describes:
-
-- a PostgreSQL database in Frankfurt
-- a web service in Frankfurt
-- a weekday cron job that calls `POST /jobs/executive-briefing`
-
-Render injects `postgres://...`. The app rewrites that to `postgresql+psycopg://` for SQLAlchemy and psycopg 3.
-
-The web service runs `alembic upgrade head` before it starts, and the blueprint also sets that command as the pre-deploy step.
-
-The free web instance sleeps. Sleeping is a poor fit for inbound webhooks. The morning cron must set `APP_BASE_URL` to the public web URL. The first request after sleep can be slow.
-
-Set `GEMINI_API_KEY` and `API_KEY` in the Render dashboard. Add Drive and mailbox variables only when those integrations are ready.
+See [DEPLOY.md](DEPLOY.md): Render (`render.yaml`), a single Linux VM with Docker Compose, or Google Cloud Run with Cloud SQL.
 
 ## Authentication
 

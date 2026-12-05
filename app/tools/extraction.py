@@ -74,8 +74,8 @@ async def extract_fields(ctx: ToolContext, file_id: str, schema_name: str) -> di
 
 
 async def _extract(ctx: ToolContext, file_id: str, schema: type) -> dict:
-    if not ctx.settings.gemini_api_key:
-        return {"error": "GEMINI_API_KEY is not configured"}
+    if not ctx.settings.gemini_configured:
+        return {"error": ctx.settings.gemini_missing}
     loaded = await load_drive_bytes(ctx, file_id)
     if isinstance(loaded, dict):
         return loaded

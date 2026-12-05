@@ -23,14 +23,7 @@ class GeminiNotConfigured(RuntimeError):
 class GeminiClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self._client = (
-            genai.Client(
-                api_key=settings.gemini_api_key,
-                http_options=types.HttpOptions(api_version="v1beta"),
-            )
-            if settings.gemini_api_key
-            else None
-        )
+        self._client = _make_client(settings) if settings.gemini_configured else None
 
     async def generate(
         self,
@@ -80,7 +73,7 @@ class GeminiClient:
     async def expand_terms(self, query: str) -> Any:
         """One Flash-Lite call. The response text is a JSON array of Hebrew terms and synonyms."""
         if self._client is None:
-            raise GeminiNotConfigured("GEMINI_API_KEY is not configured.")
+            raise GeminiNotConfigured(f"{self.settings.gemini_missing}.")
         return await self.generate(
             model=self.settings.gemini_expansion_model,
             system_instruction=(
@@ -144,7 +137,7 @@ class GeminiClient:
         are normalized here so cosine search stays valid.
         """
         if self._client is None:
-            raise GeminiNotConfigured("GEMINI_API_KEY is not configured.")
+            raise GeminiNotConfigured(f"{self.settings.gemini_missing}.")
         response = await self._client.aio.models.embed_content(
             model=self.settings.gemini_embedding_model,
             contents=text,
@@ -180,7 +173,7 @@ class GeminiClient:
 
     async def _call(self, *, model: str, contents: list[Any], config: Any) -> Any:
         if self._client is None:
-            raise GeminiNotConfigured("GEMINI_API_KEY is not configured.")
+            raise GeminiNotConfigured(f"{self.settings.gemini_missing}.")
         last_error: Exception | None = None
         for attempt in range(3):
             try:
@@ -203,6 +196,19 @@ class GeminiClient:
                 await asyncio.sleep(delay)
         assert last_error is not None
         raise last_error
+
+
+def _make_client(settings: Settings) -> Any:
+    if settings.gemini_backend == "vertex":
+        return genai.Client(
+            vertexai=True,
+            project=settings.gcp_project.strip(),
+            location=settings.gcp_location.strip(),
+        )
+    return genai.Client(
+        api_key=settings.gemini_api_key,
+        http_options=types.HttpOptions(api_version="v1beta"),
+    )
 
 
 def _normalize(values: list[float]) -> list[float]:

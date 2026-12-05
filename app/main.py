@@ -31,7 +31,7 @@ from app.companies import seed_local_from_server
 from app.deps import get_session
 from app.staff.access import ensure_platform_admins
 from app.db.repositories import sync_agents
-from app.db.session import make_engine, make_session_factory
+from app.db.session import make_engine, make_session_factory, startup_lock
 from app.llm.gemini_client import GeminiClient
 from app.logging_config import setup_logging
 from app.security.reencrypt import reencrypt_stored_secrets
@@ -56,19 +56,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
         app.state.gemini = GeminiClient(app.state.settings)
-        await reencrypt_stored_secrets(app.state.session_factory, app.state.settings)
-        async with app.state.session_factory() as session:
-            await sync_agents(session)
-            await seed_local_from_server(session, app.state.settings)
-            await ensure_platform_admins(session, app.state.settings)
-            from app.core.run_log import ensure_prices, purge_review_logs
+        async with startup_lock(engine):
+            await reencrypt_stored_secrets(app.state.session_factory, app.state.settings)
+            async with app.state.session_factory() as session:
+                await sync_agents(session)
+                await seed_local_from_server(session, app.state.settings)
+                await ensure_platform_admins(session, app.state.settings)
+                from app.core.run_log import ensure_prices, purge_review_logs
 
-            await ensure_prices(session)
-            from app.staff.access import ensure_admin_approval_policies
+                await ensure_prices(session)
+                from app.staff.access import ensure_admin_approval_policies
 
-            await ensure_admin_approval_policies(session)
-            await session.commit()
-            await purge_review_logs(session, app.state.settings)
+                await ensure_admin_approval_policies(session)
+                await session.commit()
+                await purge_review_logs(session, app.state.settings)
         logger.info("Loaded %s agents", len(app.state.agents))
         yield
         await engine.dispose()
