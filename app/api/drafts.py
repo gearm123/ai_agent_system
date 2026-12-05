@@ -21,7 +21,7 @@ AGENT = "dating-coach"
 TAGS = {"🔔 Your move:": "your_move", "⏸ Her move:": "her_move", "✋ Let it go:": "let_go"}
 SENDABLE = ("reply", "opener")
 Kind = Literal["reply", "opener", "your_move", "her_move", "let_go"]
-Status = Literal["pending", "approved", "skipped", "sent", "stale"]
+Status = Literal["pending", "approved", "skipped", "sent", "stale", "not_sent"]
 CloseReason = Literal["escalated", "let_go", "ended_by_user", "unmatched", "no_reply"]
 # Dismissing one of these drafts ends the match.
 CLOSES = {"your_move": "escalated", "let_go": "let_go"}
@@ -69,21 +69,22 @@ def _payload(row: Draft) -> dict:
         "draft_text": row.draft_text,
         "kind": row.kind,
         "status": row.status,
+        "failure_reason": row.failure_reason or "",
         "created_at": row.created_at.isoformat() if row.created_at else "",
         "updated_at": row.updated_at.isoformat() if row.updated_at else "",
     }
 
 
-async def _rows(session: AsyncSession, actor: Actor, status: str) -> list[dict]:
+async def _rows(session: AsyncSession, actor: Actor, *statuses: str) -> list[dict]:
     result = await session.execute(
         select(Draft)
-        .where(Draft.company_id == actor.customer_id, Draft.user_id == actor.user_id, Draft.status == status)
+        .where(Draft.company_id == actor.customer_id, Draft.user_id == actor.user_id, Draft.status.in_(statuses))
         .order_by(Draft.created_at, Draft.id)
     )
     return [_payload(row) for row in result.scalars()]
 
 
-async def _move(session: AsyncSession, actor: Actor, draft_id: str, allowed: tuple[str, ...], status: str, text: str | None = None) -> dict:
+async def _move(session: AsyncSession, actor: Actor, draft_id: str, allowed: tuple[str, ...], status: str, text: str | None = None, reason: str = "") -> dict:
     row = await session.get(Draft, draft_id)
     if row is None or row.company_id != actor.customer_id or row.user_id != actor.user_id:
         raise HTTPException(status_code=404, detail="Draft not found.")
@@ -94,6 +95,7 @@ async def _move(session: AsyncSession, actor: Actor, draft_id: str, allowed: tup
             raise HTTPException(status_code=400, detail="There is nothing to send in this draft.")
         row.draft_text = text
     row.status = status
+    row.failure_reason = reason
     await session.commit()
     return _payload(row)
 
@@ -134,7 +136,7 @@ async def _close(session: AsyncSession, actor: Actor, conversation: Conversation
             Draft.company_id == actor.customer_id,
             Draft.user_id == actor.user_id,
             or_(Draft.thread_key == thread_key, Draft.conversation_id == conversation.id),
-            Draft.status == "pending",
+            Draft.status.in_(("pending", "not_sent")),
         )
         .values(status="stale", updated_at=utcnow())
     )
@@ -233,13 +235,24 @@ async def mark_stale(draft_id: str, request: Request, session: AsyncSession = De
     return await _move(session, await _owner(request, session), draft_id, ("pending", "approved"), "stale")
 
 
+class NotSentIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/{draft_id}/not_sent")
+@allow_personal_key
+async def mark_not_sent(draft_id: str, body: NotSentIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """The automation tried to send an approved draft and gave up."""
+    return await _move(session, await _owner(request, session), draft_id, ("approved",), "not_sent", reason=body.reason)
+
+
 class ApproveIn(BaseModel):
     draft_text: str = Field(min_length=1, max_length=20_000)
 
 
 @staff_router.get("")
 async def staff_pending(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
-    return await _rows(session, await _staff(request, session), "pending")
+    return await _rows(session, await _staff(request, session), "pending", "not_sent")
 
 
 @staff_router.post("/{draft_id}/approve")
@@ -248,6 +261,12 @@ async def staff_approve(draft_id: str, body: ApproveIn, request: Request, sessio
     if not text:
         raise HTTPException(status_code=400, detail="The message is empty.")
     return await _move(session, await _staff(request, session), draft_id, ("pending",), "approved", text)
+
+
+@staff_router.post("/{draft_id}/retry")
+async def staff_retry(draft_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Approve again a draft that could not be sent."""
+    return await _move(session, await _staff(request, session), draft_id, ("not_sent",), "approved")
 
 
 @staff_router.post("/{draft_id}/skip")

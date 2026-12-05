@@ -11,6 +11,8 @@ interface Draft {
   her_last_messages: string;
   draft_text: string;
   kind: "reply" | "opener" | "your_move" | "her_move" | "let_go";
+  status: "pending" | "not_sent";
+  failure_reason: string;
 }
 
 const PLATFORMS = ["Tinder", "OkCupid", "Bumble"];
@@ -36,7 +38,7 @@ export function DatingDrafts() {
     return () => window.clearInterval(timer);
   }, []);
 
-  function decide(id: string, path: "approve" | "skip" | "end", body?: unknown) {
+  function decide(id: string, path: "approve" | "skip" | "end" | "retry", body?: unknown) {
     setError("");
     return api(`/staff/drafts/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined }).then(load);
   }
@@ -70,7 +72,15 @@ export function DatingDrafts() {
                         <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>{row.her_last_messages}</p>
                       </>
                     ) : null}
-                    {sendable ? (
+                    {row.status === "not_sent" ? (
+                      <>
+                        <p className="error" dir="auto">{t("notSent")}: {row.failure_reason}</p>
+                        <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>{row.draft_text}</p>
+                        <div className="row">
+                          <ActionButton success={t("approvedDone")} action={() => decide(row.id, "retry")}>{t("retry")}</ActionButton>
+                        </div>
+                      </>
+                    ) : sendable ? (
                       <>
                         <label>{t("draft")}
                           <textarea id={`draft-${row.id}`} dir="auto" rows={3} value={text} onChange={(event) => setEdits((current) => ({ ...current, [row.id]: event.target.value }))} />

@@ -81,3 +81,29 @@ async def test_drafts_need_the_dating_coach(api):
     company, personal = keys["gil"]
     assert (await client.get("/drafts", headers=personal)).status_code == 403
     assert (await client.get("/staff/drafts", headers=company)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_a_draft_that_was_not_sent_shows_why_and_can_be_retried(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("היי")])
+    company, personal = (await _users(application))["gil"]
+    thread = "tinder.com/chat/1"
+    draft = (await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True})).json()["draft_id"]
+    failed = f"/drafts/{draft}/not_sent"
+
+    assert (await client.post(failed, headers=personal, json={"reason": "x"})).status_code == 409
+    await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": "היי"})
+    assert (await client.post(failed, headers=personal, json={"reason": "lost focus"})).json()["status"] == "not_sent"
+    shown = (await client.get("/staff/drafts", headers=company)).json()
+    assert [(row["status"], row["failure_reason"]) for row in shown] == [("not_sent", "lost focus")]
+    assert (await client.get("/drafts?status=approved", headers=personal)).json() == []
+    assert (await client.post(f"/staff/drafts/{draft}/retry", headers=personal)).status_code == 403
+
+    again = (await client.post(f"/staff/drafts/{draft}/retry", headers=company)).json()
+    assert (again["status"], again["failure_reason"]) == ("approved", "")
+
+    # Ending the match takes a draft that was not sent out of the queue.
+    await client.post(failed, headers=personal, json={"reason": "again"})
+    assert (await client.post(f"/staff/drafts/{draft}/end", headers=company)).status_code == 200
+    assert (await client.get("/staff/drafts", headers=company)).json() == []
