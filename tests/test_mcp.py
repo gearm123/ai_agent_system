@@ -16,8 +16,10 @@ from app.connectors import mcp_client
 from app.core.approvals import execute_approval
 from app.core.registry import Registry
 from app.core.runner import run_agent
-from app.db.models import Approval, ChangeRecord, McpServer, Message, User
+from app.db.models import Approval, ChangeRecord, Job, McpServer, Message, User
 from app.db.repositories import save_customer, sync_agents
+from app.queue.handlers import WorkerContext, dispatch
+from app.queue.jobs import EXECUTE_APPROVAL, RESUME_RUN
 from tests.fakes import FakeGemini, call_response, text_response
 from tests.test_runner import agent_with
 
@@ -211,3 +213,48 @@ async def test_only_a_platform_admin_manages_servers(api, fake):
     assert (await client.get("/mcp-servers/acme_test", headers=dana)).status_code == 403
     bad = await client.post("/mcp-servers/acme_test", json={"name": "a__b", "url": "http://localhost/mcp"}, headers=ADMIN)
     assert bad.status_code == 400
+
+
+async def test_an_approved_call_resumes_the_run_and_the_assistant_answers(api, fake):
+    client, application, factory, _saved = await _added(api)
+    async with factory() as session:
+        done = await _run(application, session, FakeGemini([call_response("crm__delete", {"contact_id": 7}, "d1"), text_response("Waiting.")]))
+        from app.staff.sessions import open_staff_session
+
+        dana = {"X-Staff-Session": await open_staff_session(session, user_id="dana", customer_id="acme_test", platform_admin=False)}
+    gemini = FakeGemini([text_response("Contact 7 is gone.")])
+    ctx = WorkerContext(
+        settings=application.state.settings, registry=application.state.registry, gemini=gemini,
+        agents={"office-assistant": agent_with()}, worker_id="test",
+    )
+    approved = await client.post(f"/staff/approvals/{done.pending_approvals[0]}/approve", json={"edits": {}}, headers=dana)
+    assert approved.status_code == 200, approved.text
+    async with factory() as session:
+        for kind in (EXECUTE_APPROVAL, RESUME_RUN):
+            job = await session.scalar(select(Job).where(Job.kind == kind))
+            await dispatch(session, job, ctx)
+        rows = list(await session.scalars(select(Message).where(Message.conversation_id == done.conversation_id)))
+    assert fake.deleted == [7]
+    assert "Contact 7 is gone." in [row.content.get("text") for row in rows if row.role == "model"]
+    [hidden] = [row for row in rows if row.content.get("internal")]
+    assert "deleted 7" in hidden.content["text"]
+    assert "deleted 7" in str(gemini.calls[0]["contents"])
+
+
+async def test_the_read_only_override(api, fake):
+    client, application, factory, saved = await _added(api)
+    path = f"/mcp-servers/acme_test/{saved.json()['id']}"
+    # The default is the server's readOnlyHint: true is on, missing or false is off.
+    assert {item["name"]: item["read_only"] for item in saved.json()["tools"]} == {"lookup": True, "delete": False, "fail": False}
+    for name, value in (("delete", True), ("lookup", False)):
+        changed = await client.patch(f"{path}/tools", json={"name": name, "read_only": value}, headers=ADMIN)
+        assert changed.status_code == 200, changed.text
+    again = await client.post(f"{path}/refresh", json={}, headers=ADMIN)
+    tools = {item["name"]: item for item in again.json()["tools"]}
+    assert tools["delete"]["read_only"] and not tools["lookup"]["read_only"] and tools["delete"]["enabled"]
+    async with factory() as session:
+        ran = await _run(application, session, FakeGemini([call_response("crm__delete", {"contact_id": 4}, "r1"), text_response("Done.")]))
+        assert ran.pending_approvals == [] and fake.deleted == [4]
+        assert await session.scalar(select(ChangeRecord)) is None
+        held = await _run(application, session, FakeGemini([call_response("crm__lookup", {"contact_id": 7}, "r2"), text_response("Waiting.")]))
+        assert len(held.pending_approvals) == 1

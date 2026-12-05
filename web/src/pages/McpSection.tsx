@@ -4,9 +4,10 @@ import { useI18n } from "../i18n";
 import { ActionButton, Button } from "../ui";
 import { block, muted, Problem, send, useAction } from "./setupShared";
 
-interface Tool { name: string; description: string; read_only: boolean; enabled: boolean }
+interface Tool { name: string; description: string; read_only: boolean; enabled: boolean; annotations: { destructiveHint?: boolean } }
 interface Server { id: string; name: string; url: string; last_error: string; tools: Tool[] }
 
+const box = { width: "auto", marginInlineEnd: 6 };
 const EMPTY = { name: "", url: "", auth_type: "none", header_name: "", secret: "" };
 
 /** The company's remote MCP servers. A secret is sent once and never comes back. */
@@ -50,10 +51,10 @@ export function McpSection({ id, check, saved }: { id: string; check: () => Prom
     saved();
   }
 
-  function toggle(server: Server, name: string, enabled: boolean) {
+  function toggle(server: Server, name: string, change: { enabled?: boolean; read_only?: boolean }) {
     action.submit(async () => {
       await check();
-      put(await send<Server>(`${base}/${server.id}/tools`, "PATCH", { name, enabled }));
+      put(await send<Server>(`${base}/${server.id}/tools`, "PATCH", { name, ...change }));
     });
   }
 
@@ -69,11 +70,18 @@ export function McpSection({ id, check, saved }: { id: string; check: () => Prom
           <Problem text={server.last_error} />
           {server.tools.length ? null : <small style={muted}>{t("mcpNoTools")}</small>}
           {server.tools.map((tool) => (
-            <label key={tool.name} style={{ display: "block" }}>
-              <input type="checkbox" style={{ width: "auto", marginInlineEnd: 6 }} disabled={action.busy} checked={tool.enabled} onChange={(event) => toggle(server, tool.name, event.target.checked)} />
-              <bdi dir="ltr">{tool.name}</bdi> <small>({t(tool.read_only ? "mcpReads" : "mcpWrites")})</small>
+            <div key={tool.name}>
+              <label style={{ display: "inline-block", marginInlineEnd: 12 }}>
+                <input type="checkbox" style={box} disabled={action.busy} checked={tool.enabled} onChange={(event) => toggle(server, tool.name, { enabled: event.target.checked })} />
+                <bdi dir="ltr">{tool.name}</bdi>
+              </label>
+              <label style={{ display: "inline-block" }}>
+                <input type="checkbox" style={box} disabled={action.busy} checked={tool.read_only} onChange={(event) => toggle(server, tool.name, { read_only: event.target.checked })} />
+                <small>{t("mcpReadOnly")}</small>
+              </label>
+              {tool.read_only && tool.annotations.destructiveHint ? <small role="alert" style={{ display: "block" }}>⚠️ {t("mcpDestructive")}</small> : null}
               {tool.description ? <small style={muted} dir="auto">{tool.description}</small> : null}
-            </label>
+            </div>
           ))}
           <div className="row">
             <ActionButton className="ghost" success={t("mcpTested")} action={() => test(server)}>{t("mcpTest")}</ActionButton>

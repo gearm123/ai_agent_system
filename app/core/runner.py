@@ -148,6 +148,7 @@ async def run_agent(
     delegation_depth: int = 0,
     parent_run_id: str | None = None,
     parent_conversation_id: str | None = None,
+    internal: bool = False,  # the message is for the model only, and the chat does not show it
 ) -> RunResult:
     text = (message if trigger in {"chat", "event"} else task) or ""
     text = text.strip()
@@ -196,7 +197,7 @@ async def run_agent(
             agent = replace(agent, tools=[*agent.tools, *(spec.name for spec in connected)])
     logger.info("Run started trigger=%s agent=%s", trigger, agent.name)
 
-    content: dict[str, Any] = {"text": text}
+    content: dict[str, Any] = {"text": text, **({"internal": True} if internal else {})}
     images: dict[int, tuple[str, bytes]] = {}  # kept in memory for this run only
     attached = prepare_documents(documents, max_chars=settings.tool_result_max_chars, images=images)
     if attached:

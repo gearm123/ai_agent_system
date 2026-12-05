@@ -32,7 +32,8 @@ class ServerIn(BaseModel):
 
 class ToolIn(BaseModel):
     name: str = Field(min_length=1)
-    enabled: bool
+    enabled: bool | None = None
+    read_only: bool | None = None
 
 
 def _platform_admin(request: Request) -> None:
@@ -131,7 +132,8 @@ async def set_tool(company_id: str, server_id: str, body: ToolIn, request: Reque
     server = await _server(session, company_id, server_id)
     if not any(item["name"] == body.name for item in server.tools or []):
         raise HTTPException(status_code=404, detail="Tool not found.")
-    server.tools = [{**item, "enabled": body.enabled} if item["name"] == body.name else item for item in server.tools]
+    changes = body.model_dump(exclude={"name"}, exclude_none=True)
+    server.tools = [{**item, **changes} if item["name"] == body.name else item for item in server.tools]
     server.updated_at = utcnow()
     await session.commit()
     return _public(server)

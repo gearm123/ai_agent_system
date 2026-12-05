@@ -463,7 +463,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
           </div>
           {open?.handled_by === "human" ? <div className="banner">{t("banner")}</div> : null}
           <div className="messages">
-            {(open?.messages || []).filter((message) => message.type === "text" || message.type === "event" || message.type === "notice" || message.type === "changes").map((message) => (
+            {(open?.messages || []).filter((message) => !message.content.internal && (message.type === "text" || message.type === "event" || message.type === "notice" || message.type === "changes")).map((message) => (
               message.type === "changes" ? <ChangesCard key={message.id} message={message} onDecided={(content) => setOpen((thread) => thread && { ...thread, messages: thread.messages.map((item) => (item.id === message.id ? { ...item, content } : item)) })} /> :
               message.content.approval ? <ApprovalNote key={message.id} item={message.content.approval as ApprovalLine} /> :
               <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">

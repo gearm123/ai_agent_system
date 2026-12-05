@@ -102,14 +102,23 @@ async def refresh_tools(settings: Settings, server: McpServer) -> None:
         logger.info("MCP listing failed for server %s: %s", server.id, type(exc).__name__)
         return
     first = server.tools is None
-    enabled = {item["name"]: item["enabled"] for item in server.tools or []}
-    server.tools = [{**item, "enabled": enabled.get(item["name"], first)} for item in listed]
+    kept = {item["name"]: item for item in server.tools or []}
+    server.tools = [
+        {
+            **item,
+            "enabled": kept.get(item["name"], {}).get("enabled", first),
+            **{key: value for key, value in kept.get(item["name"], {}).items() if key == "read_only"},
+        }
+        for item in listed
+    ]
     server.last_error = ""
 
 
 def read_only(tool: dict[str, Any]) -> bool:
-    notes = tool.get("annotations") or {}
-    return notes.get("readOnlyHint") is True and notes.get("destructiveHint") is not True
+    """The admin's choice, or the server's readOnlyHint when there is none."""
+    if "read_only" in tool:
+        return tool["read_only"] is True
+    return (tool.get("annotations") or {}).get("readOnlyHint") is True
 
 
 def offered_name(server_name: str, tool_name: str) -> str:
