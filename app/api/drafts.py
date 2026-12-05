@@ -360,6 +360,26 @@ async def record_sent(thread_key: str, body: SentIn, request: Request, session: 
     return {"thread_messages": len(conversation.match_thread)}
 
 
+@match_router.post("/{thread_key:path}/reopen")
+@allow_personal_key
+async def reopen_match(thread_key: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Make a closed match active again, on the user's word."""
+    actor = await _owner(request, session)
+    conversation = await _match(session, actor, thread_key)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    if conversation.match_status == "closed":
+        conversation.match_status = "active"
+        conversation.close_reason = None
+        conversation.closed_at = None
+        # The wait for her answer starts again, or silence would close it at once.
+        record = conversation.match_thread or []
+        if record:
+            conversation.match_thread = [*record[:-1], *stamp([{**record[-1], "at": None}])]
+        await session.commit()
+    return {"thread_key": thread_key, "status": conversation.match_status}
+
+
 @match_router.post("/{thread_key:path}/close")
 @allow_personal_key
 async def close_match(thread_key: str, body: CloseIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:

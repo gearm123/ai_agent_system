@@ -150,3 +150,11 @@ async def test_a_silent_match_closes_and_reopens_when_she_writes(api):
     closed = await client.post(f"/matches/{key}/close", headers=headers, json={"reason": "unmatched"})
     assert closed.json()["close_reason"] == "unmatched"
     assert (await client.post("/assist", headers=headers, json={"thread_key": key, "messages": again})).status_code == 409
+    # The user can reopen any closed match; an old silence does not close it again at once.
+    async with application.state.session_factory() as session:
+        row = (await session.execute(select(Conversation))).scalars().one()
+        row.match_thread = [{"mine": True, "text": "hey", "at": "2020-01-01T00:00:00+00:00"}]
+        await session.commit()
+    assert (await client.post(f"/matches/{key}/reopen", headers=headers, json={})).json()["status"] == "active"
+    assert await listed() == ("active", None)
+    assert (await client.post("/matches/okcupid.com/match/No/1/reopen", headers=headers, json={})).status_code == 404
