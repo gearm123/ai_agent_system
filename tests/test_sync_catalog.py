@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.core.registry import Registry
 from app.core.types import ToolContext, AgentPermissions
 from app.db.models import Job, KnowledgeChunk, SourceItem, SourceMap, SourceSync
-from app.knowledge.sync import sync_customer
+from app.knowledge.sync import _drive_plan, sync_customer
 from app.tools import register_all
 from tests.conftest import make_settings
 from tests.fakes import FakeGemini
@@ -369,3 +369,51 @@ async def test_hanging_item_fails_and_the_run_finishes(session, monkeypatch):
     assert result["sources"]["drive"]["failed"] >= 1
     status = await session.get(SourceSync, ("acme_test", "drive"))
     assert status.status in ("done", "failed")
+
+
+@pytest.mark.asyncio
+async def test_drive_without_folder_limits_syncs_the_account(session, monkeypatch):
+    from app.db.repositories import save_customer, sync_agents
+
+    await sync_agents(session)
+    await save_customer(session, customer_id="no_limits", name="No Limits", agents=["office-assistant"], sources=["drive"])
+    MemoryDrive.reset([])
+    install(monkeypatch)
+    settings = make_settings(semantic_search_enabled=False)
+
+    await sync_customer(session, settings, CatalogGemini([]), "no_limits", "drive")
+    status = await session.get(SourceSync, ("no_limits", "drive"))
+    assert status.status == "partial"
+    assert "no files" in status.error
+
+    MemoryDrive.reset(
+        [
+            {"id": "old", "name": "old.txt", "folder_id": "deep", "text": "old", "modifiedTime": "2026-01-01T00:00:00Z"},
+            {
+                "id": "doc",
+                "name": "Plan",
+                "folder_id": "root-id",
+                "mimeType": "application/vnd.google-apps.document",
+                "text": "plan",
+                "modifiedTime": "2026-03-01T00:00:00Z",
+            },
+            {
+                "id": "sheet",
+                "name": "Prices",
+                "folder_id": "",
+                "mimeType": "application/vnd.google-apps.spreadsheet",
+                "text": "sku,price",
+                "modifiedTime": "2026-02-01T00:00:00Z",
+            },
+        ]
+    )
+    report = await sync_customer(session, settings, CatalogGemini([]), "no_limits", "drive")
+    assert report["sources"]["drive"]["processed"] == 3
+    await session.refresh(status)
+    assert status.status == "ready"
+    assert not status.error
+
+    monkeypatch.setattr("app.knowledge.sync.ACCOUNT_FILE_LIMIT", 2)
+    entries, truncated = _drive_plan(settings)
+    assert [entry["listing"]["item_id"] for entry in entries] == ["doc", "sheet"]
+    assert truncated

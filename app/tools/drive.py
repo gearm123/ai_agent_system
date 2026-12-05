@@ -88,7 +88,7 @@ async def drive_search_files(
             folder_ids = [client.folder_id(folder)]
         else:
             folder_ids = list(allowed_folder_ids(ctx).values())
-            if not folder_ids:
+            if not folder_ids and drive_scope_of(ctx.settings) == "selected":
                 return {"error": "This agent has no Drive folders."}
         files = await asyncio.to_thread(
             client.search,
@@ -207,12 +207,9 @@ async def load_drive_bytes(ctx: ToolContext, file_id: str) -> dict | tuple[dict,
 
 
 def _parents_allowed(ctx: ToolContext, parents: list[str]) -> bool:
-    """Selected folders stay limited. All folders is an explicit company setting."""
-    scope = drive_scope_of(ctx.settings)
-    if scope == "all":
+    """Folder limits narrow what an agent reads. Without limits the whole account is readable."""
+    if drive_scope_of(ctx.settings) == "all":
         return True
-    if scope == "none":
-        return False
     allowed = set(allowed_folder_ids(ctx).values())
     if not allowed or not parents:
         return False

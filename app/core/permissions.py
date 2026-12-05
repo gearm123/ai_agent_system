@@ -31,13 +31,8 @@ def folder_allowed(ctx: ToolContext, folder_key: str | None) -> dict | None:
 
 
 def drive_scope_of(settings) -> str:
-    """all, selected, or none. An empty folder list is not the same as all folders."""
-    scope = str(getattr(settings, "drive_scope", "") or "selected").strip().lower()
-    if scope == "all":
-        return "all"
-    if getattr(settings, "drive_folders", None):
-        return "selected"
-    return "none"
+    """selected when the company set folder limits, otherwise all of the connected account."""
+    return "selected" if getattr(settings, "drive_folders", None) else "all"
 
 
 def allowed_folder_ids(ctx: ToolContext) -> dict[str, str]:

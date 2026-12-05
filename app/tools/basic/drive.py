@@ -121,13 +121,11 @@ async def _query(
     if denied:
         return denied
     scope = drive_scope_of(ctx.settings)
-    if scope == "none":
-        return {"error": "This company has not chosen Drive folders."}
     client = GoogleDriveClient(ctx.settings)
     if not client.configured():
         return {"error": "Drive is not configured"}
     try:
-        if parent and scope == "selected" and ctx.settings.drive_folders:
+        if parent and scope == "selected":
             folder_ids = [client.folder_id(parent)]
         elif parent and scope == "all":
             folder_id = await asyncio.to_thread(_named_folder_id, client, parent)

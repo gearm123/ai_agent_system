@@ -36,10 +36,14 @@ class MemoryDrive:
         rows = [self._meta(item) for item in self.files if item["folder_id"] == folder_id]
         return rows[:max_results]
 
-    def query_page(self, query: str, page_size: int, cursor: str | None) -> tuple[list[dict], str | None]:
+    def query_page(
+        self, query: str, page_size: int, cursor: str | None = None, order_by: str | None = None
+    ) -> tuple[list[dict], str | None]:
         self.calls.append("query_page")
         offset = int(cursor or 0)
         matched = [self._meta(item) for item in self.files if _query_matches(item, query)]
+        if order_by == "modifiedTime desc":
+            matched.sort(key=lambda meta: meta["modifiedTime"], reverse=True)
         window = matched[offset : offset + page_size]
         nxt = str(offset + page_size) if offset + page_size < len(matched) else None
         return window, nxt
@@ -83,6 +87,9 @@ class MemoryDrive:
 def _query_matches(item: dict, query: str) -> bool:
     if "mimeType = 'application/vnd.google-apps.folder'" in query:
         if item.get("mimeType") != "application/vnd.google-apps.folder":
+            return False
+    if "mimeType != 'application/vnd.google-apps.folder'" in query:
+        if item.get("mimeType") == "application/vnd.google-apps.folder":
             return False
     named = re.search(r"name = '([^']*)'", query)
     if named and (item.get("name") or "") != named.group(1):

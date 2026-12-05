@@ -80,6 +80,7 @@ class GoogleDriveClient:
         query: str,
         page_size: int,
         page_token: str | None = None,
+        order_by: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         kwargs: dict[str, Any] = {
             "q": query,
@@ -90,6 +91,8 @@ class GoogleDriveClient:
         }
         if page_token:
             kwargs["pageToken"] = page_token
+        if order_by:
+            kwargs["orderBy"] = order_by
         response = self._api().files().list(**kwargs).execute()
         return list(response.get("files") or []), response.get("nextPageToken")
 

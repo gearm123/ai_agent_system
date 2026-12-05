@@ -64,9 +64,9 @@ MAIL_LIMIT = 30
 GMAIL_LIMIT = 50
 READ_LIMIT = 20
 FOLDER_LIST_LIMIT = 200
+ACCOUNT_FILE_LIMIT = 200  # newest files synced when there are no folder limits
 EMBED_SOURCES = ("website", "drive")
 EMBED_CHARS = 200_000  # characters embedded per item
-MYDRIVE_FOLDER_LIMIT = 40
 CONTENT_BYTES = 8 * 1024 * 1024
 FOLDER_MIME = "application/vnd.google-apps.folder"
 DOCUMENT_MIMES = {
@@ -364,6 +364,11 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
     outcome = _outcome(processed, failed)
     if not seen and (existing or known) and not processed:
         outcome = "failed"
+    warning = None
+    if source == "drive" and not found:
+        warning = _no_files_hint(settings)
+        if outcome == "ready":
+            outcome = "partial"
     try:
         await build_source_map(session, gemini, folder_model, customer_id, source, outcome)
     except Exception:
@@ -385,7 +390,7 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
         found,
         chunks,
         len(removed_ids),
-        None,
+        warning,
         started,
         processed=processed,
         failed=failed,
@@ -527,42 +532,31 @@ async def _collect(
 
 
 def _drive_plan(settings: Settings) -> tuple[list[dict], bool]:
-    """List chosen folders, or My Drive one level deep when the company chose all folders."""
+    """List the limited folders, or without limits the account's newest files."""
     client = GoogleDriveClient(settings)
     if not client.configured():
         raise RuntimeError("Drive is not configured")
     chosen = {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id}
-    if drive_scope_of(settings) == "selected" and chosen:
-        return _plan_folders(client, chosen, chosen)
-    if drive_scope_of(settings) == "all":
-        return _plan_my_drive(client)
-    return [], False
+    if drive_scope_of(settings) == "selected":
+        return _plan_folders(client, chosen)
+    return _plan_account(client)
 
 
-def _plan_my_drive(client: GoogleDriveClient) -> tuple[list[dict], bool]:
-    children, truncated = _list_children(client, "root", include_folders=True)
+def _plan_account(client: GoogleDriveClient) -> tuple[list[dict], bool]:
+    """Every file the account can see, newest first, up to ACCOUNT_FILE_LIMIT."""
+    files, truncated = _list_files(client, f"trashed = false and mimeType != '{FOLDER_MIME}'", ACCOUNT_FILE_LIMIT)
+    if not files:
+        return [], truncated
+    folders, _more = _list_files(client, f"trashed = false and mimeType = '{FOLDER_MIME}'", FOLDER_LIST_LIMIT)
+    names = {str(meta.get("id")): str(meta.get("name") or "") for meta in folders}
     plan = []
-    folders = []
-    for meta in children:
-        if meta.get("mimeType") == FOLDER_MIME:
-            folders.append(meta)
-            continue
-        plan.append(_planned(meta, "My Drive"))
-    for meta in folders[:MYDRIVE_FOLDER_LIMIT]:
-        folder_id = str(meta.get("id") or "")
-        if not folder_id:
-            continue
-        files, more = _list_children(client, folder_id)
-        truncated = truncated or more
-        name = str(meta.get("name") or "My Drive")
-        for item in files:
-            plan.append(_planned(item, name))
-    if len(folders) > MYDRIVE_FOLDER_LIMIT:
-        truncated = True
+    for meta in files:
+        parents = meta.get("parents") or []
+        plan.append(_planned(meta, (names.get(str(parents[0])) if parents else "") or "My Drive"))
     return plan, truncated
 
 
-def _plan_folders(client: GoogleDriveClient, targets: dict[str, str], chosen: dict[str, str]) -> tuple[list[dict], bool]:
+def _plan_folders(client: GoogleDriveClient, targets: dict[str, str]) -> tuple[list[dict], bool]:
     plan = []
     truncated = False
     for folder_id, folder in targets.items():
@@ -595,17 +589,34 @@ def _planned(meta: dict, folder: str) -> dict:
     }
 
 
-def _list_children(client: GoogleDriveClient, folder_id: str, *, include_folders: bool = False) -> tuple[list[dict], bool]:
-    mime = "" if include_folders else f" and mimeType != '{FOLDER_MIME}'"
-    query = f"'{folder_id}' in parents and trashed = false{mime}"
+def _list_children(client: GoogleDriveClient, folder_id: str) -> tuple[list[dict], bool]:
+    query = f"'{folder_id}' in parents and trashed = false and mimeType != '{FOLDER_MIME}'"
+    return _list_files(client, query, FOLDER_LIST_LIMIT)
+
+
+def _list_files(client: GoogleDriveClient, query: str, limit: int) -> tuple[list[dict], bool]:
+    """Follow result pages, newest first. The flag says that more matched than the limit."""
     files: list[dict] = []
     token = None
-    while len(files) < FOLDER_LIST_LIMIT:
-        page, token = client.query_page(query, min(100, FOLDER_LIST_LIMIT - len(files)), token)
+    while len(files) < limit:
+        page, token = client.query_page(query, min(100, limit - len(files)), token, order_by="modifiedTime desc")
         files.extend(page)
-        if not token or not page:
+        # Drive may return an empty page that still has a next one.
+        if not token:
             return files, False
-    return files[:FOLDER_LIST_LIMIT], True
+    return files[:limit], True
+
+
+def _no_files_hint(settings: Settings) -> str:
+    if drive_scope_of(settings) == "selected":
+        return (
+            "No files found in the limited Drive folders. Check the folder IDs under "
+            "Advanced: Drive folder limits, or save {} to sync the whole account."
+        )
+    return (
+        "Google returned no files for this account. Check that the connected Google account "
+        "is the one that holds the files, then reconnect Google if needed."
+    )
 
 
 def _file_size(meta: dict) -> int | None:
