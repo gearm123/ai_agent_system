@@ -11,14 +11,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.drafts import AGENT, ThreadMessage, delete_card, kind_of, reopen_if_she_wrote, thread_title
+from app.api.drafts import AGENT, ThreadMessage, delete_card, kind_of, queue_draft, reopen_if_she_wrote, thread_title
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
 from app.core.match_thread import briefing, merge, stamp
 from app.core.runner import run_agent
 from app.db.models import CompanyKey, Conversation, Draft, MemoryNote, User
 from app.db.repositories import create_conversation, customer_agent_names, list_messages
-from app.deps import Actor, get_session, identify
+from app.deps import Actor, Actor, get_session, identify
 from app.staff.access import PLATFORM_ROLE
 from app.tools.input_documents import IMAGE_MAX_BYTES
 
@@ -219,7 +219,6 @@ async def assist(
             draft_text=result.reply.strip(),
             kind=kind,
         )
-        session.add(draft)
-        await session.commit()
+        await queue_draft(session, Actor(customer_id, user_id), conversation, draft)
         answer["draft_id"] = draft.id
     return answer

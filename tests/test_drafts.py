@@ -107,3 +107,24 @@ async def test_a_draft_that_was_not_sent_shows_why_and_can_be_retried(api):
     await client.post(failed, headers=personal, json={"reason": "again"})
     assert (await client.post(f"/staff/drafts/{draft}/end", headers=company)).status_code == 200
     assert (await client.get("/staff/drafts", headers=company)).json() == []
+
+
+@pytest.mark.asyncio
+async def test_a_your_move_card_closes_the_match_and_stays_until_dismissed(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("היי"), text_response("🔔 Your move: she shared a number")])
+    company, personal = (await _users(application))["gil"]
+    thread = "tinder.com/chat/1"
+    ask = {"thread_key": thread, "create_draft": True}
+    earlier = (await client.post("/assist", headers=personal, json=ask)).json()["draft_id"]
+    card = (await client.post("/assist", headers=personal, json=ask)).json()["draft_id"]
+
+    match = (await client.get("/matches", headers=personal)).json()[0]
+    assert (match["status"], match["close_reason"]) == ("closed", "escalated")
+    assert [row["id"] for row in (await client.get("/staff/drafts", headers=company)).json()] == [card]
+    assert (await client.post(f"/staff/drafts/{earlier}/approve", headers=company, json={"draft_text": "x"})).status_code == 409
+    assert (await client.post("/assist", headers=personal, json=ask)).status_code == 409
+    assert (await client.post("/drafts", headers=personal, json={"thread_key": thread, "draft_text": "x"})).status_code == 409
+
+    assert (await client.post(f"/staff/drafts/{card}/skip", headers=company)).json()["status"] == "skipped"
+    assert (await client.get("/staff/drafts", headers=company)).json() == []

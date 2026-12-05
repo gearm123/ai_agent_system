@@ -160,6 +160,15 @@ async def _close_for_draft(session: AsyncSession, actor: Actor, draft: dict, rea
     return await _close(session, actor, conversation, conversation.thread_key or draft["thread_key"], reason)
 
 
+async def queue_draft(session: AsyncSession, actor: Actor, conversation: Conversation, row: Draft) -> None:
+    """Add a draft to the queue. A "your move" card means she shared a contact outside the app, so the
+    match closes as escalated at once; the card itself waits until the user dismisses it."""
+    if row.kind == "your_move":
+        await _close(session, actor, conversation, conversation.thread_key or row.thread_key, "escalated")
+    session.add(row)
+    await session.commit()
+
+
 async def _owner(request: Request, session: AsyncSession) -> Actor:
     """The user behind a key, who must still be active and allowed to use the coach."""
     actor = require_actor(request.state.actor)
@@ -212,8 +221,7 @@ async def create_draft(body: DraftIn, request: Request, session: AsyncSession = 
         user_id=actor.user_id,
         **{**body.model_dump(), "conversation_id": conversation.id},
     )
-    session.add(row)
-    await session.commit()
+    await queue_draft(session, actor, match or conversation, row)
     return _payload(row)
 
 
