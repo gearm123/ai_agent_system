@@ -361,6 +361,7 @@ async def search_knowledge(
         sources=[source],
         query_embedding=vector,
         limit=limit * 4,
+        folders=ctx.permissions.record_folders if source == "company_records" else None,
     )
     passages = []
     for row in found:
@@ -654,6 +655,8 @@ def _folder_matches(path: str, parent: str | None, *, missing_ok: bool) -> bool:
 
 
 def _catalog_visible(ctx: ToolContext, source: str, row: SourceItem) -> bool:
+    if source == "company_records" and ctx.permissions.record_folders is not None:
+        return row.path in ctx.permissions.record_folders
     if source == "drive" and ctx.settings.drive_folders:
         folder = (row.path or "").split("/")[0]
         return bool(folder) and folder in set(ctx.permissions.drive_folders)

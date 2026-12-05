@@ -35,6 +35,7 @@ class Catalog(BaseModel):
     page_param: str = Field(default="", pattern=_PARAM)
     limit_param: str = Field(default="", pattern=_PARAM)
     max_records: int = Field(default=1000, ge=1, le=MAX_RECORDS)
+    visitor_visible: bool = False
 
     @field_validator("path")
     @classmethod
@@ -50,6 +51,18 @@ def allowed(path: str, allowed_paths: list[str]) -> bool:
         permissions=SimpleNamespace(company_api_paths=[]), settings=SimpleNamespace(company_api_paths=allowed_paths)
     )
     return path_allowed(scope, path)
+
+
+def folder_of(path: str) -> str:
+    """The folder a catalog's records are stored under."""
+    return path.strip().strip("/")[:100]
+
+
+def visitor_folders(catalogs: list[dict]) -> list[str]:
+    """Folders of the catalogs marked visible to website visitors. A folder also listed as hidden stays hidden."""
+    shown = {folder_of(str(raw.get("path") or "")) for raw in catalogs if raw.get("visitor_visible") is True}
+    hidden = {folder_of(str(raw.get("path") or "")) for raw in catalogs if raw.get("visitor_visible") is not True}
+    return sorted(shown - hidden - {""})
 
 
 def _rows(payload: Any, path: str) -> list:

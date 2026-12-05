@@ -46,7 +46,8 @@ async def list_items(
 
 async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
     row = await ctx.session.get(CompanyRecord, (ctx.customer_id, item_id))
-    if row is None:
+    folders = ctx.permissions.record_folders
+    if row is None or (folders is not None and row.path not in folders):
         return {"error": "Record not found."}
     return {
         "source": "company_records",
@@ -62,6 +63,8 @@ async def _rows(ctx: ToolContext, parent: str | None, date_from, date_to, item_t
     if date_from or date_to or (item_type and item_type != "other"):
         return []  # records carry no date or file type
     query = select(CompanyRecord).where(CompanyRecord.customer_id == ctx.customer_id)
+    if ctx.permissions.record_folders is not None:
+        query = query.where(CompanyRecord.path.in_(ctx.permissions.record_folders))
     if parent:
         query = query.where(CompanyRecord.path == parent.strip("/"))
     found = await ctx.session.scalars(query.order_by(CompanyRecord.item_id))

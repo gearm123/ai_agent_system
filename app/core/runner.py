@@ -54,11 +54,12 @@ from app.knowledge.access import (
     visible_tools,
     without_unindexed_knowledge,
 )
+from app.knowledge import records
 from app.knowledge.catalog import sources_section
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
-from app.db.models import AgentRun, Conversation, CustomerConfig, User, utcnow
+from app.db.models import AgentRun, Conversation, CustomerConfig, CustomerSource, User, utcnow
 from app.db.repositories import (
     add_message,
     create_conversation,
@@ -87,6 +88,10 @@ VISITOR_BLOCKED_TOOLS = {
     "drive_move_file",
     "drive_create_draft_document",
 }
+VISITOR_RECORDS_NOTE = (
+    "The company records source holds records the company publishes to visitors. "
+    "Search it too, and you may answer from it as well as from the website."
+)
 _reply_ids: ContextVar[set[str] | None] = ContextVar("reply_ids", default=None)
 _DRIVE_ID = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{28,}(?![A-Za-z0-9_-])")
 _MADE_UP_ID = re.compile(r"\bitem_[A-Za-z0-9_.:-]{4,}\b", re.IGNORECASE)
@@ -212,9 +217,17 @@ async def run_agent(
         user_id=user_id,
         agent=agent,
     )
-    if user_id is None and trigger == "chat":  # synced API records are for staff, never for visitors
-        sources = [source for source in sources if source != "company_records"]
     company = await load_company(session, settings, customer_id)
+    if user_id is None and trigger == "chat":  # a visitor sees only the catalogs marked visible to visitors
+        sources = [source for source in sources if source != records.SOURCE]
+        folders = records.visitor_folders(company.company_api_catalogs if company else [])
+        if folders and await session.get(CustomerSource, (customer_id, records.SOURCE)):
+            sources.append(records.SOURCE)
+            agent = replace(
+                agent,
+                instructions=f"{agent.instructions}\n{VISITOR_RECORDS_NOTE}",
+                permissions=replace(agent.permissions, record_folders=folders),
+            )
     bound = overlay(settings, company)
     company_token = current_company.set(company)
     playbook = ""

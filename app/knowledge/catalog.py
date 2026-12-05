@@ -483,7 +483,7 @@ async def _source_section(session, *, agent: AgentConfig, customer_id: str, sour
     folders = tuple(agent.permissions.drive_folders)
     limited = drive_folders_are_limited()
     access = await _access(session, customer_id, source)
-    key = (customer_id, agent.name, source, status, access, sync.items if sync else 0, sync.processed if sync else 0, sync.failed if sync else 0, updated, folders, limited, buyer)
+    key = (customer_id, agent.name, source, status, access, sync.items if sync else 0, sync.processed if sync else 0, sync.failed if sync else 0, updated, folders, limited, buyer, tuple(agent.permissions.record_folders or ()))
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
@@ -511,7 +511,8 @@ async def _render_source(session, agent, customer_id, source, buyer, sync: Sourc
     if access == "unavailable":
         return f"{label}: unavailable."
     if status == "running":
-        found = sync.items if sync else 0
+        restricted = source == "company_records" and agent.permissions.record_folders is not None
+        found = sync.items if sync and not restricted else 0  # the counts cover every catalog
         processed = sync.processed if sync else 0
         if status == "running" and found:
             return (
@@ -636,6 +637,9 @@ async def _visible_rows(session, agent: AgentConfig, customer_id: str, source: s
     allowed = set(agent.permissions.drive_folders)
     limited = source == "drive" and drive_folders_are_limited()
     for row in result.scalars().all():
+        if source == "company_records" and agent.permissions.record_folders is not None:
+            if row.path not in agent.permissions.record_folders:
+                continue
         if limited:
             folder = (row.path or "").split("/")[0]
             if not allowed or folder not in allowed:
@@ -773,6 +777,18 @@ async def describe_view(
             item for item in body["recent"] if str(item.get("path") or "") == prefix or str(item.get("path") or "").startswith(prefix + "/")
         ]
     return body
+
+
+async def folders_view(session: AsyncSession, customer_id: str, source: str, folders: list[str], path: str | None) -> dict:
+    """Built only from the items in these folders. The stored map covers every folder, so it is not used."""
+    result = await session.execute(
+        select(SourceItem).where(
+            SourceItem.customer_id == customer_id, SourceItem.source == source, SourceItem.path.in_(folders)
+        )
+    )
+    prefix = (path or "").strip().strip("/")
+    rows = [row for row in result.scalars().all() if not prefix or row.path == prefix or row.path.startswith(prefix + "/")]
+    return {"source": source, "catalog_items": len(rows), **_group(rows, {})}
 
 
 def _public_folder(folder: dict) -> dict:

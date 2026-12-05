@@ -16,6 +16,7 @@ class AgentPermissions:
     company_api_paths: list[str] = field(default_factory=list)
     delegate_agents: list[str] = field(default_factory=list)
     enforce_customer_scope: bool = False
+    record_folders: list[str] | None = None  # set for a visitor: the only synced company records they may see
 
 
 @dataclass

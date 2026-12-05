@@ -115,8 +115,10 @@ async def search_chunks(
     sources: list[str],
     query_embedding: list[float],
     limit: int,
+    folders: list[str] | None = None,
 ) -> list[dict]:
-    if not sources:
+    """folders, when given, limits the search to chunks stored under those folders."""
+    if not sources or folders == []:
         return []
     if _postgres(session):
         try:
@@ -126,6 +128,7 @@ async def search_chunks(
                 sources=sources,
                 query_embedding=query_embedding,
                 limit=limit,
+                folders=folders,
             )
         except Exception:
             await session.rollback()
@@ -135,6 +138,7 @@ async def search_chunks(
         sources=sources,
         query_embedding=query_embedding,
         limit=limit,
+        folders=folders,
     )
 
 
@@ -145,13 +149,15 @@ async def _search_python(
     sources: list[str],
     query_embedding: list[float],
     limit: int,
+    folders: list[str] | None = None,
 ) -> list[dict]:
-    result = await session.execute(
-        select(KnowledgeChunk).where(
-            KnowledgeChunk.customer_id == customer_id,
-            KnowledgeChunk.source.in_(sources),
-        )
+    query = select(KnowledgeChunk).where(
+        KnowledgeChunk.customer_id == customer_id,
+        KnowledgeChunk.source.in_(sources),
     )
+    if folders is not None:
+        query = query.where(KnowledgeChunk.folder.in_(folders))
+    result = await session.execute(query)
     ranked = [_row_dict(row, cosine(query_embedding, list(row.embedding or []))) for row in result.scalars().all()]
     ranked.sort(key=lambda item: item["score"], reverse=True)
     return ranked[:limit]
@@ -164,20 +170,24 @@ async def _search_postgres(
     sources: list[str],
     query_embedding: list[float],
     limit: int,
+    folders: list[str] | None = None,
 ) -> list[dict]:
+    only = "" if folders is None else "AND folder IN :folders"
+    expanding = ["sources"] if folders is None else ["sources", "folders"]
     literal = "[" + ",".join(f"{value:.8f}" for value in query_embedding) + "]"
     statement = text(
-        """
+        f"""
         SELECT source, item_id, item_name, folder, owner_id, item_date, item_type, author, text,
                1 - (embedding_vec <=> CAST(:query AS vector)) AS score
         FROM knowledge_chunks
         WHERE customer_id = :customer_id
           AND source IN :sources
           AND embedding_vec IS NOT NULL
+          {only}
         ORDER BY embedding_vec <=> CAST(:query AS vector)
         LIMIT :limit
         """
-    ).bindparams(bindparam("sources", expanding=True))
+    ).bindparams(*(bindparam(name, expanding=True) for name in expanding))
     result = await session.execute(
         statement,
         {
@@ -185,6 +195,7 @@ async def _search_postgres(
             "customer_id": customer_id,
             "sources": list(sources),
             "limit": limit,
+            **({} if folders is None else {"folders": list(folders)}),
         },
     )
     return [

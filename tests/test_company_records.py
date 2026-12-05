@@ -7,14 +7,16 @@ import copy
 import pytest
 from sqlalchemy import select
 
+from app.agents.loader import load_agents
 from app.connectors import mock_realty
+from app.core.runner import run_agent
 from app.core.types import AgentPermissions, ToolContext
 from app.db.models import CompanyRecord, CustomerConfig, CustomerSource, Job, KnowledgeChunk, SourceItem, SourceSync
 from app.db.repositories import save_customer, sync_agents
 from app.knowledge import records
 from app.knowledge.sync import sync_customer
 from tests.conftest import make_settings
-from tests.fakes import FakeGemini
+from tests.fakes import FakeGemini, text_response
 
 ADMIN = {"X-API-Key": "test-key"}
 COMPANY = "sunset"
@@ -90,6 +92,66 @@ async def test_tools_search_and_read_the_synced_records(session):
     assert "14 Station Row" in read["text"]
 
 
+def _context(session, folders):
+    from app.core.registry import Registry
+    from app.tools import register_all
+
+    registry = Registry()
+    register_all(registry)
+    return registry, ToolContext(
+        agent_name="website-assistant", customer_id=COMPANY, user_id=None, conversation_id="", run_id="",
+        settings=make_settings(), session=session, permissions=AgentPermissions(record_folders=folders), context={},
+        delegation_depth=0, gemini=FakeGemini([]), registry=registry, agents={}, data_sources=[records.SOURCE],
+    )
+
+
+@pytest.mark.parametrize("visible", [True, False])
+async def test_visitors_get_a_catalog_only_when_marked_visible(session, visible):
+    await _company(session, visitor_visible=visible)
+    await save_customer(session, customer_id=COMPANY, name="Sunset Realty", agents=["website-assistant"], sources=[records.SOURCE])
+    await _sync(session)
+    registry, _ = _context(session, None)
+    agents = load_agents(registry)
+    gemini = FakeGemini([text_response("Hello.")])
+    await run_agent(
+        session=session, agent=agents["website-assistant"], settings=make_settings(), registry=registry, gemini=gemini,
+        agents=agents, customer_id=COMPANY, conversation_id=None, user_id=None, message="Anything in Riverton?",
+        task=None, context={}, trigger="chat",
+    )
+    declared = {spec.name for spec in gemini.calls[0]["declarations"]}
+    assert ("search_items_company_records" in declared) is visible
+    assert ("Company records: connected" in gemini.calls[0]["system_instruction"]) is visible
+    assert "company_api_request" not in declared
+
+
+async def test_a_visitor_cannot_reach_a_hidden_catalog(session):
+    await _company(session, visitor_visible=True)
+    await _sync(session)
+    hidden = {"item_id": "leads/1", "name": "Riverton lead (leads 1)", "path": "leads", "text": "riverton for_rent private"}
+    await records.store_record(session, COMPANY, hidden)
+    session.add(SourceItem(customer_id=COMPANY, source=records.SOURCE, item_id="leads/1", name=hidden["name"], path="leads"))
+    session.add(KnowledgeChunk(
+        customer_id=COMPANY, source=records.SOURCE, item_id="leads/1", chunk_index=0, item_name=hidden["name"],
+        folder="leads", text=hidden["text"], embedding=[1.0],
+    ))
+    await session.commit()
+    folders = records.visitor_folders([{"path": "/listings", "visitor_visible": True}, {"path": "/leads"}])
+    registry, ctx = _context(session, folders)
+
+    async def call(operation, **args):
+        return await registry.get(f"{operation}_company_records").implementation(ctx, **args)
+
+    for result in (
+        await call("search_items", query="riverton"),
+        await call("list_items", limit=100),
+        await call("search_knowledge", query="riverton", top_k=15),
+        await registry.get("describe_source").implementation(ctx, source=records.SOURCE),
+    ):
+        assert "leads" not in str(result) and "listings" in str(result)
+    assert (await call("read_item", item_id="leads/1"))["error"] == "Record not found."
+    assert "14 Station Row" in (await call("read_item", item_id="listings/109"))["text"]
+
+
 async def test_paging_the_limit_and_a_failed_listing(session, demo, monkeypatch):
     class Paged:
         fail = False
@@ -129,6 +191,7 @@ async def test_saving_catalogs_enables_the_source_and_clearing_removes_it(api):
     assert saved.status_code == 200, saved.text
     assert saved.json()["company_api_catalogs"][0] == {
         "path": "/listings", "id_field": "", "page_param": "", "limit_param": "", "max_records": 1000,
+        "visitor_visible": False,
     }
     shown = (await client.get("/staff/sources", headers=root)).json()["sources"]
     assert next(item for item in shown if item["source"] == records.SOURCE)["enabled"]

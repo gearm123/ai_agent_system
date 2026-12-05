@@ -6,7 +6,10 @@ from types import SimpleNamespace
 
 from starlette.requests import Request
 
+from app.db.models import User
+from app.db.repositories import save_customer, sync_agents
 from app.security.client_ip import client_ip
+from app.staff.sessions import open_staff_session
 from tests.conftest import make_settings
 
 
@@ -49,3 +52,22 @@ async def test_a_changing_first_hop_does_not_dodge_the_sign_in_limit(api):
         )
         codes.append(sent.status_code)
     assert codes[0] == 200 and codes[-1] == 429
+
+
+async def test_the_debug_view_is_for_platform_admins_only(api):
+    client, application = api
+    application.state.settings.render = True
+    async with application.state.session_factory() as session:
+        await sync_agents(session)
+        await save_customer(session, customer_id="acme_test", name="Acme", agents=["admin-assistant"])
+        session.add(User(id="root", customer_id=None, name="Root", role="platform_admin", allowed_agents=[]))
+        session.add(User(id="boss", customer_id="acme_test", name="Boss", role="admin", allowed_agents=[]))
+        await session.commit()
+        root = await open_staff_session(session, user_id="root", customer_id="acme_test", platform_admin=True)
+        boss = await open_staff_session(session, user_id="boss", customer_id="acme_test", platform_admin=False)
+    for headers, code in (({}, 401), ({"X-Staff-Session": boss}, 403), ({"X-API-Key": "test-key"}, 403)):
+        assert (await client.get("/admin/debug/client-ip", headers=headers)).status_code == code
+    sent = {"X-Staff-Session": root, "X-Forwarded-For": "1.1.1.1, 203.0.113.9", "CF-Connecting-IP": "2.2.2.2"}
+    assert (await client.get("/admin/debug/client-ip", headers=sent)).json() == {
+        "client_ip": "203.0.113.9", "x_forwarded_for": "1.1.1.1, 203.0.113.9", "cf_connecting_ip": "2.2.2.2",
+    }
