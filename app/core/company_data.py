@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import (
     AgentRun, Approval, ApprovalPolicy, ChangeRecord, CompanyKey, Contact, ContactSession, Conversation, Customer,
     CustomerAgent, CustomerConfig, CustomerConnection, CustomerSource, Draft, EmailLoginCode, GeminiCall, IndexedItem,
-    Job, KnowledgeChunk, MemoryNote, Message, Notification, Reminder, RunEvent, Schedule, SourceItem, SourceMap,
+    Job, KnowledgeChunk, McpServer, MemoryNote, Message, Notification, Reminder, RunEvent, Schedule, SourceItem, SourceMap,
     SourceSync, StaffLoginToken, StaffSession, TelegramBot, TelegramChat, ToolCallRecord, UploadedItem, User, UserSource, Widget,
 )
 from app.staff.access import PLATFORM_ROLE
@@ -59,6 +59,7 @@ async def export_company(session: AsyncSession, company_id: str) -> bytes:
             ("sources", CustomerSource, CustomerSource.customer_id),
             ("connections", CustomerConnection, CustomerConnection.customer_id),
             ("widgets", Widget, Widget.company_id),
+            ("mcp_servers", McpServer, McpServer.company_id == company_id),
             ("telegram_bots", TelegramBot, TelegramBot.company_id),
             ("telegram_chats", TelegramChat, TelegramChat.company_id),
             ("users", User, User.customer_id),
@@ -108,7 +109,7 @@ async def delete_company(session: AsyncSession, company_id: str) -> None:
         await run(delete(Draft).where(or_(Draft.company_id == company_id, Draft.conversation_id.in_(chats))))
         for model in (Approval, MemoryNote, Reminder, Notification):
             await run(delete(model).where(model.customer_id == company_id))
-        for model in (TelegramChat, TelegramBot):
+        for model in (TelegramChat, TelegramBot, McpServer):
             await run(delete(model).where(model.company_id == company_id))
         await run(update(AgentRun).where(AgentRun.customer_id == company_id).values(parent_run_id=None))
         await run(delete(AgentRun).where(AgentRun.customer_id == company_id))

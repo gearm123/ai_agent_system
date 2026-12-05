@@ -12,6 +12,13 @@ from fastapi import Request
 HEADER = "x-staff-lang"
 
 EXACT = {
+    "MCP server not found.": "שרת ה־MCP לא נמצא.",
+    "Tool not found.": "הכלי לא נמצא.",
+    "The name needs English letters, digits or single underscores, starting with a letter.": "השם צריך להכיל אותיות באנגלית, ספרות או קו תחתון בודד, ולהתחיל באות.",
+    "Enter a full http or https address, without a user name or password.": "הזינו כתובת http או https מלאה, בלי שם משתמש או סיסמה.",
+    "Enter a valid header name.": "הזינו שם כותרת תקין.",
+    "Enter the token or API key.": "הזינו את האסימון או את מפתח ה־API.",
+    "This company already has a server with this name.": "לחברה הזו כבר יש שרת בשם הזה.",
     "A customer id is required.": "נדרש מזהה לקוח.",
     "A personal access key cannot use this endpoint.": "מפתח גישה אישי לא יכול להשתמש בפעולה הזו.",
     "A suggestion could not be drafted.": "לא ניתן היה לנסח הצעה.",

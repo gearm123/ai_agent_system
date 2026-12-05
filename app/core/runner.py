@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.connectors import mcp_client
 from app.core.approvals import queue_approval, summarize_action
 from app.core.changes import post_changes, prepare_change, record_change, with_static_body
 from app.core.write_paths import is_read
@@ -175,6 +176,19 @@ async def run_agent(
         parent_run_id=parent_run_id,
     )
     run_token = run_id_var.set(run.id)
+    # Connected (MCP) tools are for live requests from staff only, never for visitors or automation.
+    if user_id is not None and "staff" == await _write_caller(
+        session,
+        customer_id=customer_id,
+        user_id=user_id,
+        trigger=trigger,
+        conversation=conversation,
+        parent_run_id=parent_run_id,
+    ):
+        connected = await mcp_client.company_specs(session, settings, customer_id)
+        if connected:
+            registry = registry.extended(connected)
+            agent = replace(agent, tools=[*agent.tools, *(spec.name for spec in connected)])
     logger.info("Run started trigger=%s agent=%s", trigger, agent.name)
 
     content: dict[str, Any] = {"text": text}
@@ -1185,7 +1199,7 @@ async def _execute_call(
     if spec is None or name not in visible_tools(agent, ctx.data_sources, records=records_enabled(ctx.settings)):
         return packed({"error": f"Tool '{name}' is not allowed for this agent."}, None, raw_args)
     try:
-        clean = filter_and_validate(spec.parameters, raw_args)
+        clean = dict(raw_args) if spec.external else filter_and_validate(spec.parameters, raw_args)
     except SchemaError as exc:
         return packed({"error": str(exc)}, None, raw_args)
     writes = spec.effects(clean)
@@ -1193,7 +1207,7 @@ async def _execute_call(
         writes = False  # such as a search sent as a POST
     asked = dict(clean)
     unsure, reason = False, ""
-    if spec.side_effect or name == "company_api_request":
+    if spec.confirm:
         unsure = clean.pop("needs_confirmation", None) is True
         reason = " ".join(str(clean.pop("reason", "") or "").split())[:200]
     decision = decide_write(current_company.get(), name, asked, ctx.caller) if writes else "auto"

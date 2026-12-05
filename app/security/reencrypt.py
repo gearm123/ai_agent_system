@@ -7,7 +7,7 @@ import logging
 from sqlalchemy import select, update
 
 from app.config import Settings
-from app.db.models import CustomerConfig, CustomerConnection, TelegramBot, Widget
+from app.db.models import CustomerConfig, CustomerConnection, McpServer, TelegramBot, Widget
 from app.security.crypto import reencrypted
 
 logger = logging.getLogger(__name__)
@@ -18,6 +18,7 @@ ENCRYPTED_COLUMNS = (
     Widget.identity_secret_enc,
     CustomerConnection.refresh_token,
     TelegramBot.token_enc,
+    McpServer.secret_enc,
 )
 
 

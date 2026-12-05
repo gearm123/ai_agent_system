@@ -18,6 +18,7 @@ interface Stored {
     rules: { match: { tool: string; method?: string | null; path?: string | null }; decision: Decision }[];
   };
   company_api_write_paths: object[];
+  connected_write_tools?: string[];
 }
 
 export function WritePolicy() {
@@ -28,6 +29,7 @@ export function WritePolicy() {
   const [rules, setRules] = useState<Rule[]>([]);
   const [paths, setPaths] = useState("[]");
   const [loaded, setLoaded] = useState(false);
+  const [connected, setConnected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -38,6 +40,7 @@ export function WritePolicy() {
     setBulk(String(policy.approve_bulk_over));
     setRules(policy.rules.map((rule) => ({ tool: rule.match.tool, method: rule.match.method || "", path: rule.match.path || "", decision: rule.decision })));
     setPaths(JSON.stringify(row.company_api_write_paths || [], null, 2));
+    if (row.connected_write_tools) setConnected(row.connected_write_tools);
   }
 
   useEffect(() => {
@@ -82,6 +85,7 @@ export function WritePolicy() {
       .finally(() => setSaving(false));
   }
 
+  const tools = [...TOOLS, ...connected];
   const help = { display: "block", color: "#777", marginTop: 3 } as const;
   const block = { display: "block", marginBottom: 12 } as const;
   const narrow = { width: "auto" } as const;
@@ -110,7 +114,7 @@ export function WritePolicy() {
         {rules.map((rule, index) => (
           <div key={index} className="row" style={{ marginBottom: 8, flexWrap: "wrap" }}>
             <select style={narrow} aria-label={t("wpTool")} value={rule.tool} onChange={(event) => edit(index, { tool: event.target.value })}>
-              {(TOOLS.includes(rule.tool) ? TOOLS : [...TOOLS, rule.tool]).map((name) => <option key={name} value={name}>{name}</option>)}
+              {(tools.includes(rule.tool) ? tools : [...tools, rule.tool]).map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
             <select style={narrow} aria-label={t("wpMethod")} disabled={rule.tool !== "company_api_request"} value={rule.method} onChange={(event) => edit(index, { method: event.target.value })}>
               <option value="">{t("wpAnyMethod")}</option>

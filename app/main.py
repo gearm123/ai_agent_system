@@ -18,7 +18,7 @@ from fastapi.exception_handlers import http_exception_handler, request_validatio
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import telegram
+from app.api import mcp_servers, telegram
 from app.api import assist, approvals, auth_staff, connect_link, connections, conversations, customers, drafts, health, inbox, jobs, notes, notifications, onboarding, public_chat, runs, schedules, staff_app, uploads, widgets
 from app.api.agents import build_agent_router
 from app.api.conversations import register_conversation_lists
@@ -109,6 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(widgets.router)
     app.include_router(public_chat.router)
+    app.include_router(mcp_servers.router)
     app.include_router(telegram.router)
     app.include_router(telegram.webhook_router)
     app.include_router(auth_staff.router)

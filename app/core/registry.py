@@ -19,12 +19,23 @@ class ToolSpec:
     implementation: ToolFn
     side_effect: bool = False
     timeout: float | None = None
+    external: bool = False  # from a connected server, which checks the arguments itself
+    confirm: bool = False  # set on registration: the runner takes needs_confirmation and reason for itself
 
     def effects(self, args: dict[str, Any]) -> bool:
         if self.name == "company_api_request":
             method = str(args.get("method") or "GET").upper()
             return method != "GET"
         return self.side_effect
+
+
+def _with_confirmation(spec: ToolSpec) -> ToolSpec:
+    if spec.side_effect or spec.name == "company_api_request":
+        own = spec.parameters.get("properties") or {}
+        if not (spec.external and set(own) & set(CONFIRM_PARAMETERS)):  # its own arguments of those names stay its own
+            spec.parameters = {**spec.parameters, "properties": {**own, **CONFIRM_PARAMETERS}}
+            spec.confirm = True
+    return spec
 
 
 class Registry:
@@ -34,10 +45,13 @@ class Registry:
     def register(self, spec: ToolSpec) -> None:
         if spec.name in self._tools:
             raise ValueError(f"Tool '{spec.name}' is already registered.")
-        if spec.side_effect or spec.name == "company_api_request":
-            properties = {**(spec.parameters.get("properties") or {}), **CONFIRM_PARAMETERS}
-            spec.parameters = {**spec.parameters, "properties": properties}
-        self._tools[spec.name] = spec
+        self._tools[spec.name] = _with_confirmation(spec)
+
+    def extended(self, specs: list[ToolSpec]) -> "Registry":
+        """A copy for one run that also has these tools."""
+        copy = Registry()
+        copy._tools = {**self._tools, **{spec.name: _with_confirmation(spec) for spec in specs}}
+        return copy
 
     def get(self, name: str) -> ToolSpec | None:
         return self._tools.get(name)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
@@ -101,6 +102,9 @@ async def record_change(ctx: ToolContext, tool: str, args: dict[str, Any], respo
         api = tool == "company_api_request"
         undo_method, undo_path = _undo(plan, args, response)
         target = args.get("path") if api else args.get("to") or args.get("file_id") or args.get("name") or args.get("title")
+        if "__" in tool:  # a connected (MCP) tool: its arguments say what it touched
+            shown = {key: value for key, value in args.items() if not any(word in key.lower() for word in _HIDDEN)}
+            target = json.dumps(shown, ensure_ascii=False, default=str)[:200]
         row = ChangeRecord(
             company_id=ctx.customer_id,
             run_id=ctx.run_id or None,
@@ -218,6 +222,8 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
     sent = row.request_body if isinstance(row.request_body, dict) else {}
     if row.tool == "email_send":
         return _short(f"email sent to {sent.get('to')}: {sent.get('subject')}")
+    if "__" in row.tool:
+        return _short(f"{row.tool.replace('__', ': ')} {row.path}")
     if row.tool != "company_api_request":
         return _short(f"{row.tool.replace('_', ' ')}: {row.path}")
     if row.revert_method == "DELETE" and row.revert_path:

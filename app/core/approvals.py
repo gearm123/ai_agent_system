@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.connectors import mcp_client
 from app.core.registry import Registry
 from app.core.types import AgentConfig, ToolContext
 from app.db.models import Approval, utcnow
@@ -169,6 +170,15 @@ async def execute_approval(
     spec = registry.get(approval.action)
     payload = approval.payload or {}
     args = payload.get("args") or {}
+    if spec is None and "__" in approval.action:  # a connected (MCP) tool
+        connected = await mcp_client.company_specs(session, settings, approval.customer_id)
+        spec = next((item for item in connected if item.name == approval.action), None)
+        if spec is None:
+            approval.status = "failed"
+            approval.result = {"error": "This connected tool is no longer available."}
+            await session.commit()
+            await session.refresh(approval)
+            return approval
     if spec is None:
         approval.status = "executed"
         approval.result = {

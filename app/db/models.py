@@ -246,6 +246,26 @@ class User(Base):
     last_company_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
+class McpServer(Base):
+    """A remote MCP server a company's staff agents may use."""
+
+    __tablename__ = "mcp_servers"
+    __table_args__ = (UniqueConstraint("company_id", "name", name="uq_mcp_servers_company_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"))
+    name: Mapped[str] = mapped_column(String(24))  # prefixes its tool names
+    url: Mapped[str] = mapped_column(Text)
+    auth_type: Mapped[str] = mapped_column(String(10), default="none")  # none, bearer, header
+    header_name: Mapped[str] = mapped_column(String(100), default="")
+    secret_enc: Mapped[str] = mapped_column(Text, default="")
+    tools: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)  # None until listed once
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class TelegramBot(Base):
     """A company's own Telegram bot. The widget gives its agent, greeting and handoff rules."""
 

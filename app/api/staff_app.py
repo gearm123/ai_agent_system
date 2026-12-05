@@ -34,6 +34,7 @@ from app.connectors.templates import TEMPLATES
 from app.llm.gemini_client import GeminiNotConfigured
 from app.core.permissions import path_allowed
 from app.core.write_paths import WritePath, unclear_path
+from app.connectors import mcp_client
 from app.core.write_policy import WritePolicy, parse_policy
 from app.db.models import (
     AgentRun,
@@ -1777,6 +1778,11 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
         "company_api_guide": (config.company_api_guide if config else "") or "",
         "company_api_paths": list((config.company_api_paths if config else None) or []),
         "write_policy": parse_policy(config.write_policy if config else None).model_dump(),
+        "connected_write_tools": [
+            spec.name
+            for spec in await mcp_client.company_specs(session, request.app.state.settings, company.id if company else actor.customer_id)
+            if spec.side_effect
+        ],
         "company_api_write_paths": list((config.company_api_write_paths if config else None) or []),
         "extra_instructions": (config.extra_instructions if config else "") or "",
         "company_api_token_set": bool(
