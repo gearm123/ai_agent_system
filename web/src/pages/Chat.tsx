@@ -1,4 +1,4 @@
-import { notify } from "../ui";
+import { ActionButton, notify } from "../ui";
 import { DragEvent, FormEvent, KeyboardEvent,useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
@@ -7,7 +7,7 @@ import { Markdown } from "../Markdown";
 
 interface Agent { name: string; title: string; description: string }
 interface Thread { id: string; agent_name: string; title: string; handled_by: string; updated_at: string }
-interface ApprovalLine { id: string; status: string; summary: string; method?: string; path?: string; note?: string }
+interface ApprovalLine { id: string; status: string; summary: string; method?: string; path?: string; note?: string; can_decide?: boolean }
 interface Msg { id: string; role: string; type: string; content: Record<string, unknown> }
 interface Run { text: string; files: string[]; asked: number; stopping?: boolean }
 interface OpenThread {
@@ -482,7 +482,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             {(open?.approvals || []).filter((item) => !(open?.messages || []).some((message) => {
               const shown = message.content.approval as ApprovalLine | undefined;
               return shown?.id === item.id && shown.status === item.status;
-            })).map((item) => <ApprovalNote key={item.id} item={item} />)}
+            })).map((item) => <ApprovalNote key={item.id} item={item} onDecided={item.can_decide ? (status) => setOpen((thread) => thread && { ...thread, approvals: thread.approvals.map((row) => (row.id === item.id ? { ...row, status, can_decide: false } : row)) }) : undefined} />)}
             <div ref={bottom} />
           </div>
           {error || failures[viewKey] ? <p className="error">{error || failures[viewKey]}</p> : null}
@@ -579,8 +579,13 @@ export function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (
 
 const APPROVAL_STATES = { pending: "lineWaiting", approved: "lineApproved", executed: "lineDone", rejected: "lineRejected", failed: "lineFailed" } as const;
 
-function ApprovalNote({ item }: { item: ApprovalLine }) {
+/** `onDecided` is given only when the server says this user may approve the pending item. */
+function ApprovalNote({ item, onDecided }: { item: ApprovalLine; onDecided?: (status: string) => void }) {
   const { t } = useI18n();
+  const decide = async (path: "approve" | "reject", body: object) => {
+    const done = await api<{ status: string }>(`/staff/approvals/${item.id}/${path}`, { method: "POST", body: JSON.stringify(body) });
+    onDecided?.(done.status);
+  };
   const state = APPROVAL_STATES[item.status as keyof typeof APPROVAL_STATES];
   return (
     <div className="banner" dir="auto">
@@ -590,6 +595,12 @@ function ApprovalNote({ item }: { item: ApprovalLine }) {
         <div dir="ltr">{[item.method, item.path, item.status].filter(Boolean).join(" · ")}</div>
         {item.note ? <div dir="auto">{item.note}</div> : null}
       </details>
+      {onDecided && item.status === "pending" ? (
+        <div className="changes-actions">
+          <ActionButton success={t("approvedDone")} action={() => decide("approve", { edits: {} })}>{t("approve")}</ActionButton>
+          <ActionButton className="danger" success={t("rejectedDone")} action={() => decide("reject", { reason: "" })}>{t("reject")}</ActionButton>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -632,7 +643,7 @@ function fill(template: string, values: Record<string, string>) {
   return template.replace(/\{(\w+)\}/g, (_match, key: string) => values[key] || "");
 }
 
-function actionLabel(messages: Msg[], t: (key: "thinking" | "searching" | "searchingFor" | "checking" | "reading" | "savingNote" | "searchingNotes" | "calculating" | "passingOn" | "askingAgent" | "checkingTime" | "checkingInvoices" | "lookingUpOrder" | "lookingUpCustomer" | "lookingUpPurchase" | "summarizing" | "calendar" | "mail" | "uploads" | "website" | "files") => string, agents: Agent[]) {
+function actionLabel(messages: Msg[], t: (key: "thinking" | "searching" | "searchingFor" | "checking" | "reading" | "savingNote" | "searchingNotes" | "calculating" | "passingOn" | "askingAgent" | "checkingTime" | "checkingInvoices" | "lookingUpOrder" | "lookingUpCustomer" | "lookingUpPurchase" | "summarizing" | "calendar" | "mail" | "uploads" | "website" | "files" | "source_company_records") => string, agents: Agent[]) {
   const call = pendingCall(messages);
   if (!call) return t("thinking");
   const name = String(call.content.name || "");
@@ -694,7 +705,7 @@ function splitTool(name: string) {
   return null;
 }
 
-function sourceLabel(source: string, t: (key: "calendar" | "mail" | "uploads" | "website" | "files") => string) {
+function sourceLabel(source: string, t: (key: "calendar" | "mail" | "uploads" | "website" | "files" | "source_company_records") => string) {
   if (source === "gmail") return "Gmail";
   if (source === "drive") return "Drive";
   if (source === "google_calendar" || source === "outlook_calendar") return t("calendar");

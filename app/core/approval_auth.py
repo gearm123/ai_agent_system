@@ -35,6 +35,17 @@ async def authorize_approval(session: AsyncSession, actor: Actor, approval: Appr
         raise HTTPException(status_code=403, detail="You cannot approve your own request.")
 
 
+async def may_decide(session: AsyncSession, actor: Actor, approval: Approval) -> bool:
+    """Whether to offer this user Approve and Reject: the item is pending and they may approve it."""
+    if approval.status != "pending":
+        return False
+    try:
+        await authorize_approval(session, actor, approval)
+    except HTTPException:
+        return False
+    return True
+
+
 async def authorize_reject(session: AsyncSession, actor: Actor, approval: Approval) -> None:
     """The requester may withdraw their own request. Anyone else needs the approver role."""
     requester = str((approval.payload or {}).get("_user_id") or "")

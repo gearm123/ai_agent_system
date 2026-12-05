@@ -23,7 +23,7 @@ from app.companies import current_company, load_company, overlay, save_company_c
 from app.security.crypto import decrypt_secrets
 from app.core.company_data import delete_company, export_company
 from app.core.approvals import apply_edits, approval_line, publish_approval_event, reject_approval
-from app.core.approval_auth import authorize_approval, authorize_reject
+from app.core.approval_auth import authorize_approval, authorize_reject, may_decide
 from app.core.change_history import change_history
 from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
@@ -492,7 +492,7 @@ async def staff_messages(
         )
     approvals = await list_approvals(session, customer_id=actor.customer_id, status=None, limit=100)
     badges = [
-        {"action": row.action, **approval_line(row)}
+        {"action": row.action, **approval_line(row), "can_decide": await may_decide(session, actor, row)}
         for row in approvals
         if row.conversation_id == conversation.id or row.parent_conversation_id == conversation.id
     ]
