@@ -21,7 +21,8 @@ AGENT = "dating-coach"
 TAGS = {"🔔 Your move:": "your_move", "⏸ Her move:": "her_move", "✋ Let it go:": "let_go"}
 SENDABLE = ("reply", "opener")
 Kind = Literal["reply", "opener", "your_move", "her_move", "let_go"]
-Status = Literal["pending", "approved", "skipped", "sent", "stale", "not_sent"]
+# "sending": claimed by the automation. "check": it may or may not have gone out; only the user sends it again.
+Status = Literal["pending", "approved", "sending", "check", "skipped", "sent", "stale", "not_sent"]
 CloseReason = Literal["escalated", "let_go", "ended_by_user", "unmatched", "no_reply"]
 # Dismissing one of these drafts ends the match.
 CLOSES = {"your_move": "escalated", "let_go": "let_go"}
@@ -138,7 +139,7 @@ async def _close(session: AsyncSession, actor: Actor, conversation: Conversation
             Draft.company_id == actor.customer_id,
             Draft.user_id == actor.user_id,
             or_(Draft.thread_key == thread_key, Draft.conversation_id == conversation.id),
-            Draft.status.in_(("pending", "not_sent")),
+            Draft.status.in_(("pending", "not_sent", "check")),
         )
         .values(status="stale", updated_at=utcnow())
     )
@@ -233,16 +234,35 @@ async def list_drafts(request: Request, status: Status = "approved", session: As
     return await _rows(session, await _owner(request, session), status)
 
 
+@router.post("/{draft_id}/claim")
+@allow_personal_key
+async def claim(draft_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Take an approved draft for sending. One conditional update, so only one caller can get it."""
+    actor = await _owner(request, session)
+    taken = await session.execute(
+        update(Draft)
+        .where(Draft.id == draft_id, Draft.company_id == actor.customer_id, Draft.user_id == actor.user_id, Draft.status == "approved")
+        .values(status="sending", updated_at=utcnow())
+    )
+    await session.commit()
+    row = await session.get(Draft, draft_id, populate_existing=True)
+    if row is None or row.company_id != actor.customer_id or row.user_id != actor.user_id:
+        raise HTTPException(status_code=404, detail="Draft not found.")
+    if taken.rowcount != 1:
+        raise HTTPException(status_code=409, detail=f"This draft is {row.status}.")
+    return _payload(row)
+
+
 @router.post("/{draft_id}/sent")
 @allow_personal_key
 async def mark_sent(draft_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
-    return await _move(session, await _owner(request, session), draft_id, ("approved",), "sent")
+    return await _move(session, await _owner(request, session), draft_id, ("approved", "sending"), "sent")
 
 
 @router.post("/{draft_id}/stale")
 @allow_personal_key
 async def mark_stale(draft_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
-    return await _move(session, await _owner(request, session), draft_id, ("pending", "approved"), "stale")
+    return await _move(session, await _owner(request, session), draft_id, ("pending", "approved", "sending"), "stale")
 
 
 class NotSentIn(BaseModel):
@@ -253,7 +273,14 @@ class NotSentIn(BaseModel):
 @allow_personal_key
 async def mark_not_sent(draft_id: str, body: NotSentIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     """The automation tried to send an approved draft and gave up."""
-    return await _move(session, await _owner(request, session), draft_id, ("approved",), "not_sent", reason=body.reason)
+    return await _move(session, await _owner(request, session), draft_id, ("approved", "sending"), "not_sent", reason=body.reason)
+
+
+@router.post("/{draft_id}/check")
+@allow_personal_key
+async def mark_check(draft_id: str, body: NotSentIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """The automation cannot tell whether the draft went out."""
+    return await _move(session, await _owner(request, session), draft_id, ("sending",), "check", reason=body.reason)
 
 
 class ApproveIn(BaseModel):
@@ -262,7 +289,7 @@ class ApproveIn(BaseModel):
 
 @staff_router.get("")
 async def staff_pending(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
-    return await _rows(session, await _staff(request, session), "pending", "not_sent")
+    return await _rows(session, await _staff(request, session), "pending", "not_sent", "check")
 
 
 @staff_router.post("/{draft_id}/approve")
@@ -275,14 +302,14 @@ async def staff_approve(draft_id: str, body: ApproveIn, request: Request, sessio
 
 @staff_router.post("/{draft_id}/retry")
 async def staff_retry(draft_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
-    """Approve again a draft that could not be sent."""
-    return await _move(session, await _staff(request, session), draft_id, ("not_sent",), "approved")
+    """Approve again a draft that could not be sent, or one the user checked and wants sent."""
+    return await _move(session, await _staff(request, session), draft_id, ("not_sent", "check"), "approved")
 
 
 @staff_router.post("/{draft_id}/skip")
 async def staff_skip(draft_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     actor = await _staff(request, session)
-    draft = await _move(session, actor, draft_id, ("pending",), "skipped")
+    draft = await _move(session, actor, draft_id, ("pending", "check"), "skipped")
     if draft["kind"] in CLOSES:
         await _close_for_draft(session, actor, draft, CLOSES[draft["kind"]])
     return draft

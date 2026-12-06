@@ -11,7 +11,7 @@ interface Draft {
   her_last_messages: string;
   draft_text: string;
   kind: "reply" | "opener" | "your_move" | "her_move" | "let_go";
-  status: "pending" | "not_sent";
+  status: "pending" | "not_sent" | "check";
   failure_reason: string;
 }
 
@@ -87,12 +87,13 @@ export function DatingDrafts() {
                         <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>{row.her_last_messages}</p>
                       </>
                     ) : null}
-                    {row.status === "not_sent" ? (
+                    {row.status === "not_sent" || row.status === "check" ? (
                       <>
-                        <p className="error" dir="auto">{t("notSent")}: {row.failure_reason}</p>
+                        <p className="error" dir="auto">{t(row.status === "check" ? "checkChat" : "notSent")}: {row.failure_reason}</p>
                         <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>{row.draft_text}</p>
                         <div className="row">
                           <ActionButton success={t("approvedDone")} action={() => decide(row.id, "retry")}>{t("retry")}</ActionButton>
+                          {row.status === "check" ? <ActionButton className="ghost" success={t("done")} action={() => decide(row.id, "skip")}>{t("dismiss")}</ActionButton> : null}
                         </div>
                       </>
                     ) : sendable ? (

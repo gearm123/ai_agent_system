@@ -154,3 +154,27 @@ async def test_a_skipped_chat_becomes_a_match_only_when_adopted(api):
     assert [row["id"] for row in (await client.get("/skipped", headers=personal)).json()] == [listed[0]["id"]]
     assert (await client.post(f"/skipped/{listed[0]['id']}/adopted", headers=personal)).status_code == 200
     assert (await client.get("/staff/skipped", headers=company)).json() == []
+
+
+@pytest.mark.asyncio
+async def test_a_draft_is_claimed_once_and_an_uncertain_send_waits_for_its_user(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("מה שלומך?")])
+    company, personal = (await _users(application))["gil"]
+    made = await client.post("/assist", headers=personal, json={"thread_key": "tinder.com/chat/1", "create_draft": True, "text": "היי"})
+    draft = made.json()["draft_id"]
+    assert (await client.post(f"/drafts/{draft}/claim", headers=personal)).status_code == 409
+    await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": "x"})
+
+    assert (await client.post(f"/drafts/{draft}/claim", headers=personal)).json()["status"] == "sending"
+    assert (await client.post(f"/drafts/{draft}/claim", headers=personal)).status_code == 409
+    assert (await client.get("/drafts?status=approved", headers=personal)).json() == []
+
+    assert (await client.post(f"/drafts/{draft}/check", headers=personal, json={"reason": "unconfirmed"})).json()["status"] == "check"
+    assert (await client.post(f"/drafts/{draft}/claim", headers=personal)).status_code == 409
+    shown = (await client.get("/staff/drafts", headers=company)).json()
+    assert [(row["status"], row["failure_reason"]) for row in shown] == [("check", "unconfirmed")]
+
+    assert (await client.post(f"/staff/drafts/{draft}/retry", headers=company)).json()["status"] == "approved"
+    await client.post(f"/drafts/{draft}/claim", headers=personal)
+    assert (await client.post(f"/drafts/{draft}/sent", headers=personal)).json()["status"] == "sent"

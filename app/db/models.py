@@ -401,7 +401,7 @@ class Draft(Base):
     draft_text: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(String(20))
     status: Mapped[str] = mapped_column(String(20), default="pending")
-    # Why the automation could not send it, while the status is "not_sent".
+    # Why the automation could not send it, while the status is "not_sent" or "check".
     failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
