@@ -60,6 +60,24 @@ def split_mode(reply: str) -> tuple[str | None, str, str]:
     return found.group(1).capitalize(), (found.group(2) or "").strip()[:500], reply[found.end():]
 
 
+_PUNCTUATION = re.compile(r"(?P<keep>\.{3,}|…|(?<=\d)[.,](?=\d))|(?P<drop>[.,])")
+
+
+def texting(text: str) -> str:
+    """A message as people text it: no commas or periods, except inside numbers and in "...". ? and ! stay."""
+    def one(found: re.Match) -> str:
+        if found.group("keep"):
+            return found.group()
+        start, end = found.span()
+        before = text[start - 1] if start else " "
+        after = text[end] if end < len(text) else " "
+        # Between two words the mark becomes a space, so the words do not run together.
+        return " " if not before.isspace() and not after.isspace() and after not in "?!" else ""
+
+    cleaned = _PUNCTUATION.sub(one, text)
+    return "\n".join(re.sub(r"[ \t]{2,}", " ", line).strip() for line in cleaned.split("\n")).strip()
+
+
 def kind_of(reply: str, first: bool) -> str | None:
     """The draft kind for a coach reply. None when there is nothing to queue."""
     text = reply.strip()

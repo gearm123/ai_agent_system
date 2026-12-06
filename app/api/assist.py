@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.drafts import AGENT, Mode, _payload, ThreadMessage, _staff, delete_card, kind_of, queue_draft, reopen_if_she_wrote, split_mode, thread_title
+from app.api.drafts import AGENT, Mode, _payload, ThreadMessage, _staff, delete_card, kind_of, queue_draft, reopen_if_she_wrote, split_mode, texting, thread_title
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
 from app.core.match_thread import briefing, merge, stamp, strip_contacts, without_contacts
@@ -121,6 +121,8 @@ async def _write(request: Request, session: AsyncSession, agent, customer_id: st
             trigger="chat",
         )
         mode, reason, reply = split_mode(result.reply)
+        if kind_of(reply, False) in ("reply", "opener"):
+            reply = texting(reply)  # tagged notes and reports are left as written
         if not (mode == "Playful" and previous == "Playful" and not required and attempt == 0 and result.status == "completed"):
             return result, mode, reason, reply
         asked, previous = "Genuine", None

@@ -35,9 +35,9 @@ async def test_the_mode_is_stored_with_the_draft_and_the_reply_has_no_mode_line(
     application.state.gemini = FakeGemini([text_response("[mode: Warm — she is flirty]\nאהבתי, גם אני")])
     company, personal = (await _users(application))["gil"]
     answer = (await _assist(client, personal)).json()
-    assert answer["reply"] == "אהבתי, גם אני" and answer["mode"] == "Warm" and answer["mode_reason"] == "she is flirty"
+    assert answer["reply"] == "אהבתי גם אני" and answer["mode"] == "Warm" and answer["mode_reason"] == "she is flirty"
     shown = (await client.get("/staff/drafts", headers=company)).json()
-    assert [(row["draft_text"], row["mode"], row["mode_reason"]) for row in shown] == [("אהבתי, גם אני", "Warm", "she is flirty")]
+    assert [(row["draft_text"], row["mode"], row["mode_reason"]) for row in shown] == [("אהבתי גם אני", "Warm", "she is flirty")]
     async with application.state.session_factory() as session:
         assert (await session.get(Draft, answer["draft_id"])).mode == "Warm"
 
@@ -69,7 +69,7 @@ async def test_another_draft_can_be_written_in_a_chosen_mode(api):
     draft = (await _assist(client, personal)).json()["draft_id"]
     again = await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Calm"})
     assert again.status_code == 200
-    assert (again.json()["id"], again.json()["draft_text"], again.json()["mode"], again.json()["status"]) == (draft, "טוב, שיהיה לך ערב נעים", "Calm", "pending")
+    assert (again.json()["id"], again.json()["draft_text"], again.json()["mode"], again.json()["status"]) == (draft, "טוב שיהיה לך ערב נעים", "Calm", "pending")
     assert "Required mode for this reply: Calm" in str(application.state.gemini.calls[1])
     assert (await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Nope"})).status_code == 422
     await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": "x"})
@@ -113,3 +113,26 @@ async def test_an_edit_or_a_new_draft_after_approval_needs_approval_again(api):
     again = (await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Warm"})).json()
     assert (again["status"], again["draft_text"], again["approved_text"]) == ("pending", "שלוש", None)
     assert (await client.get("/drafts?status=approved", headers=personal)).json() == []
+
+
+def test_texting_removes_commas_and_periods_but_keeps_numbers_ellipses_and_marks():
+    from app.api.drafts import texting
+
+    assert texting("חחח אהבתי, גם אני רוצה כלב. יאללה, תשאירי מספר.") == "חחח אהבתי גם אני רוצה כלב יאללה תשאירי מספר"
+    assert texting("Sounds good, see you at 20:30. Bring 3.5 liters, ok?") == "Sounds good see you at 20:30 Bring 3.5 liters ok?"
+    assert texting("wait...  really, no way!") == "wait... really no way!"
+    assert texting("היי,מה נשמע.מעולה") == "היי מה נשמע מעולה"
+    assert texting("שורה ראשונה.\nשורה שנייה, 1,000 שקל 😉") == "שורה ראשונה\nשורה שנייה 1,000 שקל 😉"
+    assert texting("מה קורה?! ,") == "מה קורה?!"
+
+
+@pytest.mark.asyncio
+async def test_drafts_are_cleaned_but_tagged_notes_are_not(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("[mode: Warm — x]\nאהבתי, גם אני. נדבר מחר."), text_response("✋ Let it go: no interest. Dry, short.")])
+    company, personal = (await _users(application))["gil"]
+    first = (await _assist(client, personal)).json()
+    assert first["reply"] == "אהבתי גם אני נדבר מחר"
+    assert (await client.get("/staff/drafts", headers=company)).json()[0]["draft_text"] == "אהבתי גם אני נדבר מחר"
+    second = (await _assist(client, personal, text="חחח")).json()
+    assert second["reply"] == "✋ Let it go: no interest. Dry, short"
