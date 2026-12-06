@@ -403,6 +403,9 @@ class Draft(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
     # Why the automation could not send it, while the status is "not_sent" or "check".
     failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # How the coach read the moment (Genuine, Playful, Warm, Close or Calm), and why.
+    mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    mode_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

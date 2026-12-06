@@ -13,6 +13,8 @@ interface Draft {
   kind: "reply" | "opener" | "your_move" | "her_move" | "let_go";
   status: "pending" | "not_sent" | "check";
   failure_reason: string;
+  mode: string;
+  mode_reason: string;
 }
 
 interface Skipped {
@@ -23,6 +25,7 @@ interface Skipped {
   status: "skipped" | "adopt";
 }
 
+const MODES = ["Genuine", "Playful", "Warm", "Close", "Calm"];
 const PLATFORMS = ["Tinder", "OkCupid", "Bumble"];
 
 function platformName(host: string) {
@@ -36,6 +39,7 @@ export function DatingDrafts() {
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [skipped, setSkipped] = useState<Skipped[]>([]);
   const [error, setError] = useState("");
+  const [modes, setModes] = useState<Record<string, string>>({});
 
   function load() {
     api<Draft[]>("/staff/drafts").then(setRows).catch((reason: Error) => setError(reason.message));
@@ -51,6 +55,13 @@ export function DatingDrafts() {
   function decide(id: string, path: "approve" | "skip" | "end" | "retry", body?: unknown) {
     setError("");
     return api(`/staff/drafts/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined }).then(load);
+  }
+
+  function another(id: string, mode: string) {
+    setError("");
+    return api(`/staff/drafts/${id}/regenerate`, { method: "POST", body: JSON.stringify({ mode }) })
+      .then(() => setEdits((current) => ({ ...current, [id]: "" })))
+      .then(load);
   }
 
   function adopt(id: string) {
@@ -98,6 +109,7 @@ export function DatingDrafts() {
                       </>
                     ) : sendable ? (
                       <>
+                        {row.mode ? <p><span className="pill">{row.mode}</span> <span dir="auto">{row.mode_reason}</span></p> : null}
                         <label>{t("draft")}
                           <textarea id={`draft-${row.id}`} dir="auto" rows={3} value={text} onChange={(event) => setEdits((current) => ({ ...current, [row.id]: event.target.value }))} />
                         </label>
@@ -109,6 +121,12 @@ export function DatingDrafts() {
                         <div className="row">
                           <ActionButton success={t("approvedDone")} disabled={!text.trim()} action={() => decide(row.id, "approve", { draft_text: text })}>{t("approveSend")}</ActionButton>
                           <ActionButton className="ghost" success={t("done")} action={() => decide(row.id, "skip")}>{t("skip")}</ActionButton>
+                        </div>
+                        <div className="row">
+                          <select value={modes[row.id] || "Genuine"} onChange={(event) => setModes((current) => ({ ...current, [row.id]: event.target.value }))}>
+                            {MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                          </select>
+                          <ActionButton className="ghost" success={t("done")} action={() => another(row.id, modes[row.id] || "Genuine")}>{t("anotherDraft")}</ActionButton>
                         </div>
                       </>
                     ) : (

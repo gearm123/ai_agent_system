@@ -1,0 +1,76 @@
+"""The coach reads the moment, records the mode with each draft, and the core playbook stays as written."""
+
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+
+from app.agents.configurations import DATING_COACH
+from app.db.models import Draft
+from tests.fakes import FakeGemini, text_response
+from tests.test_drafts import _users
+
+CORE_SHA256 = "90c1d31ac3661dd23267fb7d46be71e67978e8b1ecffe3bc6f0b8ac9393cb446"
+THREAD = "tinder.com/chat/9"
+
+
+def test_the_core_playbook_is_unchanged_and_ranks_above_the_guidelines_and_modes():
+    text = DATING_COACH["instructions"].replace("\r\n", "\n")
+    start = text.index("PLAYBOOK — how the user")
+    end_mark = "An owner's playbook, when one is given, takes priority over this one."
+    core = text[start:text.index(end_mark) + len(end_mark)]
+    assert hashlib.sha256(core.encode()).hexdigest() == CORE_SHA256
+    assert text.index("CORE PLAYBOOK") < start < text.index("WORKING GUIDELINES") < text.index("MODES —")
+    assert "never override it" in text and "the mode never changes who he is" in text
+
+
+async def _assist(client, headers, **extra):
+    return await client.post("/assist", headers=headers, json={"thread_key": THREAD, "create_draft": True, "text": "היי", **extra})
+
+
+@pytest.mark.asyncio
+async def test_the_mode_is_stored_with_the_draft_and_the_reply_has_no_mode_line(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("[mode: Warm — she is flirty]\nאהבתי, גם אני")])
+    company, personal = (await _users(application))["gil"]
+    answer = (await _assist(client, personal)).json()
+    assert answer["reply"] == "אהבתי, גם אני" and answer["mode"] == "Warm" and answer["mode_reason"] == "she is flirty"
+    shown = (await client.get("/staff/drafts", headers=company)).json()
+    assert [(row["draft_text"], row["mode"], row["mode_reason"]) for row in shown] == [("אהבתי, גם אני", "Warm", "she is flirty")]
+    async with application.state.session_factory() as session:
+        assert (await session.get(Draft, answer["draft_id"])).mode == "Warm"
+
+
+@pytest.mark.asyncio
+async def test_two_playful_replies_in_a_row_are_not_allowed(api):
+    client, application = api
+    gemini = FakeGemini([
+        text_response("[mode: Playful — she joked]\nחחח קטלת"),
+        text_response("[mode: Playful — again]\nעוד בדיחה"),
+        text_response("[mode: Genuine — answer her]\nנשמע טוב, מה את עושה בסופ\"ש?"),
+    ])
+    application.state.gemini = gemini
+    company, personal = (await _users(application))["gil"]
+    assert (await _assist(client, personal)).json()["mode"] == "Playful"
+    second = (await _assist(client, personal, text="חחח")).json()
+    assert second["mode"] == "Genuine" and second["reply"].startswith("נשמע טוב")
+    assert len(gemini.calls) == 3 and "must not be" in str(gemini.calls[1]) and "Required mode for this reply: Genuine" in str(gemini.calls[2])
+
+
+@pytest.mark.asyncio
+async def test_another_draft_can_be_written_in_a_chosen_mode(api):
+    client, application = api
+    application.state.gemini = FakeGemini([
+        text_response("[mode: Playful — joke]\nחחח"),
+        text_response("[mode: Calm — dry]\nטוב, שיהיה לך ערב נעים"),
+    ])
+    company, personal = (await _users(application))["gil"]
+    draft = (await _assist(client, personal)).json()["draft_id"]
+    again = await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Calm"})
+    assert again.status_code == 200
+    assert (again.json()["id"], again.json()["draft_text"], again.json()["mode"], again.json()["status"]) == (draft, "טוב, שיהיה לך ערב נעים", "Calm", "pending")
+    assert "Required mode for this reply: Calm" in str(application.state.gemini.calls[1])
+    assert (await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Nope"})).status_code == 422
+    await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": "x"})
+    assert (await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Calm"})).status_code == 409

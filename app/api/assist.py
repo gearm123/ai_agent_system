@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.drafts import AGENT, ThreadMessage, delete_card, kind_of, queue_draft, reopen_if_she_wrote, thread_title
+from app.api.drafts import AGENT, Mode, _payload, ThreadMessage, _staff, delete_card, kind_of, queue_draft, reopen_if_she_wrote, split_mode, thread_title
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
 from app.core.match_thread import briefing, merge, stamp, strip_contacts, without_contacts
@@ -24,6 +24,7 @@ from app.tools.input_documents import IMAGE_MAX_BYTES
 
 staff_router = APIRouter(prefix="/staff/access-keys", dependencies=[Depends(identify)])
 router = APIRouter()
+drafts_router = APIRouter(prefix="/staff/drafts", dependencies=[Depends(identify)])
 
 
 async def _own_keys(session: AsyncSession, actor: Actor) -> list[CompanyKey]:
@@ -81,6 +82,80 @@ class AssistIn(BaseModel):
     messages: list[ThreadMessage] | None = Field(default=None, max_length=1000)
     # Her profile is being shared: nothing about the chat is asked, and the answer says if her card was saved.
     profile: bool = False
+    # Write this draft in this mode.
+    mode: Mode | None = None
+
+
+async def _last_mode(session: AsyncSession, conversation_id: str) -> str | None:
+    """The mode of the coach's latest reply in this chat."""
+    for message in reversed(await list_messages(session, conversation_id)):
+        if message.role == "model" and message.type == "text":
+            return split_mode(str((message.content or {}).get("text", "")))[0]
+    return None
+
+
+async def _write(request: Request, session: AsyncSession, agent, customer_id: str, user_id: str, conversation_id: str,
+                 message: str, documents: list, required: str | None, previous: str | None):
+    """Run the coach. Two Playful replies in a row are not allowed: one is asked again in Genuine mode."""
+    asked = required
+    for attempt in range(2):
+        text = message
+        if asked:
+            text += f"\n\nRequired mode for this reply: {asked}."
+        elif previous == "Playful":
+            text += "\n\nYour previous reply was Playful, so this one must not be."
+        result = await run_agent(
+            session=session,
+            agent=agent,
+            settings=request.app.state.settings,
+            registry=request.app.state.registry,
+            gemini=request.app.state.gemini,
+            agents=request.app.state.agents,
+            customer_id=customer_id,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            message=text,
+            task=None,
+            documents=documents,
+            context={},
+            trigger="chat",
+        )
+        mode, reason, reply = split_mode(result.reply)
+        if not (mode == "Playful" and previous == "Playful" and not required and attempt == 0 and result.status == "completed"):
+            return result, mode, reason, reply
+        asked, previous = "Genuine", None
+    return result, mode, reason, reply
+
+
+class RegenerateIn(BaseModel):
+    mode: Mode
+
+
+@drafts_router.post("/{draft_id}/regenerate")
+async def regenerate(draft_id: str, body: RegenerateIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Another draft for a pending one, written in the mode asked for. It replaces the pending text."""
+    actor = await _staff(request, session)
+    row = await session.get(Draft, draft_id)
+    if row is None or row.company_id != actor.customer_id or row.user_id != actor.user_id:
+        raise HTTPException(status_code=404, detail="Draft not found.")
+    if row.status != "pending" or row.kind not in ("reply", "opener"):
+        raise HTTPException(status_code=409, detail=f"This draft is {row.status}.")
+    conversation = await session.get(Conversation, row.conversation_id)
+    agent = request.app.state.agents.get(AGENT)
+    if conversation is None or agent is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    message = f"Platform: {row.platform}\nSuggest another {'opener' if row.kind == 'opener' else 'reply'}, clearly different from this draft: {row.draft_text[:1000]}"
+    if conversation.match_thread:
+        message += f"\n\n{briefing(conversation.match_thread)}"
+    message += f"\n\nThread: {row.thread_key}"
+    result, mode, reason, reply = await _write(request, session, agent, actor.customer_id, actor.user_id, conversation.id, message, [], body.mode, None)
+    kind = kind_of(reply, row.kind == "opener") if result.status == "completed" else None
+    await session.refresh(row)
+    if not kind or row.status != "pending":
+        raise HTTPException(status_code=409, detail="The coach made no new draft.")
+    row.draft_text, row.kind, row.mode, row.mode_reason = reply.strip(), kind, mode or body.mode, reason or None
+    await session.commit()
+    return _payload(row)
 
 
 def _image(data: str) -> list[dict]:
@@ -181,33 +256,22 @@ async def assist(
     queue = body.create_draft and body.agent == AGENT
     first = queue and not await list_messages(session, conversation.id)
     saved_before = await _card_saved_at(session, customer_id, user_id, body.thread_key) if body.profile else None
-    result = await run_agent(
-        session=session,
-        agent=agent,
-        settings=request.app.state.settings,
-        registry=request.app.state.registry,
-        gemini=request.app.state.gemini,
-        agents=request.app.state.agents,
-        customer_id=customer_id,
-        conversation_id=conversation.id,
-        user_id=user_id,
-        message=message,
-        task=None,
-        documents=documents,
-        context={},
-        trigger="chat",
-    )
+    required = body.mode if body.agent == AGENT else None
+    previous = await _last_mode(session, conversation.id) if body.agent == AGENT else None
+    result, mode, reason, reply = await _write(request, session, agent, customer_id, user_id, conversation.id, message, documents, required, previous)
     await session.refresh(conversation)
     if conversation.match_status == "closed":
         # Closed while the coach was writing: drop the reply and any card it saved.
         await delete_card(session, customer_id, user_id, body.thread_key)
         await session.commit()
         raise HTTPException(status_code=409, detail="This match is closed.")
-    answer = {"conversation_id": result.conversation_id, "reply": result.reply, "thread_messages": len(record)}
+    answer = {"conversation_id": result.conversation_id, "reply": reply, "thread_messages": len(record)}
+    if mode:
+        answer.update(mode=mode, mode_reason=reason)
     if body.profile:
         saved = await _card_saved_at(session, customer_id, user_id, body.thread_key)
         answer["card_saved"] = saved is not None and saved != saved_before
-    kind = kind_of(result.reply, first) if queue and result.status == "completed" else None
+    kind = kind_of(reply, first) if queue and result.status == "completed" else None
     if kind:
         draft = Draft(
             company_id=customer_id,
@@ -217,8 +281,10 @@ async def assist(
             platform=host[:200],
             her_name=body.her_name.strip(),
             her_last_messages=strip_contacts(body.text or "" if body.her_last_messages is None else body.her_last_messages),
-            draft_text=result.reply.strip(),
+            draft_text=reply.strip(),
             kind=kind,
+            mode=mode,
+            mode_reason=reason or None,
         )
         await queue_draft(session, Actor(customer_id, user_id), conversation, draft)
         answer["draft_id"] = draft.id

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -27,6 +28,10 @@ CloseReason = Literal["escalated", "let_go", "ended_by_user", "unmatched", "no_r
 # Dismissing one of these drafts ends the match.
 CLOSES = {"your_move": "escalated", "let_go": "let_go"}
 
+Mode = Literal["Genuine", "Playful", "Warm", "Close", "Calm"]
+MODES = ("Genuine", "Playful", "Warm", "Close", "Calm")
+_MODE_LINE = re.compile(r"^\s*\[mode:\s*(" + "|".join(MODES) + r")\s*(?:[—–:|-]\s*(.*?))?\s*\]\s*", re.I)
+
 PLATFORMS = ("Tinder", "OkCupid", "Bumble")
 
 router = APIRouter(prefix="/drafts", dependencies=[Depends(identify)])
@@ -44,6 +49,14 @@ def thread_title(thread_key: str, her_name: str) -> str | None:
         return None
     suffix = f" · {platform}"
     return f"{her_name.strip()[:200 - len(suffix)]}{suffix}"
+
+
+def split_mode(reply: str) -> tuple[str | None, str, str]:
+    """(mode, reason, reply without its mode line). The coach starts each reply with that line."""
+    found = _MODE_LINE.match(reply)
+    if not found:
+        return None, "", reply
+    return found.group(1).capitalize(), (found.group(2) or "").strip()[:500], reply[found.end():]
 
 
 def kind_of(reply: str, first: bool) -> str | None:
@@ -73,6 +86,8 @@ def _payload(row: Draft) -> dict:
         "kind": row.kind,
         "status": row.status,
         "failure_reason": row.failure_reason or "",
+        "mode": row.mode or "",
+        "mode_reason": row.mode_reason or "",
         "created_at": row.created_at.isoformat() if row.created_at else "",
         "updated_at": row.updated_at.isoformat() if row.updated_at else "",
     }
