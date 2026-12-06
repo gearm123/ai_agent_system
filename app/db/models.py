@@ -406,6 +406,9 @@ class Draft(Base):
     # How the coach read the moment (Genuine, Playful, Warm, Close or Calm), and why.
     mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
     mode_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The text on screen when the user approved, and its SHA-256. The automation sends only a draft that still matches.
+    approved_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approved_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

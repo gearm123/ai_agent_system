@@ -11,7 +11,8 @@ interface Draft {
   her_last_messages: string;
   draft_text: string;
   kind: "reply" | "opener" | "your_move" | "her_move" | "let_go";
-  status: "pending" | "not_sent" | "check";
+  status: "pending" | "approved" | "sending" | "not_sent" | "check";
+  approved_text: string | null;
   failure_reason: string;
   mode: string;
   mode_reason: string;
@@ -27,6 +28,11 @@ interface Skipped {
 
 const MODES = ["Genuine", "Playful", "Warm", "Close", "Calm"];
 const PLATFORMS = ["Tinder", "OkCupid", "Bumble"];
+
+// What the runner types: line breaks and repeated spaces become single spaces.
+function oneLine(text: string) {
+  return text.trim().split(/\s+/).join(" ");
+}
 
 function platformName(host: string) {
   const labels = host.toLowerCase().split(".");
@@ -52,7 +58,7 @@ export function DatingDrafts() {
     return () => window.clearInterval(timer);
   }, []);
 
-  function decide(id: string, path: "approve" | "skip" | "end" | "retry", body?: unknown) {
+  function decide(id: string, path: "approve" | "skip" | "end" | "retry" | "edit", body?: unknown) {
     setError("");
     return api(`/staff/drafts/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined }).then(load);
   }
@@ -60,7 +66,7 @@ export function DatingDrafts() {
   function another(id: string, mode: string) {
     setError("");
     return api(`/staff/drafts/${id}/regenerate`, { method: "POST", body: JSON.stringify({ mode }) })
-      .then(() => setEdits((current) => ({ ...current, [id]: "" })))
+      .then(() => setEdits(({ [id]: _dropped, ...rest }) => rest))
       .then(load);
   }
 
@@ -98,7 +104,18 @@ export function DatingDrafts() {
                         <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>{row.her_last_messages}</p>
                       </>
                     ) : null}
-                    {row.status === "not_sent" || row.status === "check" ? (
+                    {row.status === "approved" || row.status === "sending" ? (
+                      <>
+                        <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>
+                          {row.status === "sending" ? t("sendingNow") : t("approvedWillSend")}: {row.approved_text ?? row.draft_text}
+                        </p>
+                        {row.status === "approved" ? (
+                          <div className="row">
+                            <ActionButton className="ghost" success={t("done")} action={() => decide(row.id, "edit", { draft_text: row.draft_text })}>{t("editWithdraw")}</ActionButton>
+                          </div>
+                        ) : null}
+                      </>
+                    ) : row.status === "not_sent" || row.status === "check" ? (
                       <>
                         <p className="error" dir="auto">{t(row.status === "check" ? "checkChat" : "notSent")}: {row.failure_reason}</p>
                         <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>{row.draft_text}</p>
@@ -118,6 +135,7 @@ export function DatingDrafts() {
                           setEdits((current) => ({ ...current, [row.id]: "" }));
                           document.getElementById(`draft-${row.id}`)?.focus();
                         }}>{t("writeOwn")}</a>
+                        <p dir="auto" style={{ whiteSpace: "pre-wrap" }}>{t("willSend")}: {oneLine(text)}</p>
                         <div className="row">
                           <ActionButton success={t("approvedDone")} disabled={!text.trim()} action={() => decide(row.id, "approve", { draft_text: text })}>{t("approveSend")}</ActionButton>
                           <ActionButton className="ghost" success={t("done")} action={() => decide(row.id, "skip")}>{t("skip")}</ActionButton>

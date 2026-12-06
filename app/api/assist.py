@@ -138,7 +138,7 @@ async def regenerate(draft_id: str, body: RegenerateIn, request: Request, sessio
     row = await session.get(Draft, draft_id)
     if row is None or row.company_id != actor.customer_id or row.user_id != actor.user_id:
         raise HTTPException(status_code=404, detail="Draft not found.")
-    if row.status != "pending" or row.kind not in ("reply", "opener"):
+    if row.status not in ("pending", "approved") or row.kind not in ("reply", "opener"):
         raise HTTPException(status_code=409, detail=f"This draft is {row.status}.")
     conversation = await session.get(Conversation, row.conversation_id)
     agent = request.app.state.agents.get(AGENT)
@@ -151,8 +151,10 @@ async def regenerate(draft_id: str, body: RegenerateIn, request: Request, sessio
     result, mode, reason, reply = await _write(request, session, agent, actor.customer_id, actor.user_id, conversation.id, message, [], body.mode, None)
     kind = kind_of(reply, row.kind == "opener") if result.status == "completed" else None
     await session.refresh(row)
-    if not kind or row.status != "pending":
+    if not kind or row.status not in ("pending", "approved"):
         raise HTTPException(status_code=409, detail="The coach made no new draft.")
+    # A new text is never covered by an earlier approval.
+    row.status, row.approved_text, row.approved_hash = "pending", None, None
     row.draft_text, row.kind, row.mode, row.mode_reason = reply.strip(), kind, mode or body.mode, reason or None
     await session.commit()
     return _payload(row)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Literal
 
@@ -86,6 +87,8 @@ def _payload(row: Draft) -> dict:
         "kind": row.kind,
         "status": row.status,
         "failure_reason": row.failure_reason or "",
+        "approved_text": row.approved_text,
+        "approved_hash": row.approved_hash,
         "mode": row.mode or "",
         "mode_reason": row.mode_reason or "",
         "created_at": row.created_at.isoformat() if row.created_at else "",
@@ -114,6 +117,11 @@ async def _move(session: AsyncSession, actor: Actor, draft_id: str, allowed: tup
         row.draft_text = text
     row.status = status
     row.failure_reason = reason
+    if status == "approved":
+        row.approved_text = row.draft_text
+        row.approved_hash = hashlib.sha256(row.draft_text.encode("utf-8")).hexdigest()
+    elif status == "pending":
+        row.approved_text = row.approved_hash = None
     await session.commit()
     return _payload(row)
 
@@ -304,7 +312,7 @@ class ApproveIn(BaseModel):
 
 @staff_router.get("")
 async def staff_pending(request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
-    return await _rows(session, await _staff(request, session), "pending", "not_sent", "check")
+    return await _rows(session, await _staff(request, session), "pending", "approved", "sending", "not_sent", "check")
 
 
 @staff_router.post("/{draft_id}/approve")
@@ -313,6 +321,15 @@ async def staff_approve(draft_id: str, body: ApproveIn, request: Request, sessio
     if not text:
         raise HTTPException(status_code=400, detail="The message is empty.")
     return await _move(session, await _staff(request, session), draft_id, ("pending",), "approved", text)
+
+
+@staff_router.post("/{draft_id}/edit")
+async def staff_edit(draft_id: str, body: ApproveIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Change the text. An approved draft goes back to pending and must be approved again. One being sent cannot change."""
+    text = body.draft_text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="The message is empty.")
+    return await _move(session, await _staff(request, session), draft_id, ("pending", "approved", "not_sent", "check"), "pending", text)
 
 
 @staff_router.post("/{draft_id}/retry")

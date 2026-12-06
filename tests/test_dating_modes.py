@@ -74,3 +74,42 @@ async def test_another_draft_can_be_written_in_a_chosen_mode(api):
     assert (await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Nope"})).status_code == 422
     await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": "x"})
     assert (await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Calm"})).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_the_runner_gets_exactly_the_text_that_was_approved(api):
+    client, application = api
+    application.state.gemini = FakeGemini([
+        text_response("[mode: Playful — joke]\nהטקסט הישן"),
+        text_response("[mode: Calm — dry]\nהטקסט החדש"),
+    ])
+    company, personal = (await _users(application))["gil"]
+    draft = (await _assist(client, personal)).json()["draft_id"]
+    new = (await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Calm"})).json()
+    assert new["draft_text"] == "הטקסט החדש"
+    approved = (await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": new["draft_text"]})).json()
+    digest = hashlib.sha256("הטקסט החדש".encode()).hexdigest()
+    assert (approved["approved_text"], approved["approved_hash"]) == ("הטקסט החדש", digest)
+    listed = (await client.get("/drafts?status=approved", headers=personal)).json()
+    assert [(d["draft_text"], d["approved_text"], d["approved_hash"]) for d in listed] == [("הטקסט החדש", "הטקסט החדש", digest)]
+    claimed = (await client.post(f"/drafts/{draft}/claim", headers=personal)).json()
+    assert (claimed["status"], claimed["draft_text"], claimed["approved_hash"]) == ("sending", "הטקסט החדש", digest)
+    assert (await client.post(f"/staff/drafts/{draft}/edit", headers=company, json={"draft_text": "אחר"})).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_an_edit_or_a_new_draft_after_approval_needs_approval_again(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("[mode: Genuine — x]\nאחד"), text_response("[mode: Warm — y]\nשלוש")])
+    company, personal = (await _users(application))["gil"]
+    draft = (await _assist(client, personal)).json()["draft_id"]
+    await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": "שניים"})
+    edited = (await client.post(f"/staff/drafts/{draft}/edit", headers=company, json={"draft_text": "שניים ועוד"})).json()
+    assert (edited["status"], edited["draft_text"], edited["approved_hash"]) == ("pending", "שניים ועוד", None)
+    assert (await client.get("/drafts?status=approved", headers=personal)).json() == []
+    assert (await client.post(f"/drafts/{draft}/claim", headers=personal)).status_code == 409
+
+    await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": "שניים ועוד"})
+    again = (await client.post(f"/staff/drafts/{draft}/regenerate", headers=company, json={"mode": "Warm"})).json()
+    assert (again["status"], again["draft_text"], again["approved_text"]) == ("pending", "שלוש", None)
+    assert (await client.get("/drafts?status=approved", headers=personal)).json() == []
