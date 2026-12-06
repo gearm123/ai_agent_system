@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.staff_app import _allowed_agent, _ready
-from app.core.match_thread import rebuild, stamp, unanswered
+from app.core.match_thread import rebuild, stamp, strip_contacts, unanswered, without_contacts
 from app.db.models import Conversation, Draft, MemoryNote, SkippedChat, User, utcnow
 from app.db.repositories import create_conversation, customer_agent_names
 from app.deps import Actor, allow_personal_key, get_session, identify, require_actor
@@ -373,7 +373,7 @@ async def replace_thread(thread_key: str, body: ThreadIn, request: Request, sess
         reopen_if_she_wrote(conversation, body.messages)
         if conversation.match_status == "closed":
             raise HTTPException(status_code=409, detail="This match is closed.")
-    conversation.match_thread = rebuild(conversation.match_thread or [], [message.model_dump() for message in body.messages])
+    conversation.match_thread = rebuild(conversation.match_thread or [], without_contacts([message.model_dump() for message in body.messages]))
     await session.commit()
     return {"thread_messages": len(conversation.match_thread)}
 
@@ -390,7 +390,7 @@ async def record_sent(thread_key: str, body: SentIn, request: Request, session: 
     conversation = await _match(session, actor, thread_key)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Match not found.")
-    conversation.match_thread = [*(conversation.match_thread or []), *stamp([{"mine": True, "text": body.text}])]
+    conversation.match_thread = [*(conversation.match_thread or []), *stamp([{"mine": True, "text": strip_contacts(body.text)}])]
     await session.commit()
     return {"thread_messages": len(conversation.match_thread)}
 

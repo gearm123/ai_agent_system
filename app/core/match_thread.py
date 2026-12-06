@@ -2,10 +2,37 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
 RECORD_LIMIT = 19_000
+REMOVED = "[contact removed]"
+_APPS = "instagram|insta|ig|snapchat|snap|telegram|tiktok|facebook|fb|whatsapp|kik|discord|אינסטגרם|אינסטה|טלגרם|סנאפצ'ט|סנאפ|טיקטוק|פייסבוק|וואטסאפ|ווטסאפ"
+_CONTACTS = [
+    (re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", re.A), REMOVED),
+    (re.compile(r"\b(https?://|www\.)\S+", re.A | re.I), REMOVED),
+    (re.compile(r"\b([\w-]+\.)+(com|net|org|il|me|io|app|ly|ee|gg|tv|info|link)\b(/\S*)?", re.A | re.I), REMOVED),
+    (re.compile(r"@\s?[\w.]{2,}", re.A), REMOVED),
+    (re.compile(r"\+?\(?\d(?:[ \t\u00a0\u200e\u200f()./\u2010-\u2015-]{0,3}\d){6,}", re.A), REMOVED),
+    # "ig: name", "snap - name", "my insta is name"
+    (re.compile(rf"(?<![^\W\d_])({_APPS})(\s*[:=\-–]\s*|\s+is\s+)[A-Za-z0-9][A-Za-z0-9_.]{{2,}}", re.I), rf"\1\2{REMOVED}"),
+    # "insta dana.c", and bare handles such as dana_c or dana92
+    (re.compile(rf"(?<![^\W\d_])({_APPS})(\s+)(?=[A-Za-z0-9_.]*[_.\d])[A-Za-z0-9][A-Za-z0-9_.]{{2,}}", re.I), rf"\1\2{REMOVED}"),
+    (re.compile(r"\b(?=[\w.]*[A-Za-z])(?:[A-Za-z0-9.]*_[\w.]*|[A-Za-z][A-Za-z.]{2,}\d{2,}[\w.]*)", re.A), REMOVED),
+]
+
+
+def strip_contacts(text: str) -> str:
+    """Phone numbers, emails, links and social handles are never stored. Better to remove too much.
+    The same rule as the browser extension's."""
+    for pattern, replacement in _CONTACTS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def without_contacts(messages: list[dict]) -> list[dict]:
+    return [{**message, "text": strip_contacts(message["text"])} for message in messages]
 
 
 def _key(message: dict) -> tuple[bool, str]:

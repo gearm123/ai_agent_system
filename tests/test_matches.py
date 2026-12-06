@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from app.db.models import Conversation, Draft, MemoryNote
+from app.db.models import Conversation, Draft, MemoryNote, Message
 from app.db.repositories import create_note
 from tests.fakes import FakeGemini, text_response
 from tests.test_drafts import _users
@@ -105,3 +105,33 @@ async def test_a_match_closed_before_anything_was_saved_stays_closed(api):
     reopened = await client.post(url.replace("/close", "/reopen"), headers=personal, json={})
     assert reopened.json()["status"] == "active"
 
+
+
+@pytest.mark.asyncio
+async def test_an_imported_chat_keeps_its_order_once_and_never_stores_contacts(api):
+    client, application = api
+    application.state.gemini = FakeGemini([text_response("בכיף")])
+    _, personal = (await _users(application))["gil"]
+    thread = "tinder.com/app/messages/ab12"
+    chat = [
+        {"mine": True, "text": "היי"},
+        {"mine": False, "text": "054-492-7712 או dana_c"},
+        {"mine": False, "text": "www.example.com ו a@b.com"},
+    ]
+    for _ in range(2):
+        done = await client.post(f"/matches/{thread}/thread", headers=personal, json={"messages": chat, "her_name": "Chen"})
+        assert done.json() == {"thread_messages": 3}
+    said = "\n".join(m["text"] for m in chat[1:])
+    draft = (await client.post("/assist", headers=personal, json={
+        "thread_key": thread, "create_draft": True, "text": f"Her: {said}", "her_last_messages": said,
+    })).json()
+
+    async with application.state.session_factory() as session:
+        record = (await session.get(Conversation, draft["conversation_id"])).match_thread
+        row = await session.get(Draft, draft["draft_id"])
+        history = (await session.execute(select(Message.content).where(Message.conversation_id == draft["conversation_id"]))).scalars().all()
+    assert [m["mine"] for m in record] == [True, False, False]
+    kept = f"{record} {row.her_last_messages} {history}"
+    for secret in ("492", "dana_c", "example.com", "a@b.com"):
+        assert secret not in kept
+    assert "[contact removed]" in row.her_last_messages

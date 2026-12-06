@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.drafts import AGENT, ThreadMessage, delete_card, kind_of, queue_draft, reopen_if_she_wrote, thread_title
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
-from app.core.match_thread import briefing, merge, stamp
+from app.core.match_thread import briefing, merge, stamp, strip_contacts, without_contacts
 from app.core.runner import run_agent
 from app.db.models import CompanyKey, Conversation, Draft, MemoryNote, User
 from app.db.repositories import create_conversation, customer_agent_names, list_messages
@@ -163,11 +163,12 @@ async def assist(
         await session.commit()
     message = body.request.strip() or "Suggest a reply"
     if (body.text or "").strip():
-        message = f"{message}\n\n{body.text.strip()}"
+        text = body.text.strip()
+        message = f"{message}\n\n{strip_contacts(text) if body.agent == AGENT else text}"
     record = conversation.match_thread or []
     if body.agent == AGENT:
         if body.messages is not None:
-            record = stamp(merge(record, [m.model_dump() for m in body.messages]))
+            record = stamp(merge(record, without_contacts([m.model_dump() for m in body.messages])))
             if record != (conversation.match_thread or []):
                 conversation.match_thread = record
                 await session.commit()
@@ -215,7 +216,7 @@ async def assist(
             thread_key=body.thread_key,
             platform=host[:200],
             her_name=body.her_name.strip(),
-            her_last_messages=body.text or "" if body.her_last_messages is None else body.her_last_messages,
+            her_last_messages=strip_contacts(body.text or "" if body.her_last_messages is None else body.her_last_messages),
             draft_text=result.reply.strip(),
             kind=kind,
         )
