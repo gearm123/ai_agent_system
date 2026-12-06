@@ -73,7 +73,7 @@ from app.db.repositories import (
 from app.deps import get_session, identify, require_actor
 from app.knowledge import records
 from app.knowledge.records import Catalog
-from app.knowledge.access import DATA_SOURCES, SOURCE_LABELS, effective_sources
+from app.knowledge.access import DATA_SOURCES, PLANNED_SOURCES, SOURCE_LABELS, effective_sources
 from app.oauth.flow import PLATFORM_SOURCES, consent_url, sign_state, sources_for
 from app.tools.email_tools import gmail_can_send
 from app.queue.jobs import EXECUTE_APPROVAL, enqueue
@@ -1452,6 +1452,20 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
         if name in hints and entry["status"] not in ("pending", "running"):
             entry.update(status="not_set_up", error=localized(request, hints[name]))
         sources.append(entry)
+    for name in PLANNED_SOURCES:
+        sources.append(
+            {
+                "source": name,
+                "label": SOURCE_LABELS[name],
+                "enabled": False,
+                "status": "not_set_up",
+                "items": 0,
+                "processed": 0,
+                "failed": 0,
+                "error": localized(request, "Not set up yet"),
+                "finished_at": "",
+            }
+        )
     connections = []
     for platform in ("google", "microsoft"):
         row = stored.get(platform)

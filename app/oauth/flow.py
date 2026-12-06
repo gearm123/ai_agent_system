@@ -28,9 +28,20 @@ GOOGLE_SOURCES = {
     "google_calendar": "https://www.googleapis.com/auth/calendar.readonly",
 }
 MICROSOFT_SOURCES = {
-    "outlook_mail": "Mail.Read",
-    "outlook_calendar": "Calendars.Read",
+    "outlook_mail": ("Mail.ReadWrite", "Mail.Send"),
+    "outlook_calendar": "Calendars.ReadWrite",
 }
+# One consent covers everything Microsoft 365 will use, so a customer approves once. The file scopes
+# are requested before any file tool exists.
+MICROSOFT_SCOPES = (
+    "offline_access",
+    "User.Read",
+    "Mail.ReadWrite",
+    "Mail.Send",
+    "Calendars.ReadWrite",
+    "Files.ReadWrite.All",
+    "Sites.Read.All",
+)
 PLATFORM_SOURCES = {GOOGLE: GOOGLE_SOURCES, MICROSOFT: MICROSOFT_SOURCES}
 
 
@@ -177,7 +188,7 @@ def _scope_list(platform: str, sources: list[str], granted_scopes: str) -> list[
     if platform == GOOGLE:
         scopes = ["openid", "email", *scopes]
     else:
-        scopes = ["offline_access", "User.Read", *scopes]
+        scopes = [*MICROSOFT_SCOPES, *(scope for scope in scopes if scope not in MICROSOFT_SCOPES)]
     for scope in granted_scopes.split():
         if scope not in scopes:
             scopes.append(scope)

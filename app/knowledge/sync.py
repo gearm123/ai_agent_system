@@ -38,19 +38,11 @@ from app.knowledge.catalog import (
 from app.knowledge import records
 from app.knowledge.index import DOCUMENT_TASK, replace_item_chunks, split_chunks
 from app.knowledge.sanitize import clean, clean_text
+from app.connectors.file_text import file_text
 from app.connectors.google_drive import GoogleDriveClient
 from app.connectors.imap_smtp import MailClient
 from app.db.repositories import customer_source_names, website_page_limit
 from app.llm.gemini_client import GeminiClient
-from app.tools.documents import (
-    extract_csv,
-    extract_docx_text,
-    extract_pdf_text,
-    extract_spreadsheet,
-    extract_text_file,
-    notebook_text,
-)
-from app.tools.drive import _table_text
 from app.queue.jobs import SYNC_KNOWLEDGE
 from app.tools.site_crawl import Known, crawl
 
@@ -984,11 +976,19 @@ def _collect_outlook_mail(settings: Settings) -> list[dict]:
     client = GraphClient(settings)
     if not client.configured():
         raise RuntimeError("Outlook mail is not configured")
-    rows, _skip = client.messages("", None, None, None, MAIL_LIMIT, 0)
+    rows, _next = client.messages("", None, None, None, MAIL_LIMIT)
     items = []
     for row in rows:
         message = client.read_message(row["id"])
         text = message.get("body") or ""
+        if message.get("attachments"):
+            try:
+                found = client.attachment_texts(row["id"])
+            except Exception as exc:  # the message is still indexed without its attachments
+                logger.warning("Outlook attachments skipped for %s: %s", row["id"], type(exc).__name__)
+                found = []
+            for name, extracted in found:
+                text += f"\n\nAttachment: {name}\n{extracted}"
         items.append(
             {
                 "item_id": row["id"],
@@ -1009,7 +1009,7 @@ def _collect_outlook_calendar(settings: Settings) -> list[dict]:
     client = GraphClient(settings)
     if not client.configured():
         raise RuntimeError("Outlook calendar is not configured")
-    rows = client.events("", None, None, MAIL_LIMIT)
+    rows, _next = client.events("", None, None, MAIL_LIMIT)
     return [
         {
             "item_id": row["id"],
@@ -1037,26 +1037,7 @@ def _kind(name: str, mime: str) -> str:
     return ""
 
 
-def _file_text(name: str, mime: str, data: bytes) -> str:
-    lowered = name.lower()
-    if mime == "application/vnd.google-apps.document" or mime.startswith("text/"):
-        return extract_text_file(data)
-    if mime in {"application/vnd.google-apps.spreadsheet", "text/csv"} or lowered.endswith(".csv"):
-        return _table_text(extract_csv(data))
-    if lowered.endswith(".xlsx") or mime.endswith("spreadsheetml.sheet"):
-        return _table_text(extract_spreadsheet(data))
-    if lowered.endswith(".docx") or mime.endswith("wordprocessingml.document"):
-        return extract_docx_text(data)
-    if lowered.endswith(".ipynb") or mime in {"application/vnd.google.colaboratory", "application/x-ipynb+json"}:
-        parsed = notebook_text(data)
-        if parsed:
-            return parsed
-    if mime == "application/pdf" or lowered.endswith(".pdf"):
-        return extract_pdf_text(data)
-    try:
-        return extract_text_file(data)
-    except Exception:
-        return ""
+_file_text = file_text
 
 
 async def _hashes(session: AsyncSession, customer_id: str, source: str) -> dict[str, str]:

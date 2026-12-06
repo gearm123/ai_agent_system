@@ -1,4 +1,4 @@
-"""The link a customer opens to connect their own Google account, without signing in to the staff app.
+"""The link a customer opens to connect their own Google or Microsoft account, without signing in to the staff app.
 
 The URL is signed, names one company, expires, and works only while its id is the one stored for that
 company. Making the link, and the platform admin checks around it, keep our own accounts off a customer.
@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timezone
 from html import escape
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,21 +23,28 @@ from app.companies import seal_token
 from app.db.models import Customer, CustomerConfig, User
 from app.db.repositories import enable_customer_sources, save_connection
 from app.deps import get_session
-from app.oauth.flow import GOOGLE, PLATFORM_SOURCES, consent_url, exchange_code, sign_state
+from app.oauth.flow import GOOGLE, MICROSOFT, PLATFORM_SOURCES, PLATFORMS, consent_url, exchange_code, sign_state
 from app.staff.access import is_member
 from app.staff.sessions import SESSION_COOKIE, session_from_token
 
 router = APIRouter()
 LINK_DAYS = 7
-_KEY = "google_link"  # in CustomerConfig.onboarding
 
-TEXT = {
-    "title": ("Connect your Google account", "חיבור חשבון Google"),
-    "explain": (
-        "This connects Drive and Gmail for {name}. Sign in with the account that belongs to {name}.",
-        "החיבור מאפשר גישה ל-Drive ול-Gmail עבור {name}. התחברו עם החשבון ששייך ל-{name}.",
+PROVIDER = {GOOGLE: "Google", MICROSOFT: "Microsoft"}
+APPS = {
+    GOOGLE: ("Drive and Gmail", "ל-Drive ול-Gmail"),
+    MICROSOFT: (
+        "Outlook mail and calendar, and OneDrive and Excel files",
+        "לדואר וליומן של Outlook, ול-OneDrive ולקובצי Excel",
     ),
-    "go": ("Continue with Google", "המשך עם Google"),
+}
+TEXT = {
+    "title": ("Connect your {provider} account", "חיבור חשבון {provider}"),
+    "explain": (
+        "This connects {apps} for {name}. Sign in with the account that belongs to {name}.",
+        "החיבור מאפשר גישה {apps} עבור {name}. התחברו עם החשבון ששייך ל-{name}.",
+    ),
+    "go": ("Continue with {provider}", "המשך עם {provider}"),
     "done": ("Connected, thank you", "החיבור בוצע, תודה"),
     "close": ("You can close this page.", "אפשר לסגור את הדף."),
     "invalid": (
@@ -49,67 +56,77 @@ TEXT = {
         "אתם מחוברים כמנהלי הפלטפורמה. שלחו את הקישור ללקוח; אל תשתמשו בו בעצמכם.",
     ),
     "ours": (
-        "This Google account belongs to a platform admin, so it was not connected. Sign in with the customer's account.",
-        "חשבון Google הזה שייך למנהל הפלטפורמה ולכן לא חובר. התחברו עם החשבון של הלקוח.",
+        "This {provider} account belongs to a platform admin, so it was not connected. Sign in with the customer's account.",
+        "חשבון {provider} הזה שייך למנהל הפלטפורמה ולכן לא חובר. התחברו עם החשבון של הלקוח.",
     ),
-    "failed": ("Google was not connected. Open the link again to retry.", "Google לא חובר. פתחו שוב את הקישור כדי לנסות."),
+    "failed": (
+        "{provider} was not connected. Open the link again to retry.",
+        "{provider} לא חובר. פתחו שוב את הקישור כדי לנסות.",
+    ),
 }
 
 
-def _sign(secret: str, body: str) -> str:
-    return hmac.new(secret.encode(), f"google-link:{body}".encode(), hashlib.sha256).hexdigest()
+def _key(platform: str) -> str:
+    return f"{platform}_link"  # in CustomerConfig.onboarding: google_link, microsoft_link
 
 
-def _token(secret: str, company_id: str, link: dict) -> str:
+def _sign(secret: str, platform: str, body: str) -> str:
+    # The platform is part of what is signed, so a Google link never opens a Microsoft page.
+    return hmac.new(secret.encode(), f"{platform}-link:{body}".encode(), hashlib.sha256).hexdigest()
+
+
+def _token(secret: str, platform: str, company_id: str, link: dict) -> str:
     raw = json.dumps([company_id, link["id"], link["exp"]], separators=(",", ":")).encode().hex()
-    return f"{raw}.{_sign(secret, raw)}"
+    return f"{raw}.{_sign(secret, platform, raw)}"
 
 
-def _stored(config: CustomerConfig | None) -> dict | None:
-    """The company's link, while it has not expired or been revoked."""
-    link = ((config.onboarding if config else None) or {}).get(_KEY)
+def _stored(config: CustomerConfig | None, platform: str) -> dict | None:
+    """The company's link for this platform, while it has not expired or been revoked."""
+    link = ((config.onboarding if config else None) or {}).get(_key(platform))
     return link if link and link["exp"] > time.time() else None
 
 
-async def read_link(session: AsyncSession, secret: str, token: str) -> tuple[str, str] | None:
+async def read_link(session: AsyncSession, secret: str, token: str, platform: str = GOOGLE) -> tuple[str, str] | None:
     """The company and link id of a token that is signed by us, current and not revoked."""
     raw, _, digest = token.partition(".")
-    if not secret or not hmac.compare_digest(_sign(secret, raw).encode(), digest.encode()):
+    if platform not in PLATFORMS or not secret or not hmac.compare_digest(_sign(secret, platform, raw).encode(), digest.encode()):
         return None
     company_id, link_id, expires = json.loads(bytes.fromhex(raw))
-    link = _stored(await session.get(CustomerConfig, company_id))
+    link = _stored(await session.get(CustomerConfig, company_id), platform)
     if expires <= time.time() or link is None or link["id"] != link_id:
         return None
     return company_id, link_id
 
 
-def link_state(settings, config: CustomerConfig | None) -> dict:
-    link = _stored(config)
+def link_state(settings, config: CustomerConfig | None, platform: str = GOOGLE) -> dict:
+    link = _stored(config, platform)
     if link is None or not settings.api_key:
         return {"url": "", "expires_at": ""}
     base = (settings.public_base_url or "http://127.0.0.1:8000").rstrip("/")
     return {
-        "url": f"{base}/connect/google/{_token(settings.api_key, config.customer_id, link)}",
+        "url": f"{base}/connect/{platform}/{_token(settings.api_key, platform, config.customer_id, link)}",
         "expires_at": datetime.fromtimestamp(link["exp"], timezone.utc).isoformat(),
     }
 
 
-def set_link(config: CustomerConfig, keep: bool) -> None:
+def set_link(config: CustomerConfig, keep: bool, platform: str = GOOGLE) -> None:
     """Keep the current link or make one; keep=False revokes."""
     data = dict(config.onboarding or {})
     if not keep:
-        data.pop(_KEY, None)
-    elif _stored(config) is None:
-        data[_KEY] = {"id": secrets.token_urlsafe(18), "exp": int(time.time()) + LINK_DAYS * 86400}
+        data.pop(_key(platform), None)
+    elif _stored(config, platform) is None:
+        data[_key(platform)] = {"id": secrets.token_urlsafe(18), "exp": int(time.time()) + LINK_DAYS * 86400}
     config.onboarding = data
 
 
-def _page(request: Request, key: str, name: str = "", go: str = "", status: int = 200) -> HTMLResponse:
+def _page(
+    request: Request, key: str, name: str = "", go: str = "", status: int = 200, platform: str = GOOGLE
+) -> HTMLResponse:
     hebrew = request.headers.get("accept-language", "").strip().lower().startswith("he")
     at = 1 if hebrew else 0
 
     def say(item: str) -> str:
-        return escape(TEXT[item][at].format(name=name))
+        return escape(TEXT[item][at].format(name=name, provider=PROVIDER[platform], apps=APPS[platform][at]))
 
     if key == "explain":
         body = f'<h1>{say("title")}</h1><p>{say("explain")}</p><p><a href="{escape(go)}">{say("go")}</a></p>'
@@ -136,31 +153,39 @@ async def _platform_browser(request: Request, session: AsyncSession, company_id:
     return not await is_member(session, company_id, user.email if user else None)
 
 
-@router.get("/connect/google/{token}")
-async def open_link(token: str, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
-    found = await read_link(session, request.app.state.settings.api_key, token)
+def _platform_of(platform: str) -> str:
+    if platform not in PLATFORMS:
+        raise HTTPException(status_code=404, detail="Unknown platform.")
+    return platform
+
+
+@router.get("/connect/{platform}/{token}")
+async def open_link(platform: str, token: str, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
+    _platform_of(platform)
+    found = await read_link(session, request.app.state.settings.api_key, token, platform)
     if found is None:
-        return _page(request, "invalid", status=410)
+        return _page(request, "invalid", status=410, platform=platform)
     if await _platform_browser(request, session, found[0]):
-        return _page(request, "admin", status=403)
+        return _page(request, "admin", status=403, platform=platform)
     company = await session.get(Customer, found[0])
-    return _page(request, "explain", name=company.name, go=f"{token}/go")
+    return _page(request, "explain", name=company.name, go=f"{token}/go", platform=platform)
 
 
-@router.get("/connect/google/{token}/go")
-async def start_consent(token: str, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
+@router.get("/connect/{platform}/{token}/go")
+async def start_consent(platform: str, token: str, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
+    _platform_of(platform)
     settings = request.app.state.settings
-    found = await read_link(session, settings.api_key, token)
+    found = await read_link(session, settings.api_key, token, platform)
     if found is None:
-        return _page(request, "invalid", status=410)
+        return _page(request, "invalid", status=410, platform=platform)
     if await _platform_browser(request, session, found[0]):
-        return _page(request, "admin", status=403)
-    sources = list(PLATFORM_SOURCES[GOOGLE])
-    state = sign_state(settings.api_key, customer_id=found[0], platform=GOOGLE, sources=sources, link=token)
+        return _page(request, "admin", status=403, platform=platform)
+    sources = list(PLATFORM_SOURCES[platform])
+    state = sign_state(settings.api_key, customer_id=found[0], platform=platform, sources=sources, link=token)
     try:
-        url = consent_url(settings, GOOGLE, sources, state, choose_account=True)
+        url = consent_url(settings, platform, sources, state, choose_account=True)
     except ValueError:
-        return _page(request, "failed", status=400)
+        return _page(request, "failed", status=400, platform=platform)
     return RedirectResponse(url, status_code=302)
 
 
@@ -169,34 +194,37 @@ async def finish_link(
 ) -> HTMLResponse:
     """The consent screen came back for a customer's link. The connection goes to that company only."""
     settings = request.app.state.settings
-    found = await read_link(session, settings.api_key, str(payload["link"]))
-    if found is None or found[0] != payload["customer_id"]:
+    platform = str(payload.get("platform") or "")
+    if platform not in PLATFORMS:
         return _page(request, "invalid", status=410)
+    found = await read_link(session, settings.api_key, str(payload["link"]), platform)
+    if found is None or found[0] != payload["customer_id"]:
+        return _page(request, "invalid", status=410, platform=platform)
     if await _platform_browser(request, session, found[0]):
-        return _page(request, "admin", status=403)
+        return _page(request, "admin", status=403, platform=platform)
     if not code:
-        return _page(request, "failed", status=400)
+        return _page(request, "failed", status=400, platform=platform)
     try:
-        granted = await exchange_code(settings, GOOGLE, code)
+        granted = await exchange_code(settings, platform, code)
     except RuntimeError:
-        return _page(request, "failed", status=400)
+        return _page(request, "failed", status=400, platform=platform)
     email = (granted.account_email or "").strip().lower()
     if not granted.refresh_token or not email:  # an account we cannot name is never attached
-        return _page(request, "failed", status=400)
+        return _page(request, "failed", status=400, platform=platform)
     ours = await session.scalar(
         select(User.id).where(User.role == "platform_admin", func.lower(User.email) == email).limit(1)
     )
     if ours is not None and not await is_member(session, found[0], email):
-        return _page(request, "ours", status=403)
+        return _page(request, "ours", status=403, platform=platform)
     company_id = found[0]
-    set_link(await session.get(CustomerConfig, company_id), keep=False)  # one connection per link
+    set_link(await session.get(CustomerConfig, company_id), keep=False, platform=platform)  # one connection per link
     await save_connection(
         session,
         customer_id=company_id,
-        platform=GOOGLE,
+        platform=platform,
         refresh_token=seal_token(settings, granted.refresh_token),
         scopes=granted.scopes,
         account_email=granted.account_email,
     )
     await enable_customer_sources(session, company_id, list(payload.get("sources") or []))
-    return _page(request, "done")
+    return _page(request, "done", platform=platform)

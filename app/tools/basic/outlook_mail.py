@@ -7,7 +7,7 @@ import asyncio
 from app.connectors.mail_text import present_email_text
 from app.connectors.microsoft_graph import GraphClient, GraphNotConfigured
 from app.core.types import ToolContext
-from app.tools.basic.common import clamp, page_offset, public_item
+from app.tools.basic.common import clamp, public_item
 
 NOT_CONFIGURED = {
     "error": "Outlook mail is not configured. Set MICROSOFT_TENANT_ID, MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, and MICROSOFT_USER."
@@ -81,8 +81,8 @@ async def _messages(ctx, query, date_from, date_to, author, limit, cursor) -> di
     if not client.configured():
         return NOT_CONFIGURED
     try:
-        rows, next_skip = await asyncio.to_thread(
-            client.messages, query, author, date_from, date_to, limit, page_offset(cursor)
+        rows, next_cursor = await asyncio.to_thread(
+            client.messages, query, author, date_from, date_to, limit, cursor or None
         )
     except GraphNotConfigured as exc:
         return {"error": str(exc) or NOT_CONFIGURED["error"]}
@@ -102,8 +102,8 @@ async def _messages(ctx, query, date_from, date_to, author, limit, cursor) -> di
             for row in rows
         ]
     }
-    if next_skip is not None:
-        result["next_cursor"] = str(next_skip)
+    if next_cursor:
+        result["next_cursor"] = next_cursor
     return result
 
 

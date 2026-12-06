@@ -145,3 +145,81 @@ async def test_monitoring_keeps_two_companies_apart(api):
     assert numbers("other") == (1, 1, 1, 1, 4.0)
     assert numbers("quiet") == (0, 0, 0, 0, 0)
     assert [rows[name]["telegram"] for name in ("noa-bakery", "other", "quiet")] == [0, 0, 0]
+
+
+async def _microsoft_linked(api, monkeypatch, email="owner@bakery.example"):
+    client, application = api
+    root = await _created(client, application)
+    settings = application.state.settings
+    settings.microsoft_oauth_client_id, settings.microsoft_oauth_client_secret = "ms-client", "ms-secret"
+    granted = {"email": email}
+
+    async def exchange(_settings, platform, _code):
+        assert platform == "microsoft"
+        return GrantedLogin("refresh", "Mail.ReadWrite", granted["email"])
+
+    monkeypatch.setattr("app.api.connect_link.exchange_code", exchange)
+    made = (await client.post(f"{URL}/microsoft-link", headers=root)).json()
+    google = (await client.post(f"{URL}/google-link", headers=root)).json() if settings.google_oauth_configured else {}
+    client.cookies.clear()
+    return client, application, root, urlparse(made["url"]).path, granted, google
+
+
+@pytest.mark.asyncio
+async def test_the_microsoft_link_connects_microsoft_only(api, monkeypatch):
+    client, application, root, path, _granted, _google = await _microsoft_linked(api, monkeypatch)
+    assert path.startswith("/connect/microsoft/")
+    page = await client.get(path)
+    assert page.status_code == 200 and "Noa Bakery" in page.text and "Microsoft" in page.text
+    assert "חשבון Microsoft" in (await client.get(path, headers={"Accept-Language": "he"})).text
+    sent = await client.get(f"{path}/go")
+    assert sent.status_code == 302 and sent.headers["location"].startswith("https://login.microsoftonline.com/")
+    query = parse_qs(urlparse(sent.headers["location"]).query)
+    scopes = query["scope"][0].split()
+    for wanted in ("User.Read", "offline_access", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "Files.ReadWrite.All", "Sites.Read.All"):
+        assert wanted in scopes
+    done = await client.get("/connections/microsoft/callback", params={"state": query["state"][0], "code": "c"})
+    assert done.status_code == 200 and "Connected, thank you" in done.text
+    async with application.state.session_factory() as session:
+        assert (await session.get(CustomerConnection, ("noa-bakery", "microsoft"))).account_email == "owner@bakery.example"
+        assert await session.get(CustomerConnection, ("noa-bakery", "google")) is None
+    state = (await client.get(f"{URL}", headers=root)).json()
+    assert state["microsoft"] is True and state["microsoft_email"] == "owner@bakery.example" and state["google"] is False
+    assert (await client.get(path)).status_code == 410  # used once
+
+
+@pytest.mark.asyncio
+async def test_a_link_only_opens_on_its_own_platform(api, monkeypatch):
+    client, application, root, path, _granted, _google = await _microsoft_linked(api, monkeypatch)
+    token = path.rsplit("/", 1)[1]
+    assert (await client.get(f"/connect/google/{token}")).status_code == 410
+    assert (await client.get(f"/connect/other/{token}")).status_code == 404
+    client.cookies.set("staff_session", root["X-Staff-Session"])
+    assert (await client.get(path)).status_code == 403  # a platform admin's own browser
+    client.cookies.clear()
+    assert (await client.delete(f"{URL}/microsoft-link", headers=root)).json()["url"] == ""
+    client.cookies.clear()
+    assert (await client.get(path)).status_code == 410
+
+
+@pytest.mark.asyncio
+async def test_the_admins_microsoft_account_is_not_attached(api, monkeypatch):
+    client, application, _root, path, _granted, _google = await _microsoft_linked(api, monkeypatch, email="Boss@platform.example")
+    async with application.state.session_factory() as session:
+        (await session.get(User, "root")).email = "boss@platform.example"
+        await session.commit()
+    sent = await client.get(f"{path}/go")
+    state = parse_qs(urlparse(sent.headers["location"]).query)["state"][0]
+    refused = await client.get("/connections/microsoft/callback", params={"state": state, "code": "c"})
+    assert refused.status_code == 403
+    async with application.state.session_factory() as session:
+        assert await session.get(CustomerConnection, ("noa-bakery", "microsoft")) is None
+
+
+@pytest.mark.asyncio
+async def test_the_sources_page_lists_onedrive_and_excel_as_not_set_up(api):
+    client, application = api
+    root = await _created(client, application)
+    shown = {row["source"]: row for row in (await client.get("/staff/sources", headers=root)).json()["sources"]}
+    for name in ("onedrive", "excel"):
+        assert shown[name]["status"] == "not_set_up" and shown[name]["enabled"] is False

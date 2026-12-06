@@ -31,7 +31,13 @@ DATA_SOURCES = (
     "company_records",
 )
 
+# Listed on the Sources page as "Not set up" and nowhere else: no tools, no sync, never enabled.
+# They move into DATA_SOURCES when their step is built.
+PLANNED_SOURCES = ("onedrive", "excel")
+
 SOURCE_LABELS = {
+    "onedrive": "OneDrive and SharePoint files",
+    "excel": "Excel workbooks",
     "drive": "Google Drive",
     "email": "Email",
     "website": "Website",

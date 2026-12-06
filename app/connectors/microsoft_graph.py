@@ -18,6 +18,9 @@ from app.companies import (
 from app.config import Settings
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+ATTACHMENT_BYTES = 15 * 1024 * 1024  # larger attachments are not read
+ATTACHMENT_CHARS = 100_000  # text kept per attachment in the sync
+ATTACHMENT_COUNT = 5  # attachments read per message in the sync
 
 
 class GraphNotConfigured(RuntimeError):
@@ -44,31 +47,33 @@ class GraphClient:
         date_from: str | None,
         date_to: str | None,
         limit: int,
-        skip: int,
-    ) -> tuple[list[dict[str, Any]], int | None]:
-        terms = [query] if query else []
-        if author:
-            terms.append(f"from:{author}")
-        if date_from:
-            terms.append(f"received>={date_from}")
-        if date_to:
-            terms.append(f"received<={date_to}")
-        user = self._principal()
-        if terms:
-            response = self._get(
-                f"/users/{user}/messages",
-                {"$search": '"' + " ".join(terms) + '"', "$top": str(limit)},
-                search=True,
-            )
-            rows = response.get("value") or []
-            return [_mail(item) for item in rows], None
-        response = self._get(
-            f"/users/{user}/messages",
-            {"$top": str(limit), "$skip": str(skip), "$orderby": "receivedDateTime desc"},
-        )
+        cursor: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """One page of mail and the cursor for the next page, None on the last page."""
+        if _next_link(cursor):
+            response = self._get_url(str(cursor), search="search" in str(cursor).lower())
+        else:
+            terms = [query] if query else []
+            if author:
+                terms.append(f"from:{author}")
+            if date_from:
+                terms.append(f"received>={date_from}")
+            if date_to:
+                terms.append(f"received<={date_to}")
+            user = self._principal()
+            if terms:
+                response = self._get(
+                    f"/users/{user}/messages",
+                    {"$search": '"' + " ".join(terms) + '"', "$top": str(limit)},
+                    search=True,
+                )
+            else:
+                response = self._get(
+                    f"/users/{user}/messages",
+                    {"$top": str(limit), "$orderby": "receivedDateTime desc"},
+                )
         rows = response.get("value") or []
-        next_skip = skip + limit if response.get("@odata.nextLink") else None
-        return [_mail(item) for item in rows], next_skip
+        return [_mail(item) for item in rows], _next_link(response.get("@odata.nextLink"))
 
     def read_message(self, message_id: str) -> dict[str, Any]:
         user = self._principal()
@@ -83,14 +88,28 @@ class GraphClient:
         return presented
 
     def attachment_text(self, message_id: str, attachment_id: str) -> str:
+        """The readable text of one attachment: pdf, docx, xlsx, csv and plain text. Anything else is empty."""
         user = self._principal()
         item = self._get(f"/users/{user}/messages/{message_id}/attachments/{attachment_id}")
-        content = item.get("contentBytes") or ""
-        if not content:
-            return ""
-        import base64
+        return _attachment_text(item)
 
-        return base64.b64decode(content).decode("utf-8", errors="replace")
+    def attachment_texts(self, message_id: str, max_count: int = ATTACHMENT_COUNT) -> list[tuple[str, str]]:
+        """Name and text of the readable attachments of one message, for the sync."""
+        user = self._principal()
+        rows = self._get(f"/users/{user}/messages/{message_id}/attachments").get("value") or []
+        found: list[tuple[str, str]] = []
+        for row in rows:
+            if len(found) >= max_count:
+                break
+            if row.get("isInline"):
+                continue
+            try:
+                text = _attachment_text(row)
+            except Exception:
+                continue
+            if text.strip():
+                found.append((str(row.get("name") or ""), text[:ATTACHMENT_CHARS]))
+        return found
 
     def events(
         self,
@@ -98,30 +117,44 @@ class GraphClient:
         date_from: str | None,
         date_to: str | None,
         limit: int,
-    ) -> list[dict[str, Any]]:
-        start, end = _window(date_from, date_to)
-        user = self._principal()
-        response = self._get(
-            f"/users/{user}/calendarView",
-            {"startDateTime": start, "endDateTime": end, "$top": str(limit)},
-        )
+        cursor: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """One page of events by start time and the cursor for the next page, None on the last page."""
+        if _next_link(cursor):
+            response = self._get_url(str(cursor))
+        else:
+            start, end = _window(date_from, date_to)
+            user = self._principal()
+            response = self._get(
+                f"/users/{user}/calendarView",
+                {"startDateTime": start, "endDateTime": end, "$top": str(limit), "$orderby": "start/dateTime"},
+            )
         rows = [_event(item) for item in response.get("value") or []]
         if query:
             needle = query.lower()
             rows = [row for row in rows if needle in row["text"].lower() or needle in row["name"].lower()]
-        return rows
+        return rows, _next_link(response.get("@odata.nextLink"))
 
     def read_event(self, event_id: str) -> dict[str, Any]:
         user = self._principal()
         return _event(self._get(f"/users/{user}/events/{event_id}"))
 
     def _get(self, path: str, params: dict | None = None, search: bool = False) -> dict[str, Any]:
+        return self._request(GRAPH + path, params, search)
+
+    def _get_url(self, url: str, search: bool = False) -> dict[str, Any]:
+        """A next-page link that Graph gave us. Nothing else is fetched."""
+        if not _next_link(url):
+            raise RuntimeError("That page cursor is not valid.")
+        return self._request(url, None, search)
+
+    def _request(self, url: str, params: dict | None, search: bool) -> dict[str, Any]:
         if not self.configured():
             raise GraphNotConfigured("Microsoft 365 is not configured.")
         headers = {"Authorization": "Bearer " + self._access_token()}
         if search:
             headers["ConsistencyLevel"] = "eventual"
-        response = httpx.get(GRAPH + path, params=params, headers=headers, timeout=30)
+        response = httpx.get(url, params=params, headers=headers, timeout=30)
         if response.status_code >= 400:
             raise RuntimeError(f"Microsoft Graph returned {response.status_code}")
         if not response.content:
@@ -151,7 +184,6 @@ class GraphClient:
                     "client_secret": self.settings.microsoft_oauth_client_secret,
                     "refresh_token": refresh,
                     "grant_type": "refresh_token",
-                    "scope": "offline_access User.Read Mail.Read Calendars.Read",
                 },
                 timeout=30,
             )
@@ -187,6 +219,29 @@ class GraphClient:
         if not self._token:
             raise RuntimeError("Microsoft sign-in did not return a token.")
         return self._token
+
+
+def _next_link(value: object) -> str | None:
+    """A page cursor is only ever a next-page link on Graph itself; anything else is no cursor."""
+    text = str(value or "")
+    return text if text.startswith(GRAPH + "/") else None
+
+
+def _attachment_text(item: dict[str, Any]) -> str:
+    import base64
+
+    from app.connectors.file_text import file_text
+
+    content = item.get("contentBytes") or ""
+    mime = str(item.get("contentType") or "").split(";")[0].strip().lower()
+    if not content or mime.startswith(("image/", "video/", "audio/")):
+        return ""
+    if int(item.get("size") or 0) > ATTACHMENT_BYTES:
+        return ""
+    data = base64.b64decode(content)
+    if len(data) > ATTACHMENT_BYTES:
+        return ""
+    return file_text(str(item.get("name") or ""), mime, data)
 
 
 def _mail(item: dict[str, Any]) -> dict[str, Any]:

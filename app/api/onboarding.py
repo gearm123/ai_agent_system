@@ -118,11 +118,13 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
     enabled = await _agents(session, company_id)
     sync = await session.get(SourceSync, (company_id, "website"))
     google = await session.get(CustomerConnection, (company_id, "google"))
+    microsoft = await session.get(CustomerConnection, (company_id, "microsoft"))
 
     async def count(model, column) -> int:
         return await session.scalar(select(func.count()).select_from(model).where(column == company_id)) or 0
 
     connected = bool(google and google.refresh_token and google.status != "needs_reconnect")
+    microsoft_connected = bool(microsoft and microsoft.refresh_token and microsoft.status != "needs_reconnect")
     purposes = [purpose for purpose, agent in PURPOSE_AGENTS.items() if agent in enabled]
     if ((config.onboarding if config else None) or {}).get("telegram") or await count(TelegramBot, TelegramBot.company_id):
         purposes.append("telegram")  # it has no agent of its own: the bot uses a widget's
@@ -140,6 +142,9 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         "google": connected,
         "google_email": (google.account_email or "") if connected else "",
         "google_connected_at": google.updated_at.isoformat() if connected else "",
+        "microsoft": microsoft_connected,
+        "microsoft_email": (microsoft.account_email or "") if microsoft_connected else "",
+        "microsoft_connected_at": microsoft.updated_at.isoformat() if microsoft_connected else "",
         "uploads": await count(UploadedItem, UploadedItem.customer_id),
         "users": await count(User, User.customer_id),
     }
@@ -234,34 +239,63 @@ async def save_purposes(
     return await _state(session, company_id)
 
 
-@router.get("/{company_id}/google-link")
-async def read_google_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+async def _read_link(request: Request, session: AsyncSession, company_id: str, platform: str) -> dict:
     _platform_admin(request)
     await _company(session, company_id)
-    return link_state(request.app.state.settings, await session.get(CustomerConfig, company_id))
+    return link_state(request.app.state.settings, await session.get(CustomerConfig, company_id), platform)
+
+
+async def _make_link(request: Request, session: AsyncSession, company_id: str, platform: str) -> dict:
+    """The company's current connect link, or a new one that lasts a week."""
+    _platform_admin(request)
+    settings = request.app.state.settings
+    configured = settings.google_oauth_configured if platform == "google" else settings.microsoft_oauth_configured
+    if not configured:
+        raise HTTPException(status_code=400, detail=f"{platform.capitalize()} OAuth is not configured on this server.")
+    if not settings.api_key:
+        raise HTTPException(status_code=400, detail="Set API_KEY before making a connect link.")
+    _company_row, config = await _company(session, company_id)
+    set_link(config, keep=True, platform=platform)
+    await session.commit()
+    return link_state(settings, config, platform)
+
+
+async def _revoke_link(request: Request, session: AsyncSession, company_id: str, platform: str) -> dict:
+    _platform_admin(request)
+    _company_row, config = await _company(session, company_id)
+    set_link(config, keep=False, platform=platform)
+    await session.commit()
+    return link_state(request.app.state.settings, config, platform)
+
+
+@router.get("/{company_id}/google-link")
+async def read_google_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    return await _read_link(request, session, company_id, "google")
 
 
 @router.post("/{company_id}/google-link")
 async def make_google_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
-    """The company's current connect link, or a new one that lasts a week."""
-    _platform_admin(request)
-    if not request.app.state.settings.google_oauth_configured:
-        raise HTTPException(status_code=400, detail="Google OAuth is not configured on this server.")
-    if not request.app.state.settings.api_key:
-        raise HTTPException(status_code=400, detail="Set API_KEY before making a connect link.")
-    _company_row, config = await _company(session, company_id)
-    set_link(config, keep=True)
-    await session.commit()
-    return link_state(request.app.state.settings, config)
+    return await _make_link(request, session, company_id, "google")
 
 
 @router.delete("/{company_id}/google-link")
 async def revoke_google_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
-    _platform_admin(request)
-    _company_row, config = await _company(session, company_id)
-    set_link(config, keep=False)
-    await session.commit()
-    return link_state(request.app.state.settings, config)
+    return await _revoke_link(request, session, company_id, "google")
+
+
+@router.get("/{company_id}/microsoft-link")
+async def read_microsoft_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    return await _read_link(request, session, company_id, "microsoft")
+
+
+@router.post("/{company_id}/microsoft-link")
+async def make_microsoft_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    return await _make_link(request, session, company_id, "microsoft")
+
+
+@router.delete("/{company_id}/microsoft-link")
+async def revoke_microsoft_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    return await _revoke_link(request, session, company_id, "microsoft")
 
 
 @router.get("/{company_id}/invites")

@@ -24,10 +24,10 @@ async def search_items(
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict:
-    del parent, cursor
+    del parent
     if item_type and item_type not in {"event", "calendar"}:
         return {"items": []}
-    return await _events(ctx, query, date_from, date_to, author, clamp(limit, 10, 50))
+    return await _events(ctx, query, date_from, date_to, author, clamp(limit, 10, 50), cursor)
 
 
 async def list_items(
@@ -40,10 +40,10 @@ async def list_items(
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict:
-    del parent, cursor
+    del parent
     if item_type and item_type not in {"event", "calendar"}:
         return {"items": []}
-    return await _events(ctx, "", date_from, date_to, author, clamp(limit, 25, 100))
+    return await _events(ctx, "", date_from, date_to, author, clamp(limit, 25, 100), cursor)
 
 
 async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None) -> dict:
@@ -67,19 +67,19 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
     }
 
 
-async def _events(ctx, query, date_from, date_to, author, limit) -> dict:
+async def _events(ctx, query, date_from, date_to, author, limit, cursor=None) -> dict:
     client = GraphClient(ctx.settings)
     if not client.configured():
         return NOT_CONFIGURED
     try:
-        rows = await asyncio.to_thread(client.events, query, date_from, date_to, limit)
+        rows, next_cursor = await asyncio.to_thread(client.events, query, date_from, date_to, limit, cursor or None)
     except GraphNotConfigured as exc:
         return {"error": str(exc) or NOT_CONFIGURED["error"]}
     except Exception as exc:
         return {"error": f"Outlook calendar search failed: {exc}"}
     if author:
         rows = [row for row in rows if author.lower() in (row.get("author") or "").lower()]
-    return {
+    result = {
         "items": [
             public_item(
                 {
@@ -93,3 +93,6 @@ async def _events(ctx, query, date_from, date_to, author, limit) -> dict:
             for row in rows
         ]
     }
+    if next_cursor:
+        result["next_cursor"] = next_cursor
+    return result

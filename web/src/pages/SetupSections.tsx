@@ -273,6 +273,8 @@ export function InternalSection({ id, check, saved }: Props) {
   const [google, setGoogle] = useState<Company | null>(null);
   const [link, setLink] = useState({ url: "", expires_at: "" });
   const [copied, setCopied] = useState(false);
+  const [msLink, setMsLink] = useState({ url: "", expires_at: "" });
+  const [msCopied, setMsCopied] = useState(false);
   const [direct, setDirect] = useState(false);
   const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
   const action = useAction();
@@ -281,6 +283,7 @@ export function InternalSection({ id, check, saved }: Props) {
     await check();
     setGoogle(await api<Company>(`/staff/onboarding/${id}`));
     setLink(await api<typeof link>(`/staff/onboarding/${id}/google-link`));
+    setMsLink(await api<typeof link>(`/staff/onboarding/${id}/microsoft-link`));
     setDirect((await api<{ google_direct: boolean }>("/staff/sources")).google_direct);
     setFiles(await api<{ id: string; name: string }[]>(`/staff/onboarding/${id}/uploads`));
   }
@@ -302,6 +305,18 @@ export function InternalSection({ id, check, saved }: Props) {
   async function revoke() {
     setCopied(false);
     setLink(await api<typeof link>(`/staff/onboarding/${id}/google-link`, { method: "DELETE" }));
+  }
+
+  async function copyMsLink() {
+    setMsCopied(false);
+    const made = await send<typeof link>(`/staff/onboarding/${id}/microsoft-link`, "POST", {});
+    setMsLink(made);
+    await navigator.clipboard?.writeText(made.url).then(() => setMsCopied(true)).catch(() => undefined);
+  }
+
+  async function revokeMs() {
+    setMsCopied(false);
+    setMsLink(await api<typeof link>(`/staff/onboarding/${id}/microsoft-link`, { method: "DELETE" }));
   }
 
   function upload(chosen: File[]) {
@@ -334,6 +349,16 @@ export function InternalSection({ id, check, saved }: Props) {
         {copied ? <span role="status">{t("suCopied")}</span> : null}
       </div>
       {link.url ? <><pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{link.url}</pre><small style={muted}>{t("suExpires")}: {new Date(link.expires_at).toLocaleString()}</small></> : null}
+      </Group>
+      <Group title="Microsoft 365">
+      <p>{google?.microsoft ? <>{t("suConnected")}: <bdi>{google.microsoft_email}</bdi> · {new Date(google.microsoft_connected_at).toLocaleString()}</> : t("suNotConnected")}</p>
+      <small style={muted}>{t("suMsLinkHelp")}</small>
+      <div className="row">
+        <ActionButton action={copyMsLink} success={t("created")}>{t("suCopyLink")}</ActionButton>
+        {msLink.url ? <ActionButton className="ghost" action={revokeMs} success={t("revoked")}>{t("suRevoke")}</ActionButton> : null}
+        {msCopied ? <span role="status">{t("suCopied")}</span> : null}
+      </div>
+      {msLink.url ? <><pre dir="ltr" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{msLink.url}</pre><small style={muted}>{t("suExpires")}: {new Date(msLink.expires_at).toLocaleString()}</small></> : null}
       </Group>
       <Group title={t("source_uploads")}>
       <label style={block}>{t("suUpload")}<input type="file" multiple disabled={action.busy} onChange={(event) => { const chosen = Array.from(event.target.files || []); event.target.value = ""; if (chosen.length) upload(chosen); }} /></label>
