@@ -142,7 +142,9 @@ async def _turn(client, application, headers, *calls: tuple[str, dict]) -> dict:
 
 
 def _changes(thread: dict) -> dict:
-    return next(row for row in thread["messages"] if row["type"] == "changes")
+    found = next((row for row in thread["messages"] if row["type"] == "changes"), None)
+    assert found is not None, "no changes message was posted (was the change record saved?)"
+    return found
 
 
 async def _rows(application) -> list[ChangeRecord]:

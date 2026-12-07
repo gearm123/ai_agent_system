@@ -485,7 +485,7 @@ class ChangeRecord(Base):
     before: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     after: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     reversible: Mapped[bool] = mapped_column(Boolean, default=False)
-    revert_method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    revert_method: Mapped[str | None] = mapped_column(String(40), nullable=True)  # DELETE, or EXCEL_/WORD_ restore codes
     revert_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="applied")  # applied, accepted, reverted, revert_conflict
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
