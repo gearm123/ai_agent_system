@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -15,9 +15,10 @@ from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.connectors import mcp_oauth
 from app.core.registry import ToolSpec
 from app.core.types import ToolContext
 from app.db.models import McpServer
@@ -36,8 +37,15 @@ def http_client(headers: dict[str, str]) -> httpx2.AsyncClient:
 
 
 @asynccontextmanager
-async def _connect(url: str, headers: dict[str, str]) -> AsyncIterator[Client]:
+async def _connect(url: str, headers: dict[str, str], refusals: list[int] | None = None) -> AsyncIterator[Client]:
     async with http_client(headers) as http:
+        if refusals is not None:
+
+            async def note(response: httpx2.Response) -> None:
+                if response.status_code == 401 and response.request.method == "POST":
+                    refusals.append(401)
+
+            http.event_hooks = {"response": [note]}
         transport = streamable_http_client(url, http_client=http)
         async with Client(transport, cache=None, read_timeout_seconds=CALL_TIMEOUT) as client:
             yield client
@@ -56,6 +64,8 @@ def _reason(exc: BaseException, headers: dict[str, str]) -> str:
     """A short message with no secret in it."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
+    if isinstance(exc, mcp_oauth.OAuthError):
+        return str(exc)[:200]
     if isinstance(exc, TimeoutError):
         return f"No answer within {CALL_TIMEOUT:g} seconds."
     if not isinstance(exc, MCPError):
@@ -74,9 +84,36 @@ def _stored(tool: Any) -> dict[str, Any]:
     return {"name": tool.name, "description": (tool.description or "")[:1000], "input_schema": schema, "annotations": notes}
 
 
-async def _list(url: str, headers: dict[str, str]) -> list[dict[str, Any]]:
+async def _authorized(
+    work: Callable[[list[int] | None], Awaitable[Any]],
+    headers: dict[str, str],
+    oauth: tuple[async_sessionmaker[AsyncSession], Settings, str] | None,
+) -> Any:
+    """Run one exchange with the server. With OAuth, a 401 refreshes the token and tries once more."""
+    if oauth is None:
+        async with asyncio.timeout(CALL_TIMEOUT):
+            return await work(None)
+    token = await mcp_oauth.access_token(*oauth)
+    for again in (True, False):
+        headers["Authorization"] = f"Bearer {token}"
+        refusals: list[int] = []
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT):
+                return await work(refusals)
+        except Exception:
+            if not (again and refusals):  # a 401 means nothing ran, so repeating is safe
+                raise
+        token = await mcp_oauth.access_token(*oauth, rejected=token)
+
+
+def _sessions(session: AsyncSession) -> async_sessionmaker[AsyncSession]:
+    """Token refreshes commit on their own, apart from the caller's transaction."""
+    return async_sessionmaker(session.bind, expire_on_commit=False, class_=AsyncSession)
+
+
+async def _list(url: str, headers: dict[str, str], refusals: list[int] | None) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
-    async with _connect(url, headers) as client:
+    async with _connect(url, headers, refusals) as client:
         cursor = None
         for _ in range(_MAX_PAGES):
             page = await client.list_tools(cursor=cursor)
@@ -87,7 +124,7 @@ async def _list(url: str, headers: dict[str, str]) -> list[dict[str, Any]]:
     return found[:MAX_TOOLS]
 
 
-async def refresh_tools(settings: Settings, server: McpServer) -> None:
+async def refresh_tools(settings: Settings, server: McpServer, session: AsyncSession) -> None:
     """Connect and store the tool list. On a failure the last good list stays and last_error says why.
 
     Everything is enabled on the first listing. A tool that appears later starts disabled.
@@ -95,8 +132,8 @@ async def refresh_tools(settings: Settings, server: McpServer) -> None:
     headers: dict[str, str] = {}
     try:
         headers = auth_headers(settings, server)
-        async with asyncio.timeout(CALL_TIMEOUT):
-            listed = await _list(server.url, headers)
+        oauth = (_sessions(session), settings, server.id) if server.auth_type == "oauth" else None
+        listed = await _authorized(lambda refusals: _list(server.url, headers, refusals), headers, oauth)
     except Exception as exc:
         server.last_error = _reason(exc, headers)
         logger.info("MCP listing failed for server %s: %s", server.id, type(exc).__name__)
@@ -139,18 +176,25 @@ def _outcome(result: Any, max_chars: int) -> dict[str, Any]:
     return {"output": text[:max_chars], "truncated": True, "note": "PARTIAL: the result was cut short."}
 
 
-def _spec(settings: Settings, server: McpServer, tool: dict[str, Any]) -> ToolSpec:
+def _spec(
+    settings: Settings, server: McpServer, tool: dict[str, Any], sessions: async_sessionmaker[AsyncSession]
+) -> ToolSpec:
     url, headers, real_name = server.url, auth_headers(settings, server), tool["name"]
+    oauth = (sessions, settings, server.id) if server.auth_type == "oauth" else None
     max_chars = max(500, settings.tool_result_max_chars - 300)
 
     async def call(ctx: ToolContext, /, **arguments: Any) -> dict[str, Any]:
+        sent = dict(headers)
+
+        async def work(refusals: list[int] | None) -> Any:
+            async with _connect(url, sent, refusals) as client:
+                return await client.call_tool(real_name, arguments)
+
         try:
-            async with asyncio.timeout(CALL_TIMEOUT):
-                async with _connect(url, headers) as client:
-                    result = await client.call_tool(real_name, arguments)
+            result = await _authorized(work, sent, oauth)
         except Exception as exc:
             logger.info("MCP call failed: %s", type(exc).__name__)
-            return {"error": f"The connected tool failed. {_reason(exc, headers)}"}
+            return {"error": f"The connected tool failed. {_reason(exc, sent)}"}
         return _outcome(result, max_chars)
 
     schema = tool.get("input_schema") or {}
@@ -160,7 +204,7 @@ def _spec(settings: Settings, server: McpServer, tool: dict[str, Any]) -> ToolSp
         parameters={**schema, "type": "object", "properties": schema.get("properties") or {}},
         implementation=call,
         side_effect=not read_only(tool),
-        timeout=CALL_TIMEOUT + 5,
+        timeout=CALL_TIMEOUT * (3 if oauth else 1) + 5,  # a refresh and one retry
         external=True,
     )
 
@@ -171,9 +215,11 @@ async def company_specs(session: AsyncSession, settings: Settings, company_id: s
     specs: dict[str, ToolSpec] = {}
     for server in servers:
         try:
+            if server.auth_type == "oauth" and not mcp_oauth.load(settings, server).get("tokens"):
+                continue  # not connected yet, or disconnected
             for tool in server.tools or []:
                 if tool.get("enabled"):
-                    spec = _spec(settings, server, tool)
+                    spec = _spec(settings, server, tool, _sessions(session))
                     specs.setdefault(spec.name, spec)
         except Exception as exc:  # such as a secret the current key cannot read
             logger.warning("MCP server %s is not usable: %s", server.id, type(exc).__name__)

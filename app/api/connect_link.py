@@ -1,4 +1,4 @@
-"""The link a customer opens to connect their own Google, Microsoft or Facebook account, without signing in to the staff app.
+"""The link a customer opens to connect their own Google, Microsoft, Facebook or MCP server account, without signing in to the staff app.
 
 The URL is signed, names one company, expires, and works only while its id is the one stored for that
 company. Making the link, and the platform admin checks around it, keep our own accounts off a customer.
@@ -20,11 +20,21 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies import seal_token
-from app.db.models import Customer, CustomerConfig, User
+from app.connectors import mcp_client, mcp_oauth
+from app.db.models import Customer, CustomerConfig, McpServer, User, utcnow
 from app.db.repositories import enable_customer_sources, save_connection
 from app.deps import get_session
 from app.oauth.facebook import consent_url as facebook_consent_url
-from app.oauth.flow import GOOGLE, MICROSOFT, PLATFORM_SOURCES, PLATFORMS, consent_url, exchange_code, sign_state
+from app.oauth.flow import (
+    GOOGLE,
+    MICROSOFT,
+    PLATFORM_SOURCES,
+    PLATFORMS,
+    consent_url,
+    exchange_code,
+    read_state,
+    sign_state,
+)
 from app.staff.access import is_member
 from app.staff.sessions import SESSION_COOKIE, session_from_token
 
@@ -32,6 +42,9 @@ router = APIRouter()
 LINK_DAYS = 7
 FACEBOOK = "facebook"  # its consent and Page choice are in app/oauth/facebook.py and app/api/facebook_connect.py
 LINKED = (*PLATFORMS, FACEBOOK)
+MCP = "mcp_"  # followed by an McpServer id: one link per server
+MCP_STATE = "mcp"
+MCP_APPS = ("the {server} tools", "לכלים של {server}")
 
 PROVIDER = {GOOGLE: "Google", MICROSOFT: "Microsoft", FACEBOOK: "Facebook"}
 APPS = {
@@ -78,6 +91,10 @@ TEXT = {
 }
 
 
+def _known(platform: str) -> bool:
+    return platform in LINKED or platform.startswith(MCP)
+
+
 def _key(platform: str) -> str:
     return f"{platform}_link"  # in CustomerConfig.onboarding: google_link, microsoft_link
 
@@ -101,7 +118,7 @@ def _stored(config: CustomerConfig | None, platform: str) -> dict | None:
 async def read_link(session: AsyncSession, secret: str, token: str, platform: str = GOOGLE) -> tuple[str, str] | None:
     """The company and link id of a token that is signed by us, current and not revoked."""
     raw, _, digest = token.partition(".")
-    if platform not in LINKED or not secret or not hmac.compare_digest(_sign(secret, platform, raw).encode(), digest.encode()):
+    if not _known(platform) or not secret or not hmac.compare_digest(_sign(secret, platform, raw).encode(), digest.encode()):
         return None
     company_id, link_id, expires = json.loads(bytes.fromhex(raw))
     link = _stored(await session.get(CustomerConfig, company_id), platform)
@@ -132,13 +149,16 @@ def set_link(config: CustomerConfig, keep: bool, platform: str = GOOGLE) -> None
 
 
 def _page(
-    request: Request, key: str, name: str = "", go: str = "", status: int = 200, platform: str = GOOGLE, form: str = ""
+    request: Request, key: str, name: str = "", go: str = "", status: int = 200, platform: str = GOOGLE, form: str = "",
+    server: str = "",
 ) -> HTMLResponse:
     hebrew = request.headers.get("accept-language", "").strip().lower().startswith("he")
     at = 1 if hebrew else 0
 
     def say(item: str) -> str:
-        return escape(TEXT[item][at].format(name=name, provider=PROVIDER[platform], apps=APPS[platform][at]))
+        provider = PROVIDER.get(platform) or server or "MCP"
+        apps = APPS[platform][at] if platform in APPS else MCP_APPS[at].format(server=provider)
+        return escape(TEXT[item][at].format(name=name, provider=provider, apps=apps))
 
     if key == "explain":
         label = say("connect" if platform == FACEBOOK else "go")
@@ -169,9 +189,14 @@ async def _platform_browser(request: Request, session: AsyncSession, company_id:
 
 
 def _platform_of(platform: str) -> str:
-    if platform not in LINKED:
+    if not _known(platform):
         raise HTTPException(status_code=404, detail="Unknown platform.")
     return platform
+
+
+async def _mcp_server(session: AsyncSession, platform: str, company_id: str) -> McpServer | None:
+    server = await session.get(McpServer, platform.removeprefix(MCP))
+    return server if server is not None and server.company_id == company_id and server.auth_type == "oauth" else None
 
 
 @router.get("/connect/{platform}/{token}")
@@ -183,7 +208,12 @@ async def open_link(platform: str, token: str, request: Request, session: AsyncS
     if await _platform_browser(request, session, found[0]):
         return _page(request, "admin", status=403, platform=platform)
     company = await session.get(Customer, found[0])
-    return _page(request, "explain", name=company.name, go=f"{token}/go", platform=platform)
+    server = await _mcp_server(session, platform, found[0]) if platform.startswith(MCP) else None
+    if platform.startswith(MCP) and server is None:
+        return _page(request, "invalid", status=410, platform=platform)
+    return _page(
+        request, "explain", name=company.name, go=f"{token}/go", platform=platform, server=server.name if server else ""
+    )
 
 
 @router.get("/connect/{platform}/{token}/go")
@@ -195,6 +225,23 @@ async def start_consent(platform: str, token: str, request: Request, session: As
         return _page(request, "invalid", status=410, platform=platform)
     if await _platform_browser(request, session, found[0]):
         return _page(request, "admin", status=403, platform=platform)
+    if platform.startswith(MCP):
+        server = await _mcp_server(session, platform, found[0])
+        if server is None:
+            return _page(request, "invalid", status=410, platform=platform)
+        state = sign_state(
+            settings.api_key, customer_id=found[0], platform=MCP_STATE,
+            sources=[server.id, secrets.token_urlsafe(8)], link=token,
+        )
+        try:
+            await mcp_oauth.prepare(settings, server, session)
+        except mcp_oauth.OAuthError as exc:
+            server.last_error = str(exc)[:200]
+            await session.commit()
+            return _page(request, "failed", status=400, platform=platform, server=server.name)
+        url = mcp_oauth.authorize_url(settings, server, state)
+        await session.commit()
+        return RedirectResponse(url, status_code=302)
     if platform == FACEBOOK:
         if not settings.meta_app_configured:
             return _page(request, "failed", status=400, platform=platform)
@@ -206,6 +253,48 @@ async def start_consent(platform: str, token: str, request: Request, session: As
     except ValueError:
         return _page(request, "failed", status=400, platform=platform)
     return RedirectResponse(url, status_code=302)
+
+
+@router.get("/mcp-oauth/callback")
+async def mcp_callback(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    code: str | None = None,
+    state: str | None = None,
+    iss: str | None = None,
+) -> Response:
+    """An MCP server's consent screen came back. One redirect URL serves every company and server."""
+    settings = request.app.state.settings
+    try:
+        payload = read_state(settings.api_key, state or "", platform=MCP_STATE)
+        server_id = str(payload["sources"][0])
+        token = str(payload["link"])
+    except (ValueError, KeyError, IndexError):
+        return _page(request, "invalid", status=410, platform=MCP)
+    platform = MCP + server_id
+    found = await read_link(session, settings.api_key, token, platform)
+    server = await _mcp_server(session, platform, found[0]) if found else None
+    if server is None or found[0] != payload["customer_id"]:
+        return _page(request, "invalid", status=410, platform=platform)
+    if await _platform_browser(request, session, found[0]):
+        return _page(request, "admin", status=403, platform=platform)
+    try:
+        if not code:
+            raise mcp_oauth.OAuthError("The sign-in was not approved.")
+        await mcp_oauth.finish(settings, server, state, code, iss)
+    except mcp_oauth.OAuthError as exc:
+        data = mcp_oauth.load(settings, server)
+        if not data.get("tokens"):  # a failed retry leaves a working connection alone
+            mcp_oauth.store(settings, server, {**data, "status": "error"})
+            server.last_error = str(exc)[:200]
+            await session.commit()
+        return _page(request, "failed", status=400, platform=platform, server=server.name)
+    set_link(await session.get(CustomerConfig, found[0]), keep=False, platform=platform)  # one connection per link
+    await session.commit()
+    await mcp_client.refresh_tools(settings, server, session)
+    server.checked_at = utcnow()
+    await session.commit()
+    return _page(request, "done", platform=platform, server=server.name)
 
 
 async def finish_link(

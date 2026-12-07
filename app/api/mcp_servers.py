@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Literal
 from urllib.parse import urlsplit
@@ -11,8 +12,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.connectors import mcp_client
-from app.db.models import Customer, McpServer, utcnow
+from app.api.connect_link import MCP, link_state, set_link
+from app.config import Settings
+from app.connectors import mcp_client, mcp_oauth
+from app.db.models import Customer, CustomerConfig, McpServer, utcnow
 from app.deps import get_session, identify
 from app.security.crypto import encrypt_text
 
@@ -25,9 +28,11 @@ _HEADER = re.compile(r"[A-Za-z0-9-]{1,100}")
 class ServerIn(BaseModel):
     name: str = Field(min_length=1, max_length=24)
     url: str = Field(min_length=1, max_length=2000)
-    auth_type: Literal["none", "bearer", "header"] = "none"
+    auth_type: Literal["none", "bearer", "header", "oauth"] = "none"
     header_name: str = Field(default="", max_length=100)
     secret: str = Field(default="", max_length=4000)
+    client_id: str = Field(default="", max_length=500)  # oauth, for a server that does not register apps itself
+    client_secret: str = Field(default="", max_length=2000)
 
 
 class ToolIn(BaseModel):
@@ -42,9 +47,17 @@ def _platform_admin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Platform admin role is required.")
 
 
-def _public(server: McpServer) -> dict:
+def _public(settings: Settings, server: McpServer, config: CustomerConfig | None) -> dict:
     """The secret never leaves the server."""
+    oauth = {}
+    if server.auth_type == "oauth":
+        oauth = {
+            "status": mcp_oauth.status(settings, server),
+            "redirect_uri": mcp_oauth.redirect_uri(settings),
+            "link": link_state(settings, config, MCP + server.id),
+        }
     return {
+        **oauth,
         "id": server.id,
         "name": server.name,
         "url": server.url,
@@ -75,18 +88,32 @@ async def _server(session: AsyncSession, company_id: str, server_id: str) -> Mcp
     return server
 
 
+async def _shown(request: Request, session: AsyncSession, server: McpServer) -> dict:
+    return _public(request.app.state.settings, server, await session.get(CustomerConfig, server.company_id))
+
+
 async def _refresh(request: Request, session: AsyncSession, server: McpServer) -> dict:
-    await mcp_client.refresh_tools(request.app.state.settings, server)
-    server.checked_at = utcnow()
-    await session.commit()
-    return _public(server)
+    settings = request.app.state.settings
+    if server.auth_type != "oauth" or mcp_oauth.load(settings, server).get("tokens"):
+        await mcp_client.refresh_tools(settings, server, session)
+        server.checked_at = utcnow()
+        await session.commit()
+        await session.refresh(server)  # a token refresh is saved by its own session
+    return await _shown(request, session, server)
+
+
+async def _drop_link(session: AsyncSession, server: McpServer) -> None:
+    config = await session.get(CustomerConfig, server.company_id)
+    if config is not None:
+        set_link(config, keep=False, platform=MCP + server.id)
 
 
 @router.get("/{company_id}")
 async def list_servers(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> list[dict]:
     _platform_admin(request)
     found = await session.scalars(select(McpServer).where(McpServer.company_id == company_id).order_by(McpServer.name))
-    return [_public(server) for server in found]
+    config = await session.get(CustomerConfig, company_id)
+    return [_public(request.app.state.settings, server, config) for server in found]
 
 
 @router.post("/{company_id}")
@@ -103,8 +130,17 @@ async def add_server(company_id: str, body: ServerIn, request: Request, session:
     header = body.header_name.strip() if body.auth_type == "header" else ""
     if body.auth_type == "header" and not _HEADER.fullmatch(header):
         raise HTTPException(status_code=400, detail="Enter a valid header name.")
-    if body.auth_type != "none" and not (secret and secret.isascii() and secret.isprintable()):
+    if body.auth_type in ("bearer", "header") and not (secret and secret.isascii() and secret.isprintable()):
         raise HTTPException(status_code=400, detail="Enter the token or API key.")
+    client_id, client_secret = body.client_id.strip(), body.client_secret.strip()
+    if body.auth_type == "oauth":
+        if not mcp_oauth.safe_url(url):
+            raise HTTPException(status_code=400, detail="OAuth sign-in needs an https address.")
+        if client_secret and not client_id:
+            raise HTTPException(status_code=400, detail="Enter the client ID that goes with the client secret.")
+        secret = json.dumps({"client": {"id": client_id, "secret": client_secret, "manual": True}}) if client_id else ""
+    elif body.auth_type == "none":
+        secret = ""
     if await session.scalar(select(McpServer.id).where(McpServer.company_id == company_id, McpServer.name == name)):
         raise HTTPException(status_code=409, detail="This company already has a server with this name.")
     server = McpServer(
@@ -113,7 +149,7 @@ async def add_server(company_id: str, body: ServerIn, request: Request, session:
         url=url,
         auth_type=body.auth_type,
         header_name=header,
-        secret_enc=encrypt_text(request.app.state.settings, secret) if body.auth_type != "none" else "",
+        secret_enc=encrypt_text(request.app.state.settings, secret),
     )
     session.add(server)
     await session.commit()
@@ -136,12 +172,59 @@ async def set_tool(company_id: str, server_id: str, body: ToolIn, request: Reque
     server.tools = [{**item, **changes} if item["name"] == body.name else item for item in server.tools]
     server.updated_at = utcnow()
     await session.commit()
-    return _public(server)
+    return await _shown(request, session, server)
+
+
+async def _oauth_server(request: Request, session: AsyncSession, company_id: str, server_id: str) -> McpServer:
+    _platform_admin(request)
+    server = await _server(session, company_id, server_id)
+    if server.auth_type != "oauth":
+        raise HTTPException(status_code=400, detail="This server does not use OAuth sign-in.")
+    return server
+
+
+@router.post("/{company_id}/{server_id}/link")
+async def make_link(company_id: str, server_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """The current connect link, or a new one. Discovery and registration run first, so a problem shows here."""
+    server = await _oauth_server(request, session, company_id, server_id)
+    settings = request.app.state.settings
+    if not settings.api_key:
+        raise HTTPException(status_code=400, detail="Set API_KEY before making a connect link.")
+    try:
+        await mcp_oauth.prepare(settings, server, session)
+    except mcp_oauth.OAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    config = await session.get(CustomerConfig, company_id)
+    if config is None:
+        config = CustomerConfig(customer_id=company_id)
+        session.add(config)
+    set_link(config, keep=True, platform=MCP + server.id)
+    await session.commit()
+    return await _shown(request, session, server)
+
+
+@router.delete("/{company_id}/{server_id}/link")
+async def revoke_link(company_id: str, server_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    server = await _oauth_server(request, session, company_id, server_id)
+    await _drop_link(session, server)
+    await session.commit()
+    return await _shown(request, session, server)
+
+
+@router.post("/{company_id}/{server_id}/disconnect")
+async def disconnect(company_id: str, server_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    server = await _oauth_server(request, session, company_id, server_id)
+    mcp_oauth.disconnect(request.app.state.settings, server)
+    await _drop_link(session, server)
+    await session.commit()
+    return await _shown(request, session, server)
 
 
 @router.delete("/{company_id}/{server_id}")
 async def delete_server(company_id: str, server_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     _platform_admin(request)
-    await session.delete(await _server(session, company_id, server_id))
+    server = await _server(session, company_id, server_id)
+    await _drop_link(session, server)
+    await session.delete(server)
     await session.commit()
     return {"deleted": True}
