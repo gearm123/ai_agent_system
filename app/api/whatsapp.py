@@ -1,0 +1,198 @@
+"""Connect a company's WhatsApp number (Meta Cloud API), and receive its messages."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import secrets
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.public_chat import _limiter
+from app.api.widgets import _admin
+from app.channels import whatsapp
+from app.channels.whatsapp_chat import NOT_CONNECTED, queue_message
+from app.db.models import Customer, WhatsAppChat, WhatsAppNumber, Widget, new_id, utcnow
+from app.deps import get_session, identify
+from app.knowledge.sanitize import clean_text
+from app.security.crypto import decrypt_text, encrypt_text
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/whatsapp", dependencies=[Depends(identify)])
+webhook_router = APIRouter()
+
+_ID = r"^\s*\d{5,32}\s*$"
+_IGNORED_TYPES = {"reaction", "system"}  # not something a person expects an answer to
+
+
+class NumberIn(BaseModel):
+    phone_number_id: str = Field(pattern=_ID)
+    waba_id: str = Field(pattern=_ID)
+    widget_id: str = Field(min_length=1)
+    token: str = Field(default="", max_length=1000)  # empty keeps the stored one
+    app_secret: str = Field(default="", max_length=200)
+
+
+async def _number(session: AsyncSession, company_id: str) -> WhatsAppNumber | None:
+    return await session.scalar(select(WhatsAppNumber).where(WhatsAppNumber.company_id == company_id))
+
+
+def _public(request: Request, row: WhatsAppNumber | None) -> dict:
+    """The access token and the app secret never leave the server. The verify token is for pasting into Meta."""
+    if row is None:
+        return {"configured": False}
+    settings = request.app.state.settings
+    return {
+        "configured": True,
+        "phone_number_id": row.phone_number_id,
+        "waba_id": row.waba_id,
+        "widget_id": row.widget_id,
+        "display_number": row.display_number,
+        "webhook_url": f"{settings.public_base_url.rstrip('/')}/public/whatsapp/{row.id}",
+        "verify_token": decrypt_text(settings, row.verify_token_enc),
+    }
+
+
+async def _check(token: str, phone_number_id: str) -> str:
+    """The number as Meta shows it, which also proves the token can use it."""
+    try:
+        found = await whatsapp.call(token, "GET", f"{phone_number_id}?fields=display_phone_number,verified_name")
+    except whatsapp.WhatsAppError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return str(found.get("display_phone_number") or "")[:40]
+
+
+@router.get("/{company_id}")
+async def get_number(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _admin(request, session, company_id)
+    return _public(request, await _number(session, company_id))
+
+
+@router.put("/{company_id}")
+async def save_number(company_id: str, body: NumberIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _admin(request, session, company_id)
+    if await session.get(Customer, company_id) is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    widget = await session.get(Widget, body.widget_id)
+    if widget is None or widget.company_id != company_id:
+        raise HTTPException(status_code=404, detail="Widget not found.")
+    settings = request.app.state.settings
+    row = await _number(session, company_id)
+    token = body.token.strip() or (decrypt_text(settings, row.token_enc) if row else "")
+    app_secret = body.app_secret.strip() or (decrypt_text(settings, row.app_secret_enc) if row else "")
+    if not token or not app_secret:
+        raise HTTPException(status_code=400, detail="Paste the access token and the app secret.")
+    phone_id, waba_id = body.phone_number_id.strip(), body.waba_id.strip()
+    display = await _check(token, phone_id)
+    taken = await session.scalar(
+        select(WhatsAppNumber.id).where(WhatsAppNumber.phone_number_id == phone_id, WhatsAppNumber.company_id != company_id)
+    )
+    if taken:
+        raise HTTPException(status_code=409, detail="This number is already connected to another company.")
+    try:  # without this Meta sends the account's messages nowhere
+        await whatsapp.call(token, "POST", f"{waba_id}/subscribed_apps")
+    except whatsapp.WhatsAppError as exc:
+        logger.warning("Could not subscribe to the WhatsApp account of company %s: %s", company_id, exc)
+    if row is None:
+        row = WhatsAppNumber(id=new_id(), company_id=company_id, verify_token_enc=encrypt_text(settings, secrets.token_urlsafe(24)))
+        session.add(row)
+    row.widget_id = widget.id
+    row.phone_number_id = phone_id
+    row.waba_id = waba_id
+    row.token_enc = encrypt_text(settings, token)
+    row.app_secret_enc = encrypt_text(settings, app_secret)
+    row.display_number = display
+    row.updated_at = utcnow()
+    await session.commit()
+    return _public(request, row)
+
+
+@router.post("/{company_id}/test")
+async def test_number(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _admin(request, session, company_id)
+    row = await _number(session, company_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=NOT_CONNECTED)
+    display = await _check(decrypt_text(request.app.state.settings, row.token_enc), row.phone_number_id)
+    return {"ok": True, "display_number": display}
+
+
+@router.delete("/{company_id}")
+async def delete_number(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _admin(request, session, company_id)
+    row = await _number(session, company_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=NOT_CONNECTED)
+    await session.execute(delete(WhatsAppChat).where(WhatsAppChat.bot_id == row.id))
+    await session.delete(row)
+    await session.commit()
+    return {"deleted": True}
+
+
+@webhook_router.get("/public/whatsapp/{config_id}")
+async def verify(config_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> PlainTextResponse:
+    """Meta's handshake when the webhook URL is saved there."""
+    row = await session.get(WhatsAppNumber, config_id)
+    asked = request.query_params
+    expected = decrypt_text(request.app.state.settings, row.verify_token_enc) if row else ""
+    given = asked.get("hub.verify_token", "")
+    if not expected or asked.get("hub.mode") != "subscribe" or not hmac.compare_digest(given.encode(), expected.encode()):
+        raise HTTPException(status_code=403, detail="Unknown webhook.")
+    return PlainTextResponse(asked.get("hub.challenge", ""))
+
+
+@webhook_router.post("/public/whatsapp/{config_id}")
+async def webhook(
+    config_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    x_hub_signature_256: str | None = Header(default=None),
+) -> dict:
+    """Check the signature and queue. The worker answers, so Meta is not kept waiting."""
+    row = await session.get(WhatsAppNumber, config_id)
+    raw = await request.body()
+    secret = decrypt_text(request.app.state.settings, row.app_secret_enc) if row else ""
+    expected = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    if not secret or not hmac.compare_digest((x_hub_signature_256 or "").encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Unknown webhook.")
+    for message_id, sender, text, name, at in _messages(raw, row.phone_number_id):
+        if _limiter(request).allow(f"whatsapp:{row.id}:{sender}", 20, 60):
+            await queue_message(session, row, message_id, sender, text, name, at)
+    return {"ok": True}
+
+
+def _messages(raw: bytes, phone_number_id: str) -> list[tuple[str, str, str, str, int]]:
+    """id, sender, text ("" when not text), profile name and time of each message for this number.
+
+    Delivery receipts and anything unreadable are skipped: an error would only make Meta send it again.
+    """
+    found = []
+    try:
+        values = [change["value"] for entry in json.loads(raw)["entry"] for change in entry["changes"]]
+    except (ValueError, KeyError, TypeError):
+        return []
+    for value in values:
+        try:
+            if str(value["metadata"]["phone_number_id"]) != phone_number_id:
+                continue
+            names = {c.get("wa_id"): (c.get("profile") or {}).get("name") for c in value.get("contacts") or []}
+            for message in value.get("messages") or []:
+                kind = message["type"]
+                if kind in _IGNORED_TYPES:
+                    continue
+                sender = str(int(message["from"]))
+                text = clean_text(str(message["text"]["body"])).strip() if kind == "text" else ""
+                if kind == "text" and not text:
+                    continue
+                name = clean_text(str(names.get(message["from"]) or "")).strip()
+                found.append((str(message["id"]), sender, text, name, int(message["timestamp"])))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return found

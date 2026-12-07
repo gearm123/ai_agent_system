@@ -299,6 +299,41 @@ class TelegramChat(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class WhatsAppNumber(Base):
+    """A company's WhatsApp Cloud API number. The widget gives its agent and handoff rules."""
+
+    __tablename__ = "whatsapp_numbers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), unique=True)
+    widget_id: Mapped[str] = mapped_column(ForeignKey("widgets.id"))
+    phone_number_id: Mapped[str] = mapped_column(String(40), unique=True)
+    waba_id: Mapped[str] = mapped_column(String(40))
+    token_enc: Mapped[str] = mapped_column(Text)
+    app_secret_enc: Mapped[str] = mapped_column(Text)
+    verify_token_enc: Mapped[str] = mapped_column(Text)
+    display_number: Mapped[str] = mapped_column(String(40), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WhatsAppChat(Base):
+    """One customer's chat with a company's number. bot_id is the number, named as in telegram_chats."""
+
+    __tablename__ = "whatsapp_chats"
+    __table_args__ = (UniqueConstraint("bot_id", "chat_id", name="uq_whatsapp_chats_bot_chat"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("whatsapp_numbers.id"))
+    chat_id: Mapped[str] = mapped_column(String(40))
+    contact_id: Mapped[str] = mapped_column(ForeignKey("contacts.id"))
+    contact_session_id: Mapped[str] = mapped_column(ForeignKey("contact_sessions.id"))
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (

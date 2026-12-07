@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.conversations import _readable
 from app.core.handoff import STAFF_ROLES, record_event, staff_member, waiting_seconds
 from app.db.models import Conversation, User, utcnow
-from app.channels.telegram_chat import queue_reply
+from app.channels.chat import queue_reply
+from app.channels.whatsapp_chat import WINDOW_CLOSED, window_open
+from app.queue.jobs import SEND_KINDS
 from app.db.repositories import add_message, list_messages
 from app.deps import get_session, identify, require_actor
 from app.schemas import ConversationDetail, ConversationOut, InboxItem, MessageOut, StaffReply
@@ -124,6 +126,8 @@ async def reply(
     actor = require_actor(request.state.actor)
     user = await _staff(session, actor)
     conversation = await _team_conversation(session, actor, conversation_id)
+    if conversation.channel == "whatsapp" and not await window_open(session, conversation):
+        raise HTTPException(status_code=409, detail=WINDOW_CLOSED)
     message = await add_message(
         session,
         conversation_id=conversation.id,
@@ -134,7 +138,7 @@ async def reply(
         author_id=user.id,
     )
     out = MessageOut.model_validate(message, from_attributes=True)
-    if conversation.channel == "telegram":
+    if conversation.channel in SEND_KINDS:
         await queue_reply(session, conversation, body.text)
     return out
 

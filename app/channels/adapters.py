@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-import httpx
-
-from app.channels import telegram
+from app.channels import telegram, whatsapp
 from app.config import Settings
 from app.connectors.imap_smtp import MailClient
 
@@ -32,22 +30,14 @@ async def send_email(settings: Settings, to: str, body: str, data: dict) -> None
 
 
 async def send_whatsapp(settings: Settings, to: str, body: str) -> None:
+    """Notifications go from the company's own number, or from the server's when the company has none."""
     address = (to or "").strip()
-    if not address or not settings.whatsapp_token.strip() or not settings.whatsapp_phone_id.strip():
+    token, phone_id = settings.company_whatsapp_token.strip(), settings.company_whatsapp_phone_id.strip()
+    if not token or not phone_id:
+        token, phone_id = settings.whatsapp_token.strip(), settings.whatsapp_phone_id.strip()
+    if not address or not token or not phone_id:
         raise ChannelNotConfigured("WhatsApp is not configured.")
-    url = f"https://graph.facebook.com/v21.0/{settings.whatsapp_phone_id.strip()}/messages"
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.post(
-            url,
-            headers={"Authorization": f"Bearer {settings.whatsapp_token.strip()}"},
-            json={
-                "messaging_product": "whatsapp",
-                "to": address,
-                "type": "text",
-                "text": {"body": body[:4000]},
-            },
-        )
-        response.raise_for_status()
+    await whatsapp.send_text(token, phone_id, address, body)
 
 
 async def send_telegram(settings: Settings, chat_id: str, body: str) -> None:

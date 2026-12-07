@@ -5,11 +5,12 @@ import { useI18n } from "../i18n";
 import { localTime } from "./Admin";
 import { Company, Problem, PURPOSES } from "./setupShared";
 import { TelegramBot } from "./TelegramSection";
+import { WhatsAppNumber } from "./WhatsAppSection";
 
 type Purpose = (typeof PURPOSES)[number][0];
-const HELP = { website: "secWebsiteHelp", admin: "secAdminHelp", internal: "secInternalHelp", telegram: "secTelegramHelp" } as const;
+const HELP = { website: "secWebsiteHelp", admin: "secAdminHelp", internal: "secInternalHelp", telegram: "secTelegramHelp", whatsapp: "secWhatsAppHelp" } as const;
 
-interface Status { row: Company; telegram: boolean; tools: number; errors: Record<Purpose, number> }
+interface Status { row: Company; telegram: boolean; whatsapp: boolean; tools: number; errors: Record<Purpose, number> }
 
 /** Read-only: what is set up and what is failing, refreshed after every save. */
 export function useSetupStatus(id: string, check: () => Promise<void>, version: number, company: Company | null) {
@@ -19,18 +20,19 @@ export function useSetupStatus(id: string, check: () => Promise<void>, version: 
     let live = true;
     (async () => {
       await check();
-      const [rows, data, servers, bot] = await Promise.all([
+      const [rows, data, servers, bot, number] = await Promise.all([
         api<Company[]>("/staff/onboarding"),
         api<{ sources: { source: string; status: string }[] }>("/staff/sources"),
         api<{ last_error: string }[]>(`/mcp-servers/${id}`),
         api<TelegramBot>(`/telegram/${id}`),
+        api<WhatsAppNumber>(`/whatsapp/${id}`),
       ]);
       const failed = data.sources.filter((item) => item.status === "failed" || item.status === "error").map((item) => item.source);
       const website = failed.filter((source) => source === "website").length;
       const records = failed.filter((source) => source === "company_records").length;
       const tools = servers.filter((item) => item.last_error).length;
       const row = rows.find((item) => item.company_id === id);
-      if (live && row) setStatus({ row, telegram: bot.configured, tools, errors: { website, admin: records + tools, internal: failed.length - website - records, telegram: 0 } });
+      if (live && row) setStatus({ row, telegram: bot.configured, whatsapp: number.configured, tools, errors: { website, admin: records + tools, internal: failed.length - website - records, telegram: 0, whatsapp: 0 } });
     })().catch(() => undefined);
     return () => { live = false; };
   }, [id, version, company]);
@@ -77,7 +79,7 @@ export function PurposeCards({ company, status, busy, toggle, search, error }: {
     if (!status) return ["…", "pill"];
     if (status.errors[key]) return [count(status.errors[key]), "pill error"];
     const row = status.row;
-    const ready = { website: Boolean(row.website_url) && row.widgets > 0, admin: row.api, internal: row.google || row.uploads > 0, telegram: status.telegram }[key];
+    const ready = { website: Boolean(row.website_url) && row.widgets > 0, admin: row.api, internal: row.google || row.uploads > 0, telegram: status.telegram, whatsapp: status.whatsapp }[key];
     return ready ? [t("srcConnected"), "pill ready"] : [t("status_not_set_up"), "pill"];
   }
   return (

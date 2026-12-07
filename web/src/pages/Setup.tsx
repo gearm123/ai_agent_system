@@ -6,15 +6,16 @@ import { STARTERS } from "./onboardingStarters";
 import { McpSection } from "./McpSection";
 import { Handover } from "./SetupHandover";
 import { TelegramSection } from "./TelegramSection";
+import { WhatsAppSection } from "./WhatsAppSection";
 import { AdminSection, InternalSection, People, WebsiteSection } from "./SetupSections";
 import { block, Company, openSetup, Problem, PURPOSES, SaveRow, send, useAction } from "./setupShared";
 import { Group, SectionHead, SectionLayout, useSection } from "./sectionLayout";
 import { PurposeCards, SetupHeader, useSetupStatus } from "./SetupOverview";
 
-const SECTIONS = ["overview", "company", "website", "admin", "internal", "telegram", "users", "handover"] as const;
+const SECTIONS = ["overview", "company", "website", "admin", "internal", "telegram", "whatsapp", "users", "handover"] as const;
 type SectionKey = (typeof SECTIONS)[number];
-const TITLES = { overview: "secOverview", company: "suBasics", website: "suWebsite", admin: "suAdmin", internal: "suInternal", telegram: "suTelegram", users: "suUsers", handover: "suHandover" } as const;
-const HELP = { overview: "secOverviewHelp", company: "secCompanyHelp", website: "secWebsiteHelp", admin: "secAdminHelp", internal: "secInternalHelp", telegram: "secTelegramHelp", users: "secUsersHelp", handover: "secHandoverHelp" } as const;
+const TITLES = { overview: "secOverview", company: "suBasics", website: "suWebsite", admin: "suAdmin", internal: "suInternal", telegram: "suTelegram", whatsapp: "suWhatsApp", users: "suUsers", handover: "suHandover" } as const;
+const HELP = { overview: "secOverviewHelp", company: "secCompanyHelp", website: "secWebsiteHelp", admin: "secAdminHelp", internal: "secInternalHelp", telegram: "secTelegramHelp", whatsapp: "secWhatsAppHelp", users: "secUsersHelp", handover: "secHandoverHelp" } as const;
 
 /** One page that sets up the selected company, or creates a new one. Platform admins only. */
 export function Setup({ me }: { me: Me }) {
@@ -82,6 +83,7 @@ export function Setup({ me }: { me: Me }) {
         {panel("admin", () => <><AdminSection {...section} /><McpSection {...section} /></>)}
         {panel("internal", () => <InternalSection {...section} />)}
         {panel("telegram", () => <Group><TelegramSection key={version} {...section} /></Group>)}
+        {panel("whatsapp", () => <Group><WhatsAppSection key={version} {...section} /></Group>)}
         {panel("users", () => <People check={check} saved={saved} version={version} />)}
         {panel("handover", () => <Handover companyId={id} check={check} version={version} website={has("website")} admin={has("admin")} saved={saved} />)}
       </SectionLayout>

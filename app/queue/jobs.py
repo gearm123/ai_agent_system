@@ -25,8 +25,11 @@ BACKUP_DATABASE = "backup_database"
 SIGNIN_EMAIL = "signin_email"
 TELEGRAM_UPDATE = "telegram_update"
 TELEGRAM_SEND = "telegram_send"
+WHATSAPP_UPDATE = "whatsapp_update"
+WHATSAPP_SEND = "whatsapp_send"
+SEND_KINDS = {"telegram": TELEGRAM_SEND, "whatsapp": WHATSAPP_SEND}
 # Claimed only by the chat loop, so a message never waits behind a sync.
-CHAT_KINDS = (TELEGRAM_UPDATE, TELEGRAM_SEND)
+CHAT_KINDS = (TELEGRAM_UPDATE, TELEGRAM_SEND, WHATSAPP_UPDATE, WHATSAPP_SEND)
 
 
 def claim_sql(dialect: str, kind: str | None = None) -> str:

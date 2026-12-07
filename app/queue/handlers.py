@@ -23,7 +23,7 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import BACKUP_DATABASE, RESUME_RUN, SIGNIN_EMAIL, TELEGRAM_SEND, TELEGRAM_UPDATE, enqueue
+from app.queue.jobs import BACKUP_DATABASE, RESUME_RUN, SIGNIN_EMAIL, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
 from app.security.crypto import decrypt_text
 
 logger = logging.getLogger(__name__)
@@ -160,6 +160,20 @@ async def handle_telegram_send(session: AsyncSession, payload: dict, ctx: Worker
     await send_reply(session, ctx.settings, payload)
 
 
+async def handle_whatsapp_update(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.whatsapp_chat import answer_message
+
+    await answer_message(
+        session, payload, settings=ctx.settings, registry=ctx.registry, gemini=ctx.gemini, agents=ctx.agents
+    )
+
+
+async def handle_whatsapp_send(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.whatsapp_chat import send_reply
+
+    await send_reply(session, ctx.settings, payload)
+
+
 async def handle_deliver(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
     conversation = await session.get(Conversation, payload.get("conversation_id"))
     if conversation is None:
@@ -214,7 +228,7 @@ async def handle_fire_reminder(session: AsyncSession, payload: dict, ctx: Worker
         bound = overlay(ctx.settings, company)
         token = current_company.set(company)
         try:
-            await push_external(conversation, plain, settings=bound)
+            await push_external(conversation, plain, session=session, settings=bound)
         finally:
             current_company.reset(token)
     if reminder.recurrence:
@@ -253,7 +267,7 @@ async def handle_resume(session: AsyncSession, payload: dict, ctx: WorkerContext
         bound = overlay(ctx.settings, company)
         token = current_company.set(company)
         try:
-            await push_external(conversation, body, settings=bound)
+            await push_external(conversation, body, session=session, settings=bound)
         finally:
             current_company.reset(token)
 
@@ -344,4 +358,6 @@ HANDLERS = {
     "sync_knowledge": handle_sync,
     TELEGRAM_UPDATE: handle_telegram_update,
     TELEGRAM_SEND: handle_telegram_send,
+    WHATSAPP_UPDATE: handle_whatsapp_update,
+    WHATSAPP_SEND: handle_whatsapp_send,
 }

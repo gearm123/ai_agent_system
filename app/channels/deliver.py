@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from app.channels.adapters import send_email, send_telegram, send_whatsapp
+from app.channels.adapters import send_email, send_telegram
 from app.config import Settings
 from app.db.models import Conversation
 from app.db.repositories import add_message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-async def push_external(conversation: Conversation, text: str, *, settings: Settings) -> None:
+async def push_external(conversation: Conversation, text: str, *, session: AsyncSession, settings: Settings) -> None:
     """Send to WhatsApp, Telegram, or email. Web threads have no external push."""
     channel = (conversation.channel or "web").strip() or "web"
     if channel == "web":
@@ -17,7 +17,9 @@ async def push_external(conversation: Conversation, text: str, *, settings: Sett
     body = text.strip()
     address = (conversation.channel_address or "").strip()
     if channel == "whatsapp":
-        await send_whatsapp(settings, address, body)
+        from app.channels.whatsapp_chat import send_to_customer  # imports the runner, which imports this package
+
+        await send_to_customer(session, settings, conversation, body)
     elif channel == "telegram":
         own = settings.model_copy(update={"telegram_bot_token": settings.company_telegram_bot_token})
         await send_telegram(own, address, body)
@@ -33,7 +35,7 @@ async def send_to_conversation(
     """Write the text where this conversation lives, and keep a copy in the thread."""
     channel = (conversation.channel or "web").strip() or "web"
     body = text.strip()
-    await push_external(conversation, body, settings=settings)
+    await push_external(conversation, body, session=session, settings=settings)
     await add_message(
         session,
         conversation_id=conversation.id,

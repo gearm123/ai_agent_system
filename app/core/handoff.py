@@ -49,8 +49,12 @@ def contact_line(contact: dict | None, who: str = "Visitor") -> str:
     return " · ".join(f"{label}: {value}" for label, value in parts if value)
 
 
+_CHAT_APPS = {"telegram": "Telegram", "whatsapp": "WhatsApp"}
+
+
 def visitor_label(conversation: Conversation) -> str:
-    return "Telegram user" if conversation.channel == "telegram" else "Visitor"
+    name = _CHAT_APPS.get(conversation.channel)
+    return f"{name} user" if name else "Visitor"
 
 
 def delivery_channels(settings: Settings) -> list[str]:
@@ -149,7 +153,7 @@ async def pass_to_team(
             "reason": conversation.escalation_reason or "",
             "summary": conversation.escalation_summary or "",
             "contact": contact_line(conversation.escalation_contact, visitor_label(conversation)),
-            "subject": "A Telegram user needs a person" if conversation.channel == "telegram" else "A customer needs a person",
+            "subject": f"A {visitor_label(conversation)} needs a person" if conversation.channel in _CHAT_APPS else "A customer needs a person",
         },
         settings,
         conversation,

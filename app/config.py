@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     sync_timeout_seconds: int = 3600  # one sync job's child process
     whatsapp_token: str = ""
     whatsapp_phone_id: str = ""
+    company_whatsapp_token: str = ""  # these two are filled per company by the overlay, never from the server
+    company_whatsapp_phone_id: str = ""
     telegram_bot_token: str = ""
     company_telegram_bot_token: str = ""  # filled per company by the overlay, never from the server
     timezone: str = "Asia/Jerusalem"

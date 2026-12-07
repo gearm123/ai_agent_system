@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.models import Customer, CustomerConfig, CustomerConnection, TelegramBot, Widget
+from app.db.models import Customer, CustomerConfig, CustomerConnection, TelegramBot, WhatsAppNumber, Widget
 from app.security.crypto import decrypt_secrets, decrypt_text, encrypt_secrets, encrypt_text
 
 current_company: ContextVar["CompanyCredentials | None"] = ContextVar("current_company", default=None)
@@ -68,6 +68,8 @@ class CompanyCredentials:
     extra_instructions: str = ""
     contact_email: str = ""
     telegram_bot_token: str = ""
+    whatsapp_token: str = ""
+    whatsapp_phone_id: str = ""
 
     def secret_flags(self) -> dict[str, bool]:
         return {
@@ -91,6 +93,8 @@ def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
             "company_contact_email": company.contact_email,
             "smtp_reply_to": "",
             "company_telegram_bot_token": company.telegram_bot_token,
+            "company_whatsapp_token": company.whatsapp_token,
+            "company_whatsapp_phone_id": company.whatsapp_phone_id,
             "company_website_url": company.website_url,
             "company_api_mode": company.company_api_mode or "mock",
             "company_api_dataset": company.company_api_dataset,
@@ -140,6 +144,13 @@ async def _contact_email(session: AsyncSession, customer_id: str) -> str:
 async def _telegram_token(session: AsyncSession, settings: Settings, customer_id: str) -> str:
     stored = await session.scalar(select(TelegramBot.token_enc).where(TelegramBot.company_id == customer_id))
     return _token(settings, stored or "")
+
+
+async def _whatsapp(session: AsyncSession, settings: Settings, customer_id: str) -> dict[str, str]:
+    row = await session.scalar(select(WhatsAppNumber).where(WhatsAppNumber.company_id == customer_id))
+    if row is None:
+        return {}
+    return {"whatsapp_token": _token(settings, row.token_enc), "whatsapp_phone_id": row.phone_number_id}
 
 
 async def load_company(session: AsyncSession, settings: Settings, customer_id: str) -> CompanyCredentials:
@@ -196,6 +207,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         extra_instructions=(config.extra_instructions if config else "") or "",
         contact_email=await _contact_email(session, customer_id),
         telegram_bot_token=await _telegram_token(session, settings, customer_id),
+        **await _whatsapp(session, settings, customer_id),
     )
 
 

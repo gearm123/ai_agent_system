@@ -9,6 +9,7 @@ import { ChangeHistory } from "./ChangeHistory";
 import { Customers } from "./Customers";
 import { Setup } from "./Setup";
 import { TelegramSection } from "./TelegramSection";
+import { WhatsAppSection } from "./WhatsAppSection";
 import { WebsitePages } from "./setupShared";
 import { Advanced, Group, SectionHead, SectionLayout, useSection } from "./sectionLayout";
 import { EMBED_PHP, EMBED_SCRIPT, embedNode, embedPython } from "./embedExamples";
@@ -519,14 +520,14 @@ function Field({ label, help, children }: { label: string; help?: string; childr
 
 const SETTINGS = {
   company: ["suBasics", "secCompanyHelp"], website: ["secEmbed", "secEmbedHelp"], admin: ["secApi", "secAdminHelp"],
-  rules: ["wpTitle", "secRulesHelp"], telegram: ["suTelegram", "secTelegramHelp"], data: ["dataTitle", "secDataHelp"],
+  rules: ["wpTitle", "secRulesHelp"], telegram: ["suTelegram", "secTelegramHelp"], whatsapp: ["suWhatsApp", "secWhatsAppHelp"], data: ["dataTitle", "secDataHelp"],
 } as const;
 type SettingsKey = keyof typeof SETTINGS;
 
 function SettingsPage({ me }: { me: Me }) {
   const { t } = useI18n();
   const owner = me.user.role === "admin" || me.platform_admin;
-  const keys = (Object.keys(SETTINGS) as SettingsKey[]).filter((key) => key === "rules" ? owner : key === "telegram" || key === "data" ? owner && Boolean(me.company) : true);
+  const keys = (Object.keys(SETTINGS) as SettingsKey[]).filter((key) => key === "rules" ? owner : key === "telegram" || key === "whatsapp" || key === "data" ? owner && Boolean(me.company) : true);
   const { current, search, open } = useSection(keys, "company");
   const seen = useRef(new Set<SettingsKey>());
   seen.current.add(current);
@@ -539,6 +540,7 @@ function SettingsPage({ me }: { me: Me }) {
       <div className="cards" hidden={!form}><Settings current={current} open={open} /></div>
       {panel("rules", () => <WritePolicy />)}
       {panel("telegram", () => <Group><TelegramSection key={me.company!.id} id={me.company!.id} /></Group>)}
+      {panel("whatsapp", () => <Group><WhatsAppSection key={me.company!.id} id={me.company!.id} /></Group>)}
       {panel("data", () => <CompanyData company={me.company!} platform={me.platform_admin} />)}
     </SectionLayout>
   );

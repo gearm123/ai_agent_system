@@ -42,6 +42,7 @@ export function Customers() {
           ["monLast", seen.last_activity ? new Date(seen.last_activity).toLocaleString() : "—", "/app/reports?tab=activity"],
           ["monConversations", seen.conversations, activity],
           ["monTelegram", seen.telegram, activity],
+          ["monWhatsApp", seen.whatsapp, activity],
           ["monHandoffs", seen.handoffs, "/app/inbox"],
           ["monFailed", seen.failed_runs, `${activity}&status=failed`],
           ["monSync", seen.sync_errors, "/app/admin/sources"],

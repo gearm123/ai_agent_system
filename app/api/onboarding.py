@@ -25,6 +25,7 @@ from app.db.models import (
     SourceSync,
     StaffLoginToken,
     TelegramBot,
+    WhatsAppNumber,
     UploadedItem,
     User,
     UserSource,
@@ -45,6 +46,11 @@ router = APIRouter(prefix="/staff/onboarding", dependencies=[Depends(identify)])
 # What a customer uses the product for, and the agent that does it.
 PURPOSE_AGENTS = {"website": "website-assistant", "admin": "admin-assistant", "internal": "office-assistant"}
 EMBEDDED_AGENT = PURPOSE_AGENTS["admin"]
+# Chat apps have no agent of their own: they use a widget's.
+CHANNEL_PURPOSES = {
+    "telegram": (TelegramBot, "Disconnect the Telegram bot first."),
+    "whatsapp": (WhatsAppNumber, "Disconnect the WhatsApp number first."),
+}
 
 
 class BasicsIn(BaseModel):
@@ -55,7 +61,7 @@ class BasicsIn(BaseModel):
 
 
 class PurposesIn(BaseModel):
-    purposes: list[Literal["website", "admin", "internal", "telegram"]]
+    purposes: list[Literal["website", "admin", "internal", "telegram", "whatsapp"]]
 
 
 class WebsiteIn(BaseModel):
@@ -128,8 +134,9 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
     files = await session.get(SourceSync, (company_id, "onedrive"))
     files_status = "not_set_up" if not microsoft_connected else (files.status if files else "idle")
     purposes = [purpose for purpose, agent in PURPOSE_AGENTS.items() if agent in enabled]
-    if ((config.onboarding if config else None) or {}).get("telegram") or await count(TelegramBot, TelegramBot.company_id):
-        purposes.append("telegram")  # it has no agent of its own: the bot uses a widget's
+    for purpose, (model, _refusal) in CHANNEL_PURPOSES.items():
+        if ((config.onboarding if config else None) or {}).get(purpose) or await count(model, model.company_id):
+            purposes.append(purpose)
     return {
         "company_id": company_id,
         "name": company.name,
@@ -227,10 +234,10 @@ async def save_purposes(
     _platform_admin(request)
     _company_row, config = await _company(session, company_id)
     enabled = await _agents(session, company_id)
-    telegram = "telegram" in body.purposes
-    if not telegram and await session.scalar(select(TelegramBot.id).where(TelegramBot.company_id == company_id)):
-        raise HTTPException(status_code=400, detail="Disconnect the Telegram bot first.")
-    config.onboarding = {**(config.onboarding or {}), "telegram": telegram}
+    for purpose, (model, refusal) in CHANNEL_PURPOSES.items():
+        if purpose not in body.purposes and await session.scalar(select(model.id).where(model.company_id == company_id)):
+            raise HTTPException(status_code=400, detail=refusal)
+    config.onboarding = {**(config.onboarding or {}), **{purpose: purpose in body.purposes for purpose in CHANNEL_PURPOSES}}
     wanted = {PURPOSE_AGENTS[purpose] for purpose in body.purposes if purpose in PURPOSE_AGENTS}
     for agent in PURPOSE_AGENTS.values():
         if agent in wanted and agent not in enabled:
