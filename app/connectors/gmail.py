@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
+from email.utils import formataddr, getaddresses
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -16,6 +17,7 @@ from app.connectors.mail_text import clean_email_body
 
 GMAIL_SCOPE = ["https://www.googleapis.com/auth/gmail.readonly"]
 GMAIL_SEND_SCOPE = ["https://www.googleapis.com/auth/gmail.send"]
+GMAIL_COMPOSE_SCOPE = ["https://www.googleapis.com/auth/gmail.compose"]
 
 
 class GmailClient:
@@ -89,15 +91,48 @@ class GmailClient:
 
     def send(self, *, to: str, subject: str, body: str, cc: str | None = None) -> dict[str, Any]:
         """Send as the connected Gmail account. Requires the gmail.send scope on that login."""
-        message = EmailMessage()
-        message["To"] = to
-        message["Subject"] = subject
-        if cc:
-            message["Cc"] = cc
-        message.set_content(body)
-        raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
+        raw = _raw(to, subject, body, cc)
         self._send_api().users().messages().send(userId="me", body={"raw": raw}).execute()
         return {"status": "sent", "to": to, "subject": subject}
+
+    def create_draft(self, to: str, subject: str, body: str, cc: str | None = None) -> dict[str, Any]:
+        drafts = self._build(GMAIL_COMPOSE_SCOPE).users().drafts()
+        created = drafts.create(userId="me", body={"message": {"raw": _raw(to, subject, body, cc)}}).execute()
+        return {"status": "draft_saved", "draft_id": created.get("id"), "to": to, "subject": subject}
+
+    def reply(self, message_id: str, body: str, reply_all: bool = False) -> dict[str, Any]:
+        """Answer in the same thread. Reply-all copies everyone on the message except this account."""
+        original = self._api().users().messages().get(
+            userId="me", id=message_id, format="metadata",
+            metadataHeaders=["From", "Reply-To", "To", "Cc", "Subject", "Message-ID", "References"],
+        ).execute()
+        headers = {item["name"].lower(): item["value"] for item in original.get("payload", {}).get("headers") or []}
+        me = str(self._api().users().getProfile(userId="me").execute().get("emailAddress") or "").lower()
+        sender = headers.get("reply-to") or headers.get("from", "")
+        mine = any(address.lower() == me for _name, address in getaddresses([sender]))
+        seen = {me}
+
+        def people(*values: str) -> str:
+            found = []
+            for name, address in getaddresses([value for value in values if value]):
+                if address and address.lower() not in seen:
+                    seen.add(address.lower())
+                    found.append(formataddr((name, address)))
+            return ", ".join(found)
+
+        # Answering your own message goes to the people you wrote to.
+        to = people(headers.get("to", "")) if mine else people(sender)
+        cc = people("" if mine else headers.get("to", ""), headers.get("cc", "")) if reply_all else ""
+        if not to:
+            raise RuntimeError("That message has nobody to reply to.")
+        subject = headers.get("subject", "")
+        if not subject.lower().startswith("re:"):
+            subject = f"Re: {subject}"
+        parent = headers.get("message-id", "")
+        thread = {"In-Reply-To": parent, "References": f"{headers.get('references', '')} {parent}".strip()} if parent else {}
+        sent = {"raw": _raw(to, subject, body, cc, thread), "threadId": original.get("threadId")}
+        self._send_api().users().messages().send(userId="me", body=sent).execute()
+        return {"status": "sent", "message_id": message_id, "reply_all": reply_all, "to": to, "cc": cc}
 
     def attachment_text(self, message_id: str, attachment_id: str, name: str = "") -> str:
         """The readable text of one attachment: pdf, docx, xlsx, csv and plain text. Anything else is empty."""
@@ -163,6 +198,18 @@ class GmailClient:
         if token:
             return user_service(self.settings, token, scopes, "gmail", "v1")
         return delegated_service(self.settings, scopes, "gmail", "v1")
+
+
+def _raw(to: str, subject: str, body: str, cc: str | None = None, headers: dict[str, str] | None = None) -> str:
+    message = EmailMessage()
+    message["To"] = to
+    message["Subject"] = subject
+    if cc:
+        message["Cc"] = cc
+    for name, value in (headers or {}).items():
+        message[name] = value
+    message.set_content(body)
+    return base64.urlsafe_b64encode(message.as_bytes()).decode()
 
 
 def _attachment_names(payload: dict[str, Any]) -> list[str]:

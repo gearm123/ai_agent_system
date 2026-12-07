@@ -9,6 +9,7 @@ from app.companies import company_service_account, connection_needs_reconnect, g
 from app.connectors.google_workspace import GoogleNotConfigured, delegated_service, user_service
 
 CALENDAR_SCOPE = ["https://www.googleapis.com/auth/calendar.readonly"]
+CALENDAR_WRITE_SCOPE = ["https://www.googleapis.com/auth/calendar.events"]
 PAST_DAYS = 90
 FUTURE_DAYS = 180
 
@@ -72,16 +73,53 @@ class CalendarClient:
         item = self._api().events().get(calendarId=calendar_id or "primary", eventId=event_id).execute()
         return _event(item)
 
+    # Writes go to the primary calendar, and Google mails the attendees.
+
+    def create_event(self, fields: dict[str, Any]) -> dict[str, Any]:
+        created = self._write_events().insert(calendarId="primary", body=_event_body(fields), sendUpdates="all").execute()
+        return {"status": "created", "event_id": created.get("id"), "subject": fields.get("subject")}
+
+    def update_event(self, event_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        self._write_events().patch(calendarId="primary", eventId=event_id, body=_event_body(fields), sendUpdates="all").execute()
+        return {"status": "updated", "event_id": event_id}
+
+    def cancel_event(self, event_id: str) -> dict[str, Any]:
+        self._write_events().delete(calendarId="primary", eventId=event_id, sendUpdates="all").execute()
+        return {"status": "cancelled", "event_id": event_id}
+
+    def _write_events(self):
+        return self._build(CALENDAR_WRITE_SCOPE).events()
+
     def _api(self):
         if self._service is None:
-            if connection_needs_reconnect("google") and not google_refresh():
-                raise GoogleNotConfigured("Google needs to be reconnected.")
-            token = google_refresh()
-            if token:
-                self._service = user_service(self.settings, token, CALENDAR_SCOPE, "calendar", "v3")
-            else:
-                self._service = delegated_service(self.settings, CALENDAR_SCOPE, "calendar", "v3")
+            self._service = self._build(CALENDAR_SCOPE)
         return self._service
+
+    def _build(self, scopes: list[str]):
+        if connection_needs_reconnect("google") and not google_refresh():
+            raise GoogleNotConfigured("Google needs to be reconnected.")
+        token = google_refresh()
+        if token:
+            return user_service(self.settings, token, scopes, "calendar", "v3")
+        return delegated_service(self.settings, scopes, "calendar", "v3")
+
+
+def _event_body(fields: dict[str, Any]) -> dict[str, Any]:
+    """The event for the fields given; a field left out is left alone on an update."""
+    zone = str(fields.get("time_zone") or "UTC")
+    body: dict[str, Any] = {}
+    if fields.get("subject") is not None:
+        body["summary"] = fields["subject"]
+    for key in ("start", "end"):
+        if fields.get(key) is not None:
+            body[key] = {"dateTime": fields[key], "timeZone": zone}
+    if fields.get("attendees") is not None:
+        body["attendees"] = [{"email": part.strip()} for part in str(fields["attendees"]).replace(";", ",").split(",") if part.strip()]
+    if fields.get("location") is not None:
+        body["location"] = fields["location"]
+    if fields.get("body") is not None:
+        body["description"] = fields["body"]
+    return body
 
 
 def _event(item: dict[str, Any]) -> dict[str, Any]:

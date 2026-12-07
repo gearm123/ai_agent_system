@@ -24,8 +24,12 @@ GOOGLE_SOURCES = {
     "gmail": (
         "https://www.googleapis.com/auth/gmail.readonly",
         "https://www.googleapis.com/auth/gmail.send",
+        "https://www.googleapis.com/auth/gmail.compose",
     ),
-    "google_calendar": "https://www.googleapis.com/auth/calendar.readonly",
+    "google_calendar": (
+        "https://www.googleapis.com/auth/calendar.readonly",
+        "https://www.googleapis.com/auth/calendar.events",
+    ),
 }
 MICROSOFT_SOURCES = {
     "outlook_mail": ("Mail.ReadWrite", "Mail.Send"),

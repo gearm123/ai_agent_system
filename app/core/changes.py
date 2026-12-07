@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 from app.connectors import get_company_api
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
-from app.core.write_paths import EXCEL_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
+from app.core.write_paths import EXCEL_WRITE_TOOLS, GOOGLE_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
 from app.db.models import AgentRun, ChangeRecord, CustomerConfig, Message
 from app.db.repositories import add_message
 
@@ -40,6 +40,22 @@ def with_static_body(plan: ChangePlan | None, args: dict[str, Any]) -> dict[str,
         return args
     body = {**wrap_body(rule, args.get("body") or {}), **(rule.static_body or {})}
     return {**args, "body": body} if body else args
+
+
+async def refusal(ctx: ToolContext, tool: str, args: dict[str, Any]) -> str | None:
+    """Why an Excel or Word write could not run now, so that no approval is asked for it. Nothing is changed."""
+    try:
+        if tool in EXCEL_WRITE_TOOLS:
+            from app.core import excel_changes
+
+            return await excel_changes.refusal(ctx, tool, args)
+        if tool in WORD_WRITE_TOOLS:
+            from app.tools import word
+
+            return await word.refusal(ctx, tool, args)
+    except TimeoutError:
+        return "The file could not be checked in time, so nothing was queued. Try again."
+    return None
 
 
 async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[str, Any]) -> ChangePlan:
@@ -322,12 +338,12 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
         from app.core import word_changes
 
         return word_changes.summary(row)
-    if row.tool in OUTLOOK_WRITE_TOOLS:
-        label = {
-            "outlook_send_email": "email sent to", "outlook_create_draft": "email draft for",
-            "outlook_reply_email": "reply sent to message", "outlook_create_event": "calendar event created:",
-            "outlook_update_event": "calendar event updated:", "outlook_cancel_event": "calendar event cancelled:",
-        }[row.tool]
+    if row.tool in OUTLOOK_WRITE_TOOLS or row.tool in GOOGLE_WRITE_TOOLS:
+        label = next(text for ending, text in (
+            ("_send_email", "email sent to"), ("_create_draft", "email draft for"),
+            ("_reply_email", "reply sent to message"), ("_create_event", "calendar event created:"),
+            ("_update_event", "calendar event updated:"), ("_cancel_event", "calendar event cancelled:"),
+        ) if row.tool.endswith(ending))
         return _short(f"{label} {row.path}" + (f": {sent['subject']}" if sent.get("subject") and "to" in sent else ""))
     if row.tool in EXCEL_WRITE_TOOLS and isinstance(row.before, dict):
         from app.core import excel_changes

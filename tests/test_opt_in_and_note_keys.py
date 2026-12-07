@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -68,8 +69,10 @@ async def test_a_key_replaces_the_note_for_the_same_user_and_agent(session):
 async def test_style_notes_load_first_and_others_fill_the_limit(session):
     await seed_companies(session)
 
+    written = iter(range(100))
+
     async def add(content: str):
-        await create_note(
+        note = await create_note(
             session,
             customer_id="acme_test",
             agent_name="dating-coach",
@@ -78,6 +81,9 @@ async def test_style_notes_load_first_and_others_fill_the_limit(session):
             source="agent",
             created_by="dating-coach",
         )
+        # The clock can give two quick writes the same time (about 16 ms steps on Windows), and the order is by time.
+        note.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=next(written))
+        await session.commit()
 
     await add("Style: short replies.")
     await add("Style: no emojis.")

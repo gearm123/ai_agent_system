@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.connectors import mcp_client
 from app.core.approvals import queue_approval, summarize_action
-from app.core.changes import ChangeNotSaved, abandon_change, begin_change, post_changes, prepare_change, record_change, with_static_body
+from app.core.changes import ChangeNotSaved, abandon_change, begin_change, post_changes, prepare_change, record_change, refusal, with_static_body
 from app.core.write_paths import is_read
 from app.core.write_policy import BLOCKED_MESSAGE, decide_write
 from app.core.context_builder import (
@@ -84,6 +84,11 @@ VISITOR_BLOCKED_TOOLS = {
     "word_fill_placeholders",
     "word_replace_text",
     "word_append_paragraph",
+    "gmail_reply_email",
+    "gmail_create_draft",
+    "google_calendar_create_event",
+    "google_calendar_update_event",
+    "google_calendar_cancel_event",
     "outlook_send_email",
     "outlook_reply_email",
     "outlook_create_draft",
@@ -1247,6 +1252,9 @@ async def _execute_call(
     if decision == "block":
         return packed({"error": BLOCKED_MESSAGE}, None, clean)
     if decision == "approve" and writes:
+        refused = await refusal(ctx, name, clean)
+        if refused:
+            return packed({"error": refused}, None, clean)
         summary = summarize_action(name, clean)
         if name == "request_approval":
             summary = str(clean.get("summary") or summary)

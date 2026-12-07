@@ -8,6 +8,7 @@ restores the previous OneDrive version: see app/core/word_changes.py.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 from typing import Any
 
 from app.connectors.microsoft_drive import join_id
@@ -83,6 +84,23 @@ def register(registry: Registry) -> None:
     }
 
 
+_CHECK_ONLY: ContextVar[bool] = ContextVar("word_check_only", default=False)
+
+
+async def refusal(ctx: ToolContext, tool: str, args: dict[str, Any]) -> str | None:
+    """Whether the write could run now: the tool itself, stopping short of saving anything."""
+    implementation = {
+        "word_create_document": word_create_document, "word_fill_placeholders": word_fill_placeholders,
+        "word_replace_text": word_replace_text, "word_append_paragraph": word_append_paragraph,
+    }[tool]
+    token = _CHECK_ONLY.set(True)
+    try:
+        result = await asyncio.wait_for(implementation(ctx, **args), timeout=ctx.settings.tool_timeout_seconds)
+    finally:
+        _CHECK_ONLY.reset(token)
+    return result.get("error")
+
+
 async def _run(ctx: ToolContext, work, args: dict[str, Any]) -> dict:
     client = WordClient(ctx.settings)
     if not client.configured():
@@ -111,7 +129,10 @@ def _edit(client: WordClient, limits: dict, file_id: str, change) -> dict:
     drive, item, name, meta = client.open_file(file_id, limits)
     document = open_document(client.download(drive, item))
     words = change(document)
-    version = None
+    if _CHECK_ONLY.get():
+        if not client.current_version(drive, item):
+            raise WordRefused("This file has no version history, so the change could not be undone. Nothing was changed.")
+        return {}
     client.upload(drive, item, to_bytes(document), meta.get("eTag"))
     version = client.current_version(drive, item)
     return {"status": "updated", "file": join_id(drive, item), "name": name, "change": words, "version": version}
@@ -142,6 +163,8 @@ async def word_create_document(
                 document.add_paragraph(str(args["text"]))
             words = "created blank"
         left = leftover_placeholders(document)
+        if _CHECK_ONLY.get():
+            return {}
         made = client.create(drive, folder, title, to_bytes(document))
         result = {"status": "created", "file": join_id(drive, str(made.get("id") or "")), "name": made.get("name") or title, "change": words}
         if left:

@@ -71,6 +71,14 @@ EXCEL_WRITE_TOOLS = ("excel_update_range", "excel_update_table_row", "excel_add_
 # Word writes: a whole-file change, so they wait for approval unless a rule says otherwise.
 WORD_WRITE_TOOLS = ("word_create_document", "word_fill_placeholders", "word_replace_text", "word_append_paragraph")
 # Outlook mail and calendar writes: they cannot be undone, so they wait for approval unless a rule names them.
+GOOGLE_WRITE_TOOLS = (
+    "gmail_reply_email",
+    "gmail_create_draft",
+    "google_calendar_create_event",
+    "google_calendar_update_event",
+    "google_calendar_cancel_event",
+)
+
 OUTLOOK_WRITE_TOOLS = (
     "outlook_send_email",
     "outlook_reply_email",

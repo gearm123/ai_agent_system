@@ -192,27 +192,39 @@ async def test_revert_is_a_conflict_when_someone_saved_since(session, drive):
 
 
 @pytest.mark.asyncio
-async def test_locked_protected_and_oversized_files_are_refused_without_a_write(session, drive):
+async def test_what_cannot_run_is_refused_without_an_approval(session, drive):
+    drive.files["01TEXT"] = {"name": "notes.txt", "versions": [("1.0", b"x")], "parent": "root"}
     calls = [
         ("word_append_paragraph", {"file_id": "b!me:01LOCKED", "text": "x"}),
         ("word_append_paragraph", {"file_id": "b!me:01HUGE", "text": "x"}),
+        ("word_append_paragraph", {"file_id": "b!me:01SECRET", "text": "x"}),
+        ("word_append_paragraph", {"file_id": "b!me:01TEXT", "text": "x"}),
+        ("word_create_document", {"folder_id": "b!me:FOLDER", "name": "New", "template_id": "b!me:01SECRET"}),
+        ("word_replace_text", {"file_id": CONTRACT, "find": "not there", "replace": "x"}),
     ]
-    result, registry, agent, gemini, settings = await _turn(session, *calls)
-    first, second = await _approve_all(session, result, registry, agent, gemini, settings)
-    assert first.status == second.status == "failed"  # refused when it would run, before anything is written
-    assert "locked" in first.result["error"].lower() and "larger" in second.result["error"]
-    assert len(drive.files["01LOCKED"]["versions"]) == len(drive.files["01HUGE"]["versions"]) == 1
+    expected = ("locked", "larger", "password", "Only .docx", "password", "not in the document")
+    for call, wanted in zip(calls, expected):
+        result, _registry, _agent, gemini, _settings = await _turn(session, call)
+        assert result.pending_approvals == [] and wanted in str(gemini.calls[-1]["contents"]), call
+    assert not (await session.scalars(select(Approval))).all()
+    assert len(drive.files) == 7 and all(len(row["versions"]) <= 1 for row in drive.files.values())
 
-    drive.locked = True  # a save that Graph answers with 423
+
+@pytest.mark.asyncio
+async def test_a_file_outside_the_folder_limits_is_not_queued(session, drive, monkeypatch):
+    monkeypatch.setattr("app.knowledge.onedrive.resolve_folders", lambda client, limits: set())
+    monkeypatch.setattr("app.config.Settings.microsoft_folders", property(lambda self: {"Contracts": "x"}))
+    result, _registry, _agent, gemini, _settings = await _turn(session, ("word_append_paragraph", {"file_id": CONTRACT, "text": "x"}))
+    assert result.pending_approvals == [] and "outside the OneDrive folder limits" in str(gemini.calls[-1])
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_finds_the_file_locked_fails_without_a_write(session, drive):
     result, registry, agent, gemini, settings = await _turn(session, ("word_append_paragraph", {"file_id": CONTRACT, "text": "More"}))
+    drive.locked = True  # a save that Graph answers with 423
     (done,) = await _approve_all(session, result, registry, agent, gemini, settings)
     assert done.status == "failed" and "locked" in done.result["error"].lower()
     assert len(drive.files["01CONTRACT"]["versions"]) == 1
-
-    drive.locked = False
-    result, registry, agent, gemini, settings = await _turn(session, ("word_append_paragraph", {"file_id": "b!me:01SECRET", "text": "x"}))
-    (done,) = await _approve_all(session, result, registry, agent, gemini, settings)
-    assert done.status == "failed" and "password" in done.result["error"]
 
 
 @pytest.mark.asyncio

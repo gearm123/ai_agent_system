@@ -269,6 +269,27 @@ async def test_policy_rules_and_bulk_writes_still_wait_for_approval(api, workboo
     assert workbook.writes == 0 and "pending_approval" in str([row["content"] for row in thread["messages"]])
 
 
+@pytest.mark.asyncio
+async def test_what_cannot_run_is_refused_without_an_approval(api, workbook, monkeypatch):
+    client, application = api
+    headers = await _staff(application, {"rules": [{"match": {"tool": "excel_update_range"}, "decision": "approve"}]})
+
+    async def refused(file_id: str) -> str:
+        call = ("excel_update_range", {"file_id": file_id, "sheet": "Sheet1", "address": "C14", "values": [[1]]})
+        thread = await _turn(client, application, headers, call)
+        text = str([row["content"] for row in thread["messages"]])
+        assert "pending_approval" not in text and workbook.writes == 0
+        return text
+
+    assert "Only .xlsx" in await refused("b!me:01SHEET")
+    workbook.locked = True
+    assert "open in Excel by someone else" in await refused(FILE)
+    workbook.locked = False
+    plain = workbook.metadata
+    monkeypatch.setattr(workbook, "metadata", lambda self, d, i: {**plain(self, d, i), "publication": {"level": "checkout"}})
+    assert "locked" in await refused(FILE)
+
+
 def test_the_default_decision_is_auto_for_staff_only():
     company = type("Company", (), {"write_policy": None, "company_api_write_paths": []})()
     args = {"file_id": FILE, "sheet": "Sheet1", "address": "C14", "values": [[1]]}

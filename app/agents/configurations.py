@@ -148,6 +148,11 @@ Good answer: "From accounts@supplier.example. Subject: Invoice 1882. Date: 2 Mar
     "tools": [
         "email_draft_reply",
         "email_send",
+        "gmail_reply_email",
+        "gmail_create_draft",
+        "google_calendar_create_event",
+        "google_calendar_update_event",
+        "google_calendar_cancel_event",
         "outlook_send_email",
         "outlook_reply_email",
         "outlook_create_draft",

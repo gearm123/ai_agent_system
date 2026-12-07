@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from app.connectors.microsoft_excel import (
+    LOCKED,
     MAX_CELLS,
     ExcelClient,
     ExcelLocked,
@@ -97,8 +98,30 @@ async def prepare(ctx: Any, tool: str, args: dict[str, Any]) -> ChangePlan:
     return ChangePlan(before=before, reversible=True)
 
 
+async def refusal(ctx: Any, tool: str, args: dict[str, Any]) -> str | None:
+    """Whether the write could run now: the same checks and read as the snapshot, then a session that writes nothing."""
+    plan = await prepare(ctx, tool, args)
+    if plan.error:
+        return plan.error
+    drive, _, item = plan.before["file"].partition(":")
+
+    def unlocked() -> None:
+        with ExcelClient(ctx.settings).session(drive, item):
+            pass
+
+    try:
+        await asyncio.wait_for(asyncio.to_thread(unlocked), timeout=ctx.settings.tool_timeout_seconds)
+    except (ExcelRefused, ExcelLocked) as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"The workbook cannot be opened for editing, so nothing was changed. {exc}"
+    return None
+
+
 def _snapshot(client: ExcelClient, limits: dict, tool: str, args: dict[str, Any]) -> dict:
     drive, item, name = client.open_file(str(args.get("file_id") or ""), limits)
+    if (client.metadata(drive, item).get("publication") or {}).get("level") == "checkout":
+        raise ExcelLocked(LOCKED)
     base = {"file": f"{drive}:{item}", "name": name}
     if tool == "excel_update_range":
         sheet, address, _cells = range_args(args)

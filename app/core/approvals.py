@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.connectors import mcp_client
 from app.core.registry import Registry
 from app.core.types import AgentConfig, ToolContext
-from app.core.write_paths import OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS
+from app.core.write_paths import GOOGLE_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS
 from app.db.models import AgentRun, Approval, Conversation, User, utcnow
 from app.db.repositories import create_approval
 from app.notifications import notify
@@ -29,28 +29,29 @@ def apply_edits(payload: dict[str, Any] | None, edits: dict[str, Any] | None) ->
     return updated
 
 
-def outlook_summary(action: str, args: dict[str, Any]) -> str:
-    """The approval card for an Outlook write: who, what, and the full text, so the approver sees all of it."""
+def mail_calendar_summary(action: str, args: dict[str, Any]) -> str:
+    """The approval card for an Outlook or Google mail or calendar write: who, what, and the full text, so the approver sees all of it."""
 
     def line(label: str, value: Any) -> str:
         return f"{label}: {value}\n" if value not in (None, "") else ""
 
     body = str(args.get("body") or args.get("comment") or "")
-    if action == "outlook_send_email" or action == "outlook_create_draft":
-        title = "Send email" if action == "outlook_send_email" else "Save email draft (not sent)"
+    calendar = "Outlook" if action in OUTLOOK_WRITE_TOOLS else "Google"
+    if action.endswith(("_send_email", "_create_draft")):
+        title = "Send email" if action.endswith("_send_email") else "Save email draft (not sent)"
         head = line("To", args.get("to")) + line("Cc", args.get("cc")) + line("Subject", args.get("subject"))
         return f"{title}\n{head}\n{body}"
-    if action == "outlook_reply_email":
+    if action.endswith("_reply_email"):
         kind = "Reply to all" if args.get("reply_all") else "Reply"
         return f"{kind} to message {args.get('message_id')}\n\n{body}"
-    if action == "outlook_cancel_event":
-        return f"Cancel Outlook event {args.get('event_id')}\n{line('Note to attendees', args.get('comment'))}".rstrip()
-    verb = "Create" if action == "outlook_create_event" else f"Update event {args.get('event_id')}:"
+    if action.endswith("_cancel_event"):
+        return f"Cancel {calendar} event {args.get('event_id')}\n{line('Note to attendees', args.get('comment'))}".rstrip()
+    verb = "Create" if action.endswith("_create_event") else f"Update event {args.get('event_id')}:"
     fields = "".join(
         line(label, args.get(key))
         for label, key in (("Title", "subject"), ("Start", "start"), ("End", "end"), ("Attendees", "attendees"), ("Location", "location"))
     )
-    return f"{verb} Outlook calendar event\n{fields}\n{body}".rstrip()
+    return f"{verb} {calendar} calendar event\n{fields}\n{body}".rstrip()
 
 
 def word_summary(action: str, args: dict[str, Any]) -> str:
@@ -73,8 +74,8 @@ def summarize_action(action: str, args: dict[str, Any]) -> str:
         return f"Send email to {args.get('to')} with subject '{args.get('subject')}'."
     if action in WORD_WRITE_TOOLS:
         return word_summary(action, args)
-    if action in OUTLOOK_WRITE_TOOLS:
-        return outlook_summary(action, args)
+    if action in OUTLOOK_WRITE_TOOLS or action in GOOGLE_WRITE_TOOLS:
+        return mail_calendar_summary(action, args)
     if action == "drive_upload_file":
         return f"Upload '{args.get('name')}' to folder {args.get('folder')}."
     if action == "drive_move_file":
