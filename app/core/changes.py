@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 from app.connectors import get_company_api
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
-from app.core.write_paths import EXCEL_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
+from app.core.write_paths import EXCEL_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
 from app.db.models import AgentRun, ChangeRecord, CustomerConfig, Message
 from app.db.repositories import add_message
 
@@ -48,6 +48,10 @@ async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[s
         from app.core import excel_changes
 
         return await excel_changes.prepare(ctx, tool, args)
+    if tool in WORD_WRITE_TOOLS:
+        from app.core import word_changes
+
+        return await word_changes.prepare(ctx, tool, args)
     match = match_write(company, tool, args)
     if match is None:
         return ChangePlan()
@@ -112,6 +116,11 @@ async def record_change(ctx: ToolContext, tool: str, args: dict[str, Any], respo
 
             undo_method, undo_path = excel_changes.undo(plan, response)
             target = excel_changes.target(args, response, plan.before)
+        if tool in WORD_WRITE_TOOLS:
+            from app.core import word_changes
+
+            undo_method, undo_path = word_changes.undo(plan, response)
+            target = word_changes.target(args, response, plan.before)
         if "__" in tool:  # a connected (MCP) tool: its arguments say what it touched
             shown = {key: value for key, value in args.items() if not any(word in key.lower() for word in _HIDDEN)}
             target = json.dumps(shown, ensure_ascii=False, default=str)[:200]
@@ -232,6 +241,10 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
     sent = row.request_body if isinstance(row.request_body, dict) else {}
     if row.tool == "email_send":
         return _short(f"email sent to {sent.get('to')}: {sent.get('subject')}")
+    if row.tool in WORD_WRITE_TOOLS:
+        from app.core import word_changes
+
+        return word_changes.summary(row)
     if row.tool in OUTLOOK_WRITE_TOOLS:
         label = {
             "outlook_send_email": "email sent to", "outlook_create_draft": "email draft for",
@@ -293,6 +306,10 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
         from app.core import excel_changes
 
         return await excel_changes.revert(settings, row)
+    if row.tool in WORD_WRITE_TOOLS:
+        from app.core import word_changes
+
+        return await word_changes.revert(settings, row)
     if row.revert_method == "DELETE":  # a create
         _response, problem = await _call(settings, "DELETE", row.revert_path)
         return ("failed", problem) if problem else ("reverted", "")
@@ -341,6 +358,10 @@ def _decision_line(row: ChangeRecord, outcome: str, note: str, company: Any) -> 
         return f"{summary} (not reverted, conflict. {note})"
     if outcome == "failed":
         return f"{summary} (revert failed, it stays applied. {note})"
+    if row.tool in WORD_WRITE_TOOLS:
+        from app.core import word_changes
+
+        return word_changes.restored_line(row)
     if row.tool in EXCEL_WRITE_TOOLS and isinstance(row.before, dict):
         from app.core import excel_changes
 

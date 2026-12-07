@@ -68,6 +68,8 @@ class PathMatch:
 
 # Workbook writes: revertible, so they run without waiting unless the company's rules say otherwise.
 EXCEL_WRITE_TOOLS = ("excel_update_range", "excel_update_table_row", "excel_add_table_row")
+# Word writes: a whole-file change, so they wait for approval unless a rule says otherwise.
+WORD_WRITE_TOOLS = ("word_create_document", "word_fill_placeholders", "word_replace_text", "word_append_paragraph")
 # Outlook mail and calendar writes: they cannot be undone, so they wait for approval unless a rule names them.
 OUTLOOK_WRITE_TOOLS = (
     "outlook_send_email",

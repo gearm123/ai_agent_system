@@ -80,6 +80,10 @@ logger = logging.getLogger(__name__)
 VISITOR_BLOCKED_TOOLS = {
     "email_send",
     "email_draft_reply",
+    "word_create_document",
+    "word_fill_placeholders",
+    "word_replace_text",
+    "word_append_paragraph",
     "outlook_send_email",
     "outlook_reply_email",
     "outlook_create_draft",

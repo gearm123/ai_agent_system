@@ -12,6 +12,10 @@ from app.deps import Actor
 SENSITIVE_ACTIONS = frozenset(
     {
         "email_send",
+        "word_create_document",
+        "word_fill_placeholders",
+        "word_replace_text",
+        "word_append_paragraph",
         "outlook_send_email",
         "outlook_reply_email",
         "outlook_create_draft",

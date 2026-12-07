@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.connectors import mcp_client
 from app.core.registry import Registry
 from app.core.types import AgentConfig, ToolContext
-from app.core.write_paths import OUTLOOK_WRITE_TOOLS
+from app.core.write_paths import OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS
 from app.db.models import AgentRun, Approval, Conversation, User, utcnow
 from app.db.repositories import create_approval
 from app.notifications import notify
@@ -53,9 +53,26 @@ def outlook_summary(action: str, args: dict[str, Any]) -> str:
     return f"{verb} Outlook calendar event\n{fields}\n{body}".rstrip()
 
 
+def word_summary(action: str, args: dict[str, Any]) -> str:
+    """The approval card for a Word write: which file and exactly what goes in."""
+    values = args.get("values")
+    shown = "".join("\n  {{" + str(key) + "}} -> " + str(value) for key, value in values.items()) if isinstance(values, dict) else ""
+    if action == "word_create_document":
+        source = f" from template {args.get('template_id')}" if args.get("template_id") else " (blank)"
+        return (f"Create Word document '{args.get('name')}' in folder {args.get('folder_id')}{source}{shown}\n" + str(args.get("text") or "")).rstrip()
+    head = f"Change Word document {args.get('file_id')} (a new version; the old one is kept)"
+    if action == "word_replace_text":
+        return f"{head}\nReplace '{args.get('find')}' with '{args.get('replace')}'"
+    if action == "word_append_paragraph":
+        return f"{head}\nAdd a paragraph:\n{args.get('text')}"
+    return f"{head}\nFill placeholders:{shown}"
+
+
 def summarize_action(action: str, args: dict[str, Any]) -> str:
     if action == "email_send":
         return f"Send email to {args.get('to')} with subject '{args.get('subject')}'."
+    if action in WORD_WRITE_TOOLS:
+        return word_summary(action, args)
     if action in OUTLOOK_WRITE_TOOLS:
         return outlook_summary(action, args)
     if action == "drive_upload_file":

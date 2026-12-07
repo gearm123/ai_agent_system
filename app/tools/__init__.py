@@ -18,6 +18,7 @@ from app.tools import (
     source_access,
     utilities,
     web,
+    word,
 )
 
 
@@ -26,6 +27,7 @@ def register_all(registry: Registry) -> None:
     company_api.register(registry)
     drive.register(registry)
     excel.register(registry)
+    word.register(registry)
     extraction.register(registry)
     source_access.register(registry)
     email_tools.register(registry)
