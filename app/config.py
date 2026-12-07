@@ -123,6 +123,7 @@ class Settings(BaseSettings):
     meta_app_id: str = ""  # the platform's own Meta app, for companies that do not bring theirs
     meta_app_secret: str = ""
     meta_webhook_verify_token: str = ""
+    meta_login_config_id: str = ""  # optional: a Facebook Login for Business configuration, sent instead of the scopes
     max_agent_steps: int = 8
     history_message_limit: int = 40
     tool_result_max_chars: int = 15000

@@ -13,12 +13,13 @@ SCOPES = ("pages_show_list", "pages_messaging", "pages_manage_metadata", "instag
 
 
 def consent_url(settings: Settings, company_id: str, link: str) -> str:
+    config_id = settings.meta_login_config_id.strip()
     query = urlencode(
         {
             "client_id": settings.meta_app_id.strip(),
             "redirect_uri": callback_url(settings, "facebook"),
             "response_type": "code",
-            "scope": ",".join(SCOPES),
+            **({"config_id": config_id} if config_id else {"scope": ",".join(SCOPES)}),
             "state": sign_state(settings.api_key, customer_id=company_id, platform="facebook", sources=[], link=link),
         }
     )

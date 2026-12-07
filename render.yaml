@@ -37,6 +37,8 @@ envVarGroups:
         sync: false
       - key: META_WEBHOOK_VERIFY_TOKEN
         sync: false
+      - key: META_LOGIN_CONFIG_ID
+        sync: false
       - key: TIMEZONE
         value: Asia/Jerusalem
       - key: COMPANY_API_MODE

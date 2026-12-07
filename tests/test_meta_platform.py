@@ -203,6 +203,25 @@ async def test_the_connect_link_stores_the_chosen_page(api, graph):
     assert not await _jobs(application)
 
 
+async def _consent_query(client) -> dict:
+    sent = await client.get(f"{await _link(client)}/go")
+    return parse_qs(urlparse(sent.headers["location"]).query)
+
+
+async def test_the_consent_screen_asks_for_scopes_without_a_login_configuration(api, graph):
+    client, _application = await _setup(api)
+    query = await _consent_query(client)
+    assert "pages_messaging" in query["scope"][0] and "config_id" not in query
+
+
+async def test_a_login_configuration_replaces_the_scopes(api, graph):
+    client, application = await _setup(api)
+    application.state.settings.meta_login_config_id = "778899"
+    query = await _consent_query(client)
+    assert query["config_id"] == ["778899"] and "scope" not in query
+    assert query["response_type"] == ["code"] and query["state"]
+
+
 async def test_a_link_needs_the_platform_app_and_a_current_signature(api, graph):
     client, application = await _setup(api)
     path = await _link(client)
