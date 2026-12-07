@@ -34,7 +34,7 @@ DATA_SOURCES = (
 
 # Listed on the Sources page as "Not set up" and nowhere else: no tools, no sync, never enabled.
 # They move into DATA_SOURCES when their step is built.
-PLANNED_SOURCES = ("excel",)
+PLANNED_SOURCES: tuple[str, ...] = ()
 
 SOURCE_LABELS = {
     "onedrive": "OneDrive and SharePoint",

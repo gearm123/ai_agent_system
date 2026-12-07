@@ -217,9 +217,8 @@ async def test_the_admins_microsoft_account_is_not_attached(api, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_sources_page_lists_onedrive_and_excel_as_not_set_up(api):
+async def test_onedrive_is_a_source_and_shows_not_set_up_until_microsoft_is_connected(api):
     client, application = api
     root = await _created(client, application)
     shown = {row["source"]: row for row in (await client.get("/staff/sources", headers=root)).json()["sources"]}
-    for name in ("onedrive", "excel"):
-        assert shown[name]["status"] == "not_set_up" and shown[name]["enabled"] is False
+    assert shown["onedrive"]["status"] == "not_set_up" and "excel" not in shown

@@ -1230,6 +1230,8 @@ async def _execute_call(
     plan = None
     if writes and decision == "auto":
         plan = await prepare_change(ctx, current_company.get(), name, clean)
+        if plan.error:
+            return packed({"error": plan.error}, None, clean)
         if plan.match is not None and not plan.reversible:  # a mapped record that could not be read first
             decision = "approve"
     if decision == "block":

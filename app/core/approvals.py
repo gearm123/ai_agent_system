@@ -257,6 +257,12 @@ async def execute_approval(
     if writes:
         company = current_company.get() or await load_company(session, settings, approval.customer_id)
         plan = await prepare_change(ctx, company, approval.action, args)
+        if plan.error:
+            approval.status = "failed"
+            approval.result = {"error": plan.error}
+            await session.commit()
+            await session.refresh(approval)
+            return approval
         args = with_static_body(plan, args)
     try:
         result = await spec.implementation(ctx, **args)

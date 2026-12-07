@@ -9,6 +9,7 @@ from app.tools import (
     delegation,
     drive,
     email_tools,
+    excel,
     extraction,
     handoff,
     memory_tools,
@@ -23,6 +24,7 @@ def register_all(registry: Registry) -> None:
     utilities.register(registry)
     company_api.register(registry)
     drive.register(registry)
+    excel.register(registry)
     extraction.register(registry)
     source_access.register(registry)
     email_tools.register(registry)

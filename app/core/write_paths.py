@@ -66,6 +66,10 @@ class PathMatch:
     values: dict[str, str]
 
 
+# Workbook writes: revertible, so they run without waiting unless the company's rules say otherwise.
+EXCEL_WRITE_TOOLS = ("excel_update_range", "excel_update_table_row", "excel_add_table_row")
+
+
 def clean_path(raw: str) -> str:
     path = re.split(r"[?#]", raw.strip(), maxsplit=1)[0]
     return posixpath.normpath("/" + path.lstrip("/"))

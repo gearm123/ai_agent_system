@@ -43,6 +43,13 @@ Good answer (Hebrew): "thesis_pipeline.ipynb נמצא ב-Drive, מתאריך 202
         "create_reminder",
         "list_reminders",
         "escalate_to_human",
+        "excel_list_worksheets",
+        "excel_list_tables",
+        "excel_read_range",
+        "excel_read_table",
+        "excel_update_range",
+        "excel_update_table_row",
+        "excel_add_table_row",
     ],
     "data_sources": ["drive", "onedrive", "uploads", "gmail", "google_calendar", "outlook_calendar", "company_records"],
 }

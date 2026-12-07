@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 from app.connectors import get_company_api
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
-from app.core.write_paths import PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
+from app.core.write_paths import EXCEL_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
 from app.db.models import AgentRun, ChangeRecord, CustomerConfig, Message
 from app.db.repositories import add_message
 
@@ -30,6 +30,7 @@ class ChangePlan:
     match: PathMatch | None = None
     before: Any = None
     reversible: bool = False
+    error: str | None = None  # why the write must not run
 
 
 def with_static_body(plan: ChangePlan | None, args: dict[str, Any]) -> dict[str, Any]:
@@ -43,6 +44,10 @@ def with_static_body(plan: ChangePlan | None, args: dict[str, Any]) -> dict[str,
 
 async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[str, Any]) -> ChangePlan:
     """Run before a write. For an update this reads the record as it is now."""
+    if tool in EXCEL_WRITE_TOOLS:
+        from app.core import excel_changes
+
+        return await excel_changes.prepare(ctx, tool, args)
     match = match_write(company, tool, args)
     if match is None:
         return ChangePlan()
@@ -102,6 +107,11 @@ async def record_change(ctx: ToolContext, tool: str, args: dict[str, Any], respo
         api = tool == "company_api_request"
         undo_method, undo_path = _undo(plan, args, response)
         target = args.get("path") if api else args.get("to") or args.get("file_id") or args.get("name") or args.get("title")
+        if tool in EXCEL_WRITE_TOOLS:
+            from app.core import excel_changes
+
+            undo_method, undo_path = excel_changes.undo(plan, response)
+            target = excel_changes.target(args, response, plan.before)
         if "__" in tool:  # a connected (MCP) tool: its arguments say what it touched
             shown = {key: value for key, value in args.items() if not any(word in key.lower() for word in _HIDDEN)}
             target = json.dumps(shown, ensure_ascii=False, default=str)[:200]
@@ -222,6 +232,10 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
     sent = row.request_body if isinstance(row.request_body, dict) else {}
     if row.tool == "email_send":
         return _short(f"email sent to {sent.get('to')}: {sent.get('subject')}")
+    if row.tool in EXCEL_WRITE_TOOLS and isinstance(row.before, dict):
+        from app.core import excel_changes
+
+        return excel_changes.summary(row)
     if "__" in row.tool:
         return _short(f"{row.tool.replace('__', ': ')} {row.path}")
     if row.tool != "company_api_request":
@@ -268,6 +282,10 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
     """Undo one write. Returns reverted, conflict, cant_undo or failed, with a note."""
     if not row.reversible or not row.revert_path:
         return "cant_undo", ""
+    if row.tool in EXCEL_WRITE_TOOLS:
+        from app.core import excel_changes
+
+        return await excel_changes.revert(settings, row)
     if row.revert_method == "DELETE":  # a create
         _response, problem = await _call(settings, "DELETE", row.revert_path)
         return ("failed", problem) if problem else ("reverted", "")
@@ -316,6 +334,10 @@ def _decision_line(row: ChangeRecord, outcome: str, note: str, company: Any) -> 
         return f"{summary} (not reverted, conflict. {note})"
     if outcome == "failed":
         return f"{summary} (revert failed, it stays applied. {note})"
+    if row.tool in EXCEL_WRITE_TOOLS and isinstance(row.before, dict):
+        from app.core import excel_changes
+
+        return excel_changes.restored_line(row)
     if row.revert_method == "DELETE" and row.revert_path:
         return f"{_subject(row.revert_path)} removed (its creation was reverted)"
     rule = _rule(row, company)
