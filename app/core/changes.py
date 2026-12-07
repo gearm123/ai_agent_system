@@ -105,45 +105,122 @@ def _undo(plan: ChangePlan, args: dict[str, Any], response: Any) -> tuple[str | 
     return "DELETE", fill(template, values)
 
 
-async def record_change(ctx: ToolContext, tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) -> str | None:
-    """Store one executed write. The write already happened, so a failure here is only logged."""
+class ChangeNotSaved(RuntimeError):
+    """The change record could not be saved, so a write that can be undone must not run."""
+
+
+NOT_SAVED = (
+    "The change could not be recorded, so it was not made and nothing was changed. "
+    "Tell the user it failed and to try again; if it keeps happening, ask an admin to check the server log."
+)
+
+
+def _target(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) -> str:
+    if tool == "company_api_request":
+        target = args.get("path")
+    else:
+        target = args.get("to") or args.get("file_id") or args.get("name") or args.get("title") or args.get("event_id") or args.get("subject") or args.get("message_id")
+    if tool in EXCEL_WRITE_TOOLS:
+        from app.core import excel_changes
+
+        target = excel_changes.target(args, response, plan.before)
+    if tool in WORD_WRITE_TOOLS:
+        from app.core import word_changes
+
+        target = word_changes.target(args, response, plan.before)
+    if "__" in tool:  # a connected (MCP) tool: its arguments say what it touched
+        shown = {key: value for key, value in args.items() if not any(word in key.lower() for word in _HIDDEN)}
+        target = json.dumps(shown, ensure_ascii=False, default=str)[:200]
+    return str(target or "")
+
+
+def _row_fields(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) -> dict[str, Any]:
+    api = tool == "company_api_request"
+    undo_method, undo_path = _undo(plan, args, response)
+    if tool in EXCEL_WRITE_TOOLS:
+        from app.core import excel_changes
+
+        undo_method, undo_path = excel_changes.undo(plan, response)
+    if tool in WORD_WRITE_TOOLS:
+        from app.core import word_changes
+
+        undo_method, undo_path = word_changes.undo(plan, response)
+    return dict(
+        tool=tool,
+        method=str(args.get("method") or "").upper() if api else None,
+        path=_target(tool, args, response, plan),
+        request_body=args.get("body") if api else args,
+        before=plan.before,
+        after=response,
+        reversible=undo_path is not None,
+        revert_method=undo_method,
+        revert_path=undo_path,
+    )
+
+
+async def warn_chat(ctx: ToolContext, text: str) -> None:
+    """A visible line in the chat. Never raises: it is already reporting a failure."""
     try:
-        api = tool == "company_api_request"
-        undo_method, undo_path = _undo(plan, args, response)
-        target = args.get("path") if api else args.get("to") or args.get("file_id") or args.get("name") or args.get("title") or args.get("event_id") or args.get("subject") or args.get("message_id")
-        if tool in EXCEL_WRITE_TOOLS:
-            from app.core import excel_changes
+        await add_message(ctx.session, conversation_id=ctx.conversation_id, run_id=ctx.run_id or None, role="model", type="notice", content={"text": text})
+    except Exception:
+        logger.exception("Could not post a warning to the chat")
 
-            undo_method, undo_path = excel_changes.undo(plan, response)
-            target = excel_changes.target(args, response, plan.before)
-        if tool in WORD_WRITE_TOOLS:
-            from app.core import word_changes
 
-            undo_method, undo_path = word_changes.undo(plan, response)
-            target = word_changes.target(args, response, plan.before)
-        if "__" in tool:  # a connected (MCP) tool: its arguments say what it touched
-            shown = {key: value for key, value in args.items() if not any(word in key.lower() for word in _HIDDEN)}
-            target = json.dumps(shown, ensure_ascii=False, default=str)[:200]
+async def begin_change(ctx: ToolContext, tool: str, args: dict[str, Any], plan: ChangePlan) -> str | None:
+    """Before a write that can be undone: save the record with its before-snapshot. Raises ChangeNotSaved."""
+    if not plan.reversible:
+        return None
+    try:
         row = ChangeRecord(
-            company_id=ctx.customer_id,
-            run_id=ctx.run_id or None,
-            conversation_id=ctx.conversation_id,
-            tool=tool,
-            method=str(args.get("method") or "").upper() if api else None,
-            path=str(target or ""),
-            request_body=args.get("body") if api else args,
-            before=plan.before,
-            after=response,
-            reversible=undo_path is not None,
-            revert_method=undo_method,
-            revert_path=undo_path,
+            company_id=ctx.customer_id, run_id=ctx.run_id or None, conversation_id=ctx.conversation_id,
+            **{**_row_fields(tool, args, None, plan), "reversible": False, "revert_method": None, "revert_path": None},
+            status="pending",
         )
-        async with ctx.session.begin_nested():  # a failure must not undo the rest of the run
+        async with ctx.session.begin_nested():  # a failed insert rolls back only itself
             ctx.session.add(row)
         await ctx.session.commit()
         return row.id
+    except Exception as exc:
+        logger.exception("Could not save the change record before tool %s, so it did not run", tool)
+        await warn_chat(ctx, f"Warning: a {tool} change was not made because it could not be recorded. Nothing was changed.")
+        raise ChangeNotSaved(NOT_SAVED) from exc
+
+
+async def abandon_change(ctx: ToolContext, change_id: str | None) -> None:
+    """The write did not happen, so its pending record goes."""
+    if not change_id:
+        return
+    try:
+        row = await ctx.session.get(ChangeRecord, change_id)
+        if row is not None:
+            await ctx.session.delete(row)
+            await ctx.session.commit()
     except Exception:
-        logger.exception("Could not record a change for tool %s", tool)
+        logger.exception("Could not remove the pending change record %s", change_id)
+        await ctx.session.rollback()
+
+
+async def record_change(
+    ctx: ToolContext, tool: str, args: dict[str, Any], response: Any, plan: ChangePlan, change_id: str | None = None
+) -> str | None:
+    """Complete the record of a write that ran: the record saved before it, or a new one. A failure here is
+    logged as an error and shown in the chat, because the write already happened."""
+    try:
+        fields = _row_fields(tool, args, response, plan)
+        row = await ctx.session.get(ChangeRecord, change_id) if change_id else None
+        if row is not None:
+            for key, value in fields.items():
+                setattr(row, key, value)
+            row.status = "applied"
+        else:
+            row = ChangeRecord(company_id=ctx.customer_id, run_id=ctx.run_id or None, conversation_id=ctx.conversation_id, **fields)
+            async with ctx.session.begin_nested():  # a failure must not undo the rest of the run
+                ctx.session.add(row)
+        await ctx.session.commit()
+        return row.id
+    except Exception:
+        logger.error("Could not record a change for tool %s after it ran", tool, exc_info=True)
+        await warn_chat(ctx, f"Warning: {tool} ran, but the change could not be recorded in the change history. It may not be possible to review or undo it.")
         return None
 
 
@@ -424,7 +501,7 @@ async def decide_changes(
 async def post_changes(session, *, run_id: str, conversation_id: str, only: list[str] | None = None) -> None:
     """One chat message listing what a run, and the agents it delegated to, changed."""
     children = select(AgentRun.id).where(AgentRun.parent_run_id == run_id)
-    query = select(ChangeRecord).where(or_(ChangeRecord.run_id == run_id, ChangeRecord.run_id.in_(children)))
+    query = select(ChangeRecord).where(or_(ChangeRecord.run_id == run_id, ChangeRecord.run_id.in_(children)), ChangeRecord.status != "pending")
     if only is not None:
         query = select(ChangeRecord).where(ChangeRecord.id.in_(only))
     rows = list((await session.execute(query.order_by(ChangeRecord.created_at))).scalars())

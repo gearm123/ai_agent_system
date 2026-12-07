@@ -294,16 +294,25 @@ async def execute_approval(
         agents=agents,
     )
     from app.companies import current_company, load_company
-    from app.core.changes import post_changes, prepare_change, record_change, with_static_body
+    from app.core.changes import ChangeNotSaved, abandon_change, begin_change, post_changes, prepare_change, record_change, with_static_body
 
     writes = spec.effects(args)
     plan = None
+    change_id = None
     if writes:
         company = current_company.get() or await load_company(session, settings, approval.customer_id)
         plan = await prepare_change(ctx, company, approval.action, args)
         if plan.error:
             approval.status = "failed"
             approval.result = {"error": plan.error}
+            await session.commit()
+            await session.refresh(approval)
+            return approval
+        try:
+            change_id = await begin_change(ctx, approval.action, args, plan)  # saved first: no record, no write
+        except ChangeNotSaved as exc:
+            approval.status = "failed"
+            approval.result = {"error": str(exc)}
             await session.commit()
             await session.refresh(approval)
             return approval
@@ -321,8 +330,10 @@ async def execute_approval(
         approval.status = "failed"
         approval.result = {"error": str(exc)}
     await session.commit()
+    if plan is not None and approval.status != "executed":
+        await abandon_change(ctx, change_id)
     if plan is not None and approval.status == "executed":
-        change = await record_change(ctx, approval.action, args, approval.result, plan)
+        change = await record_change(ctx, approval.action, args, approval.result, plan, change_id)
         if change:
             await post_changes(
                 session, run_id=approval.run_id or "", conversation_id=user_conversation_id(approval), only=[change]

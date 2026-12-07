@@ -148,3 +148,23 @@ def test_event_card_shows_the_details():
         "attendees": "a@x.test", "location": "Room 2", "body": "Agenda here"})
     for needed in ("Kickoff", "2026-12-10T10:00:00", "a@x.test", "Room 2", "Agenda here"):
         assert needed in text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_change_record_after_an_unrevertible_write_is_logged_and_shown(session, graph, monkeypatch, caplog):
+    from app.db.models import Message
+
+    registry = _registry()
+    args = {"to": "a@x.test", "subject": "Quote", "body": "Text"}
+    gemini = FakeGemini([call_response("outlook_send_email", args, "s1"), text_response("Waiting.")])
+    result, agent = await _run(session, registry, gemini)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("database refused the record")
+
+    monkeypatch.setattr("app.core.changes.ChangeRecord", broken)
+    done = await _approve(session, registry, gemini, agent, result.pending_approvals[0])
+    assert done.status == "executed" and len(graph) == 1  # the send happened
+    assert any(r.levelname == "ERROR" and "record a change" in r.getMessage() for r in caplog.records)
+    notices = (await session.scalars(select(Message).where(Message.type == "notice"))).all()
+    assert any("could not be recorded" in m.content["text"] for m in notices)

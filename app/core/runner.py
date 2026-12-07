@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.connectors import mcp_client
 from app.core.approvals import queue_approval, summarize_action
-from app.core.changes import post_changes, prepare_change, record_change, with_static_body
+from app.core.changes import ChangeNotSaved, abandon_change, begin_change, post_changes, prepare_change, record_change, with_static_body
 from app.core.write_paths import is_read
 from app.core.write_policy import BLOCKED_MESSAGE, decide_write
 from app.core.context_builder import (
@@ -1272,14 +1272,22 @@ async def _execute_call(
             approval.id,
             clean,
         )
+    change_id = None
+    if plan is not None:
+        try:
+            change_id = await begin_change(ctx, name, clean, plan)  # saved first: no record, no write
+        except ChangeNotSaved as exc:
+            return packed({"error": str(exc)}, None, clean)
     clean = with_static_body(plan, clean)
     timeout = spec.timeout or settings.tool_timeout_seconds
     try:
         result = await asyncio.wait_for(spec.implementation(ctx, **clean), timeout=timeout)
     except TimeoutError:
+        await abandon_change(ctx, change_id)
         outcome = packed({"error": f"Tool '{name}' timed out after {timeout:g} seconds."}, None, clean)
     except Exception as exc:
         logger.info("Tool %s failed: %s", name, type(exc).__name__)
+        await abandon_change(ctx, change_id)
         outcome = packed({"error": str(exc)}, None, clean)
     else:
         if not isinstance(result, dict):
@@ -1295,8 +1303,10 @@ async def _execute_call(
                 ceiling = settings.full_read_max_chars + 4000
             elif requested > settings.tool_result_max_chars:
                 ceiling = min(requested, settings.full_read_max_chars) + 4000
+        if plan is not None and "error" in result:
+            await abandon_change(ctx, change_id)
         if plan is not None and "error" not in result:
-            await record_change(ctx, name, clean, result, plan)
+            await record_change(ctx, name, clean, result, plan, change_id)
         prepared = _prepare_result(result, ceiling)
         if plan is not None and "error" not in result:
             # The record alone reads like a request that is still open, so say that it ran.

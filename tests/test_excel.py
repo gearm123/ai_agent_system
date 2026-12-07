@@ -300,3 +300,19 @@ async def test_reads_and_input_checks(api, workbook):
     for wanted in ("values must be 1 rows of 2 cells", "No such column: Nope"):
         assert wanted in text, text[-900:]
     assert workbook.writes == 0 and not await _rows(application)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_change_record_blocks_a_revertible_write_and_says_so(api, workbook, monkeypatch):
+    client, application = api
+    headers = await _staff(application)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("database refused the record")
+
+    monkeypatch.setattr("app.core.changes.ChangeRecord", broken)
+    thread = await _turn(client, application, headers, UPDATE)
+    assert workbook.writes == 0 and workbook.sheet["C14"] == 1200 and workbook.sessions == []  # the write never ran
+    result = next(row for row in thread["messages"] if row["type"] == "function_response")
+    assert "could not be recorded" in str(result["content"]) and "nothing was changed" in str(result["content"]).lower()
+    assert any(row["type"] == "notice" and "not made" in row["content"]["text"] for row in thread["messages"])
