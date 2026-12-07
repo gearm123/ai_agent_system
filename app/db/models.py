@@ -334,6 +334,42 @@ class WhatsAppChat(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class MetaPage(Base):
+    """A company's Facebook Page, and the Instagram account linked to it. The widget gives agent and handoff."""
+
+    __tablename__ = "meta_pages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), unique=True)
+    widget_id: Mapped[str] = mapped_column(ForeignKey("widgets.id"))
+    page_id: Mapped[str] = mapped_column(String(40), unique=True)
+    instagram_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    token_enc: Mapped[str] = mapped_column(Text)
+    app_secret_enc: Mapped[str] = mapped_column(Text)
+    verify_token_enc: Mapped[str] = mapped_column(Text)
+    page_name: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class MetaChat(Base):
+    """One person's Messenger or Instagram chat with a company's Page. bot_id is the Page."""
+
+    __tablename__ = "meta_chats"
+    __table_args__ = (UniqueConstraint("bot_id", "channel", "chat_id", name="uq_meta_chats_bot_channel_chat"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("meta_pages.id"))
+    channel: Mapped[str] = mapped_column(String(20))
+    chat_id: Mapped[str] = mapped_column(String(40))
+    contact_id: Mapped[str] = mapped_column(ForeignKey("contacts.id"))
+    contact_session_id: Mapped[str] = mapped_column(ForeignKey("contact_sessions.id"))
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (

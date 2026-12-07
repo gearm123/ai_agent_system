@@ -23,7 +23,7 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import BACKUP_DATABASE, RESUME_RUN, SIGNIN_EMAIL, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
+from app.queue.jobs import BACKUP_DATABASE, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
 from app.security.crypto import decrypt_text
 
 logger = logging.getLogger(__name__)
@@ -160,16 +160,16 @@ async def handle_telegram_send(session: AsyncSession, payload: dict, ctx: Worker
     await send_reply(session, ctx.settings, payload)
 
 
-async def handle_whatsapp_update(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
-    from app.channels.whatsapp_chat import answer_message
+async def handle_windowed_update(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.windowed import answer_message
 
     await answer_message(
         session, payload, settings=ctx.settings, registry=ctx.registry, gemini=ctx.gemini, agents=ctx.agents
     )
 
 
-async def handle_whatsapp_send(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
-    from app.channels.whatsapp_chat import send_reply
+async def handle_windowed_send(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.windowed import send_reply
 
     await send_reply(session, ctx.settings, payload)
 
@@ -358,6 +358,8 @@ HANDLERS = {
     "sync_knowledge": handle_sync,
     TELEGRAM_UPDATE: handle_telegram_update,
     TELEGRAM_SEND: handle_telegram_send,
-    WHATSAPP_UPDATE: handle_whatsapp_update,
-    WHATSAPP_SEND: handle_whatsapp_send,
+    WHATSAPP_UPDATE: handle_windowed_update,
+    WHATSAPP_SEND: handle_windowed_send,
+    META_UPDATE: handle_windowed_update,
+    META_SEND: handle_windowed_send,
 }

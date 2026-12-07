@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.models import Customer, CustomerConfig, CustomerConnection, TelegramBot, WhatsAppNumber, Widget
+from app.db.models import Customer, CustomerConfig, CustomerConnection, MetaPage, TelegramBot, WhatsAppNumber, Widget
 from app.security.crypto import decrypt_secrets, decrypt_text, encrypt_secrets, encrypt_text
 
 current_company: ContextVar["CompanyCredentials | None"] = ContextVar("current_company", default=None)
@@ -70,6 +70,8 @@ class CompanyCredentials:
     telegram_bot_token: str = ""
     whatsapp_token: str = ""
     whatsapp_phone_id: str = ""
+    meta_page_token: str = ""
+    meta_page_id: str = ""
 
     def secret_flags(self) -> dict[str, bool]:
         return {
@@ -153,6 +155,13 @@ async def _whatsapp(session: AsyncSession, settings: Settings, customer_id: str)
     return {"whatsapp_token": _token(settings, row.token_enc), "whatsapp_phone_id": row.phone_number_id}
 
 
+async def _meta_page(session: AsyncSession, settings: Settings, customer_id: str) -> dict[str, str]:
+    row = await session.scalar(select(MetaPage).where(MetaPage.company_id == customer_id))
+    if row is None:
+        return {}
+    return {"meta_page_token": _token(settings, row.token_enc), "meta_page_id": row.page_id}
+
+
 async def load_company(session: AsyncSession, settings: Settings, customer_id: str) -> CompanyCredentials:
     customer = await session.get(Customer, customer_id)
     config = await session.get(CustomerConfig, customer_id)
@@ -208,6 +217,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         contact_email=await _contact_email(session, customer_id),
         telegram_bot_token=await _telegram_token(session, settings, customer_id),
         **await _whatsapp(session, settings, customer_id),
+        **await _meta_page(session, settings, customer_id),
     )
 
 

@@ -10,14 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def push_external(conversation: Conversation, text: str, *, session: AsyncSession, settings: Settings) -> None:
-    """Send to WhatsApp, Telegram, or email. Web threads have no external push."""
+    """Send to a chat app or email. Web threads have no external push."""
     channel = (conversation.channel or "web").strip() or "web"
     if channel == "web":
         return
     body = text.strip()
     address = (conversation.channel_address or "").strip()
-    if channel == "whatsapp":
-        from app.channels.whatsapp_chat import send_to_customer  # imports the runner, which imports this package
+    if channel in ("whatsapp", "messenger", "instagram"):
+        from app.channels.windowed import send_to_customer  # imports the runner, which imports this package
 
         await send_to_customer(session, settings, conversation, body)
     elif channel == "telegram":

@@ -69,9 +69,10 @@ async def widget_agent(session: AsyncSession, bot, agents: dict):
     return widget, agent
 
 
-async def stored_chat(session: AsyncSession, model, bot, widget: Widget, chat_id: str, name: str):
+async def stored_chat(session: AsyncSession, model, bot, widget: Widget, chat_id: str, name: str, **keys):
     """The stored chat, with a guest contact and a contact session on the bot's current widget."""
-    chat = await session.scalar(select(model).where(model.bot_id == bot.id, model.chat_id == chat_id))
+    same = [getattr(model, key) == value for key, value in keys.items()]
+    chat = await session.scalar(select(model).where(model.bot_id == bot.id, model.chat_id == chat_id, *same))
     if chat is not None:
         current = await session.get(ContactSession, chat.contact_session_id)
         if current is not None and current.widget_id == widget.id:
@@ -83,7 +84,7 @@ async def stored_chat(session: AsyncSession, model, bot, widget: Widget, chat_id
     raw = await open_session(session, contact, widget)
     opened = await session.scalar(select(ContactSession).where(ContactSession.token_hash == hash_key(raw)))
     if chat is None:
-        chat = model(company_id=bot.company_id, bot_id=bot.id, chat_id=chat_id, contact_id=contact.id)
+        chat = model(company_id=bot.company_id, bot_id=bot.id, chat_id=chat_id, contact_id=contact.id, **keys)
         session.add(chat)
     chat.contact_session_id = opened.id
     chat.conversation_id = None

@@ -43,6 +43,8 @@ export function Customers() {
           ["monConversations", seen.conversations, activity],
           ["monTelegram", seen.telegram, activity],
           ["monWhatsApp", seen.whatsapp, activity],
+          ["monMessenger", seen.messenger, activity],
+          ["monInstagram", seen.instagram, activity],
           ["monHandoffs", seen.handoffs, "/app/inbox"],
           ["monFailed", seen.failed_runs, `${activity}&status=failed`],
           ["monSync", seen.sync_errors, "/app/admin/sources"],

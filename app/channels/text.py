@@ -9,16 +9,18 @@ MESSAGE_LIMIT = 4000
 SEND_ATTEMPTS = 3
 
 
-def split_message(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
-    """Parts no longer than the limit, cut at a line or a space where there is one."""
+def split_message(text: str, limit: int = MESSAGE_LIMIT, in_bytes: bool = False) -> list[str]:
+    """Parts no longer than the limit (characters, or UTF-8 bytes), cut at a line or a space where there is one."""
     rest = (text or "").strip()
     parts = []
-    while len(rest) > limit:
-        cut = rest.rfind("\n", limit // 2, limit + 1)
+    while len(rest.encode() if in_bytes else rest) > limit:
+        # How many characters fit.
+        fits = len(rest.encode()[:limit].decode(errors="ignore")) if in_bytes else limit
+        cut = rest.rfind("\n", fits // 2, fits + 1)
         if cut < 0:
-            cut = rest.rfind(" ", limit // 2, limit + 1)
+            cut = rest.rfind(" ", fits // 2, fits + 1)
         if cut < 0:
-            cut = limit
+            cut = fits
         parts.append(rest[:cut].rstrip())
         rest = rest[cut:].lstrip()
     if rest:
@@ -26,9 +28,11 @@ def split_message(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
     return parts
 
 
-async def send_parts(text: str, send_one: Callable[[str], Awaitable], error: type[Exception]) -> None:
+async def send_parts(
+    text: str, send_one: Callable[[str], Awaitable], error: type[Exception], *, limit: int = MESSAGE_LIMIT, in_bytes: bool = False
+) -> None:
     """Send every part in order. A failed part is retried alone, so earlier parts are not repeated."""
-    for part in split_message(text):
+    for part in split_message(text, limit, in_bytes):
         for attempt in range(1, SEND_ATTEMPTS + 1):
             try:
                 await send_one(part)

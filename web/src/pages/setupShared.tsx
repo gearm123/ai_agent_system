@@ -9,10 +9,10 @@ export interface Company {
   google_email: string; google_connected_at: string;
   onedrive: { status: string; items: number; processed: number; failed: number; error: string };
   microsoft: boolean; microsoft_email: string; microsoft_connected_at: string;
-  monitoring?: { last_activity: string | null; conversations: number; telegram: number; whatsapp: number; handoffs: number; failed_runs: number; sync_errors: number; cost: number };
+  monitoring?: { last_activity: string | null; conversations: number; telegram: number; whatsapp: number; messenger: number; instagram: number; handoffs: number; failed_runs: number; sync_errors: number; cost: number };
 }
 
-export const PURPOSES = [["website", "suWebsite"], ["admin", "suAdmin"], ["internal", "suInternal"], ["telegram", "suTelegram"], ["whatsapp", "suWhatsApp"]] as const;
+export const PURPOSES = [["website", "suWebsite"], ["admin", "suAdmin"], ["internal", "suInternal"], ["telegram", "suTelegram"], ["whatsapp", "suWhatsApp"], ["meta", "suMeta"]] as const;
 
 export const block = { display: "block", marginBottom: 12 } as const;
 export const muted = { display: "block", color: "#777", marginBlock: 4 } as const;

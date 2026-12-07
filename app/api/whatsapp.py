@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import secrets
@@ -14,10 +12,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.meta_webhook import handshake, signed_body
 from app.api.public_chat import _limiter
 from app.api.widgets import _admin
 from app.channels import whatsapp
-from app.channels.whatsapp_chat import NOT_CONNECTED, queue_message
+from app.channels.windowed import CHANNELS, queue_message
 from app.db.models import Customer, WhatsAppChat, WhatsAppNumber, Widget, new_id, utcnow
 from app.deps import get_session, identify
 from app.knowledge.sanitize import clean_text
@@ -27,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/whatsapp", dependencies=[Depends(identify)])
 webhook_router = APIRouter()
+
+NOT_CONNECTED = CHANNELS["whatsapp"].missing
 
 _ID = r"^\s*\d{5,32}\s*$"
 _IGNORED_TYPES = {"reaction", "system"}  # not something a person expects an answer to
@@ -138,14 +139,7 @@ async def delete_number(company_id: str, request: Request, session: AsyncSession
 
 @webhook_router.get("/public/whatsapp/{config_id}")
 async def verify(config_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> PlainTextResponse:
-    """Meta's handshake when the webhook URL is saved there."""
-    row = await session.get(WhatsAppNumber, config_id)
-    asked = request.query_params
-    expected = decrypt_text(request.app.state.settings, row.verify_token_enc) if row else ""
-    given = asked.get("hub.verify_token", "")
-    if not expected or asked.get("hub.mode") != "subscribe" or not hmac.compare_digest(given.encode(), expected.encode()):
-        raise HTTPException(status_code=403, detail="Unknown webhook.")
-    return PlainTextResponse(asked.get("hub.challenge", ""))
+    return handshake(request, await session.get(WhatsAppNumber, config_id))
 
 
 @webhook_router.post("/public/whatsapp/{config_id}")
@@ -157,14 +151,10 @@ async def webhook(
 ) -> dict:
     """Check the signature and queue. The worker answers, so Meta is not kept waiting."""
     row = await session.get(WhatsAppNumber, config_id)
-    raw = await request.body()
-    secret = decrypt_text(request.app.state.settings, row.app_secret_enc) if row else ""
-    expected = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-    if not secret or not hmac.compare_digest((x_hub_signature_256 or "").encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="Unknown webhook.")
+    raw = await signed_body(request, row, x_hub_signature_256)
     for message_id, sender, text, name, at in _messages(raw, row.phone_number_id):
         if _limiter(request).allow(f"whatsapp:{row.id}:{sender}", 20, 60):
-            await queue_message(session, row, message_id, sender, text, name, at)
+            await queue_message(session, "whatsapp", row, message_id, sender, text, name, at)
     return {"ok": True}
 
 

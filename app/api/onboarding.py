@@ -24,6 +24,7 @@ from app.db.models import (
     CustomerConnection,
     SourceSync,
     StaffLoginToken,
+    MetaPage,
     TelegramBot,
     WhatsAppNumber,
     UploadedItem,
@@ -50,6 +51,7 @@ EMBEDDED_AGENT = PURPOSE_AGENTS["admin"]
 CHANNEL_PURPOSES = {
     "telegram": (TelegramBot, "Disconnect the Telegram bot first."),
     "whatsapp": (WhatsAppNumber, "Disconnect the WhatsApp number first."),
+    "meta": (MetaPage, "Disconnect the Facebook Page first."),
 }
 
 
@@ -61,7 +63,7 @@ class BasicsIn(BaseModel):
 
 
 class PurposesIn(BaseModel):
-    purposes: list[Literal["website", "admin", "internal", "telegram", "whatsapp"]]
+    purposes: list[Literal["website", "admin", "internal", "telegram", "whatsapp", "meta"]]
 
 
 class WebsiteIn(BaseModel):

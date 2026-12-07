@@ -29,7 +29,7 @@ async def company_monitoring(session: AsyncSession) -> dict[str, dict]:
         .where(Conversation.parent_conversation_id.is_(None), Message.created_at >= since)
         .group_by(Conversation.customer_id),
     )
-    for channel in ("telegram", "whatsapp"):
+    for channel in ("telegram", "whatsapp", "messenger", "instagram"):
         await collect(
             channel,
             messages.add_columns(func.count(distinct(Conversation.id)))
@@ -74,4 +74,4 @@ async def company_monitoring(session: AsyncSession) -> dict[str, dict]:
 
 
 def empty() -> dict:
-    return {"last_activity": None, "conversations": 0, "telegram": 0, "whatsapp": 0, "handoffs": 0, "failed_runs": 0, "sync_errors": 0, "cost": 0}
+    return {"last_activity": None, "conversations": 0, "telegram": 0, "whatsapp": 0, "messenger": 0, "instagram": 0, "handoffs": 0, "failed_runs": 0, "sync_errors": 0, "cost": 0}

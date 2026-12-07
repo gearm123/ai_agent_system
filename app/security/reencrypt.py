@@ -7,7 +7,7 @@ import logging
 from sqlalchemy import select, update
 
 from app.config import Settings
-from app.db.models import CustomerConfig, CustomerConnection, McpServer, TelegramBot, WhatsAppNumber, Widget
+from app.db.models import CustomerConfig, CustomerConnection, McpServer, MetaPage, TelegramBot, WhatsAppNumber, Widget
 from app.security.crypto import reencrypted
 
 logger = logging.getLogger(__name__)
@@ -21,6 +21,9 @@ ENCRYPTED_COLUMNS = (
     WhatsAppNumber.token_enc,
     WhatsAppNumber.app_secret_enc,
     WhatsAppNumber.verify_token_enc,
+    MetaPage.token_enc,
+    MetaPage.app_secret_enc,
+    MetaPage.verify_token_enc,
     McpServer.secret_enc,
 )
 
