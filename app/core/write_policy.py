@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.core.write_paths import EXCEL_WRITE_TOOLS, clean_path, match_write, unclear_path
+from app.core.write_paths import EXCEL_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, clean_path, match_write, unclear_path
 
 Decision = Literal["auto", "approve", "block"]
 # staff: a signed-in person asked, live. visitor: a website or outside customer. automation: everything else.
@@ -89,8 +89,8 @@ def _longest_list(value: Any) -> int:
 
 def record_count(tool: str, args: dict[str, Any]) -> int:
     """How many records one call touches: email recipients, otherwise the longest list sent."""
-    if tool == "email_send":
-        addresses = f"{args.get('to') or ''},{args.get('cc') or ''}"
+    if tool == "email_send" or tool in OUTLOOK_WRITE_TOOLS:
+        addresses = f"{args.get('to') or ''},{args.get('cc') or ''},{args.get('attendees') or ''}"
         return len([part for part in re.split(r"[,;]", addresses) if part.strip()])
     return max(1, _longest_list(args))
 

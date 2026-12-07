@@ -80,6 +80,12 @@ logger = logging.getLogger(__name__)
 VISITOR_BLOCKED_TOOLS = {
     "email_send",
     "email_draft_reply",
+    "outlook_send_email",
+    "outlook_reply_email",
+    "outlook_create_draft",
+    "outlook_create_event",
+    "outlook_update_event",
+    "outlook_cancel_event",
     "create_reminder",
     "list_reminders",
     "delegate_to_agent",

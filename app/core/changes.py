@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 from app.connectors import get_company_api
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
-from app.core.write_paths import EXCEL_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
+from app.core.write_paths import EXCEL_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
 from app.db.models import AgentRun, ChangeRecord, CustomerConfig, Message
 from app.db.repositories import add_message
 
@@ -106,7 +106,7 @@ async def record_change(ctx: ToolContext, tool: str, args: dict[str, Any], respo
     try:
         api = tool == "company_api_request"
         undo_method, undo_path = _undo(plan, args, response)
-        target = args.get("path") if api else args.get("to") or args.get("file_id") or args.get("name") or args.get("title")
+        target = args.get("path") if api else args.get("to") or args.get("file_id") or args.get("name") or args.get("title") or args.get("event_id") or args.get("subject") or args.get("message_id")
         if tool in EXCEL_WRITE_TOOLS:
             from app.core import excel_changes
 
@@ -232,6 +232,13 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
     sent = row.request_body if isinstance(row.request_body, dict) else {}
     if row.tool == "email_send":
         return _short(f"email sent to {sent.get('to')}: {sent.get('subject')}")
+    if row.tool in OUTLOOK_WRITE_TOOLS:
+        label = {
+            "outlook_send_email": "email sent to", "outlook_create_draft": "email draft for",
+            "outlook_reply_email": "reply sent to message", "outlook_create_event": "calendar event created:",
+            "outlook_update_event": "calendar event updated:", "outlook_cancel_event": "calendar event cancelled:",
+        }[row.tool]
+        return _short(f"{label} {row.path}" + (f": {sent['subject']}" if sent.get("subject") and "to" in sent else ""))
     if row.tool in EXCEL_WRITE_TOOLS and isinstance(row.before, dict):
         from app.core import excel_changes
 

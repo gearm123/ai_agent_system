@@ -137,6 +137,43 @@ class GraphClient:
         user = self._principal()
         return _event(self._get(f"{user}/events/{event_id}"))
 
+    # Writes. Each is one request with no retry, so an approved action cannot run twice.
+
+    def send_mail(self, to: str, subject: str, body: str, cc: str | None = None) -> dict[str, Any]:
+        message = _outgoing(to, subject, body, cc)
+        self._write("POST", f"{self._principal()}/sendMail", {"message": message, "saveToSentItems": True})
+        return {"status": "sent", "to": to, "subject": subject}
+
+    def reply_mail(self, message_id: str, body: str, reply_all: bool = False) -> dict[str, Any]:
+        action = "replyAll" if reply_all else "reply"
+        self._write("POST", f"{self._principal()}/messages/{quote(message_id, safe='')}/{action}", {"comment": body})
+        return {"status": "sent", "message_id": message_id, "reply_all": reply_all}
+
+    def create_draft(self, to: str, subject: str, body: str, cc: str | None = None) -> dict[str, Any]:
+        created = self._write("POST", f"{self._principal()}/messages", _outgoing(to, subject, body, cc))
+        return {"status": "draft_saved", "draft_id": created.get("id"), "to": to, "subject": subject}
+
+    def create_event(self, fields: dict[str, Any]) -> dict[str, Any]:
+        created = self._write("POST", f"{self._principal()}/events", _event_body(fields))
+        return {"status": "created", "event_id": created.get("id"), "subject": fields.get("subject")}
+
+    def update_event(self, event_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        self._write("PATCH", f"{self._principal()}/events/{quote(event_id, safe='')}", _event_body(fields))
+        return {"status": "updated", "event_id": event_id}
+
+    def cancel_event(self, event_id: str, comment: str = "") -> dict[str, Any]:
+        self._write("POST", f"{self._principal()}/events/{quote(event_id, safe='')}/cancel", {"comment": comment})
+        return {"status": "cancelled", "event_id": event_id}
+
+    def _write(self, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if not self.configured():
+            raise GraphNotConfigured("Microsoft 365 is not configured.")
+        headers = {"Authorization": "Bearer " + self._access_token()}
+        response = httpx.request(method, GRAPH + path, json=body, headers=headers, timeout=60)
+        if response.status_code >= 400:
+            raise RuntimeError(f"Microsoft Graph returned {response.status_code}")
+        return response.json() if response.content else {}
+
     def _get(self, path: str, params: dict | None = None, search: bool = False) -> dict[str, Any]:
         return self._request(GRAPH + path, params, search)
 
@@ -218,6 +255,47 @@ class GraphClient:
         if not self._token:
             raise RuntimeError("Microsoft sign-in did not return a token.")
         return self._token
+
+
+def _people(value: str | list | None, kind: str | None = None) -> list[dict[str, Any]]:
+    parts = value if isinstance(value, list) else str(value or "").replace(";", ",").split(",")
+    found = []
+    for part in parts:
+        address = str(part).strip()
+        if address:
+            person: dict[str, Any] = {"emailAddress": {"address": address}}
+            if kind:
+                person["type"] = kind
+            found.append(person)
+    return found
+
+
+def _outgoing(to: str, subject: str, body: str, cc: str | None) -> dict[str, Any]:
+    return {
+        "subject": subject,
+        "body": {"contentType": "Text", "content": body},
+        "toRecipients": _people(to),
+        "ccRecipients": _people(cc),
+    }
+
+
+def _event_body(fields: dict[str, Any]) -> dict[str, Any]:
+    """The Graph event for the fields given; a field left out is left alone on an update."""
+    zone = str(fields.get("time_zone") or "UTC")
+    body: dict[str, Any] = {}
+    if fields.get("subject") is not None:
+        body["subject"] = fields["subject"]
+    if fields.get("start") is not None:
+        body["start"] = {"dateTime": fields["start"], "timeZone": zone}
+    if fields.get("end") is not None:
+        body["end"] = {"dateTime": fields["end"], "timeZone": zone}
+    if fields.get("attendees") is not None:
+        body["attendees"] = _people(fields["attendees"], "required")
+    if fields.get("location") is not None:
+        body["location"] = {"displayName": fields["location"]}
+    if fields.get("body") is not None:
+        body["body"] = {"contentType": "Text", "content": fields["body"]}
+    return body
 
 
 def _next_link(value: object) -> str | None:

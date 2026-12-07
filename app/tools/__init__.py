@@ -13,6 +13,7 @@ from app.tools import (
     extraction,
     handoff,
     memory_tools,
+    outlook_write,
     reminders,
     source_access,
     utilities,
@@ -28,6 +29,7 @@ def register_all(registry: Registry) -> None:
     extraction.register(registry)
     source_access.register(registry)
     email_tools.register(registry)
+    outlook_write.register(registry)
     web.register(registry)
     memory_tools.register(registry)
     approvals_tools.register(registry)

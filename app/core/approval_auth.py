@@ -12,6 +12,12 @@ from app.deps import Actor
 SENSITIVE_ACTIONS = frozenset(
     {
         "email_send",
+        "outlook_send_email",
+        "outlook_reply_email",
+        "outlook_create_draft",
+        "outlook_create_event",
+        "outlook_update_event",
+        "outlook_cancel_event",
         "drive_upload_file",
         "drive_move_file",
         "drive_create_draft_document",
