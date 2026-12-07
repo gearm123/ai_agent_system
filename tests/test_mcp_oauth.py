@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
@@ -273,3 +274,11 @@ async def test_a_server_without_registration_needs_the_admins_client(api, provid
     assert done.status_code == 200 and provider.registrations == []
     assert provider.token_requests[-1]["client_id"] == "app-1"
     assert provider.token_requests[-1]["client_secret"] == "SECRET-app"
+
+
+def test_the_monday_preset_only_prefills():
+    """The presets are in the web app, which has no test runner, so this checks the source."""
+    source = (Path(__file__).parents[1] / "web/src/pages/McpSection.tsx").read_text(encoding="utf-8")
+    assert '["Monday", "https://mcp.monday.com/mcp"]' in source
+    assert 'setForm({ ...form, url, auth_type: "oauth" })' in source
+    assert source.lower().count("monday") == 2  # the preset's label and address, nothing else

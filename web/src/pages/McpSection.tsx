@@ -12,7 +12,7 @@ interface Server {
 
 const box = { width: "auto", marginInlineEnd: 6 };
 const EMPTY = { name: "", url: "", auth_type: "none", header_name: "", secret: "", client_id: "", client_secret: "" };
-const PRESETS = [["Notion", "https://mcp.notion.com/mcp"], ["Asana", "https://mcp.asana.com/v2/mcp"]];
+const PRESETS = [["Notion", "https://mcp.notion.com/mcp"], ["Asana", "https://mcp.asana.com/v2/mcp"], ["Monday", "https://mcp.monday.com/mcp"]];
 const STATUS = { "": "suNotConnected", connected: "suConnected", expired: "mcpExpired", error: "mcpFailed" } as const;
 
 /** The company's remote MCP servers. A secret is sent once and never comes back. */
