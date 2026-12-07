@@ -18,6 +18,7 @@ pypdf>=5.1.0
 pdfplumber>=0.11.4
 python-docx>=1.1.2
 openpyxl>=3.1.5
+python-pptx>=1.0.2
 pandas>=2.2.3
 trafilatura>=2.0.0
 PyYAML>=6.0.2

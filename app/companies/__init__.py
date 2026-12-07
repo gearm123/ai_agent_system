@@ -39,6 +39,7 @@ class CompanyCredentials:
     company_api_auth: str = "bearer"
     company_api_paths: list[str] = field(default_factory=list)
     drive_folders: dict[str, str] = field(default_factory=dict)
+    microsoft_folders: dict[str, str] = field(default_factory=dict)
     drive_scope: str = "selected"
     google_service_account_json: str = ""
     google_delegated_user: str = ""
@@ -101,6 +102,7 @@ def overlay(settings: Settings, company: CompanyCredentials) -> Settings:
             "google_service_account_json": company.google_service_account_json,
             "google_delegated_user": company.google_delegated_user,
             "drive_folders_json": json.dumps(company.drive_folders),
+            "microsoft_folders_json": json.dumps(company.microsoft_folders),
             "drive_scope": company.drive_scope or "selected",
             "imap_host": company.imap_host,
             "imap_user": company.imap_user,
@@ -167,6 +169,7 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         company_api_auth=(config.company_api_auth if config else "") or "bearer",
         company_api_paths=[str(item) for item in ((config.company_api_paths if config else None) or [])],
         drive_folders=folders,
+        microsoft_folders=_folder_map(config.microsoft_folders_json if config else ""),
         drive_scope=(config.drive_scope if config and config.drive_scope else "") or "selected",
         google_service_account_json=secrets.get("google_service_account_json", ""),
         google_delegated_user=(config.google_delegated_user if config else "") or "",
@@ -303,6 +306,14 @@ def seal_token(settings: Settings, token: str) -> str:
     return encrypt_text(settings, token) if token else ""
 
 
+def _folder_map(raw: str | None) -> dict[str, str]:
+    try:
+        loaded = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return {str(key): str(item) for key, item in loaded.items() if item} if isinstance(loaded, dict) else {}
+
+
 def _json_value(raw: str | None):
     try:
         return json.loads(raw or "{}")
@@ -319,6 +330,7 @@ async def save_company_config(
 ) -> CustomerConfig:
     row = await session.get(CustomerConfig, customer_id)
     previous_folders = row.drive_folders_json if row is not None else None
+    previous_microsoft = row.microsoft_folders_json if row is not None else None
     if row is None:
         row = CustomerConfig(customer_id=customer_id)
         session.add(row)
@@ -340,6 +352,13 @@ async def save_company_config(
         enabled = await customer_source_names(session, customer_id) or []
         if "drive" in enabled:
             await request_sync(session, customer_id, ["drive"])
+    new_microsoft = values.get("microsoft_folders_json")
+    if new_microsoft is not None and _json_value(previous_microsoft) != _json_value(new_microsoft):
+        from app.db.repositories import customer_source_names
+        from app.knowledge.trigger import request_sync
+
+        if "onedrive" in (await customer_source_names(session, customer_id) or []):
+            await request_sync(session, customer_id, ["onedrive"])
     return row
 
 

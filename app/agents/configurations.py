@@ -44,7 +44,7 @@ Good answer (Hebrew): "thesis_pipeline.ipynb נמצא ב-Drive, מתאריך 202
         "list_reminders",
         "escalate_to_human",
     ],
-    "data_sources": ["drive", "uploads", "gmail", "google_calendar", "outlook_calendar", "company_records"],
+    "data_sources": ["drive", "onedrive", "uploads", "gmail", "google_calendar", "outlook_calendar", "company_records"],
 }
 
 KNOWLEDGE_BASE = {
@@ -71,7 +71,7 @@ Good answer in Hebrew: "דיווח הוצאות מעל 100 ש״ח דורש קב�
     "tools": [
         "search_notes",
     ],
-    "data_sources": ["drive", "website"],
+    "data_sources": ["drive", "onedrive", "website"],
 }
 
 EXECUTIVE_BRIEFING = {

@@ -109,6 +109,7 @@ class CustomerConfig(Base):
     company_api_write_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
     company_api_catalogs: Mapped[list | None] = mapped_column(JSON, nullable=True)
     drive_folders_json: Mapped[str] = mapped_column(Text, default="{}")
+    microsoft_folders_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
     drive_scope: Mapped[str] = mapped_column(String(20), default="selected")
     google_delegated_user: Mapped[str] = mapped_column(String(320), default="")
     imap_host: Mapped[str] = mapped_column(String(200), default="")
@@ -593,6 +594,7 @@ class SourceSync(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delta_state: Mapped[str | None] = mapped_column(Text, nullable=True)  # OneDrive: delta links and what was synced
 
 
 class SourceItem(Base):

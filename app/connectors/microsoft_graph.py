@@ -63,13 +63,13 @@ class GraphClient:
             user = self._principal()
             if terms:
                 response = self._get(
-                    f"/users/{user}/messages",
+                    f"{user}/messages",
                     {"$search": '"' + " ".join(terms) + '"', "$top": str(limit)},
                     search=True,
                 )
             else:
                 response = self._get(
-                    f"/users/{user}/messages",
+                    f"{user}/messages",
                     {"$top": str(limit), "$orderby": "receivedDateTime desc"},
                 )
         rows = response.get("value") or []
@@ -77,8 +77,8 @@ class GraphClient:
 
     def read_message(self, message_id: str) -> dict[str, Any]:
         user = self._principal()
-        item = self._get(f"/users/{user}/messages/{message_id}")
-        attachments = self._get(f"/users/{user}/messages/{message_id}/attachments").get("value") or []
+        item = self._get(f"{user}/messages/{message_id}")
+        attachments = self._get(f"{user}/messages/{message_id}/attachments").get("value") or []
         presented = _mail(item)
         presented["attachments"] = [
             {"id": row.get("id"), "name": row.get("name")}
@@ -90,13 +90,13 @@ class GraphClient:
     def attachment_text(self, message_id: str, attachment_id: str) -> str:
         """The readable text of one attachment: pdf, docx, xlsx, csv and plain text. Anything else is empty."""
         user = self._principal()
-        item = self._get(f"/users/{user}/messages/{message_id}/attachments/{attachment_id}")
+        item = self._get(f"{user}/messages/{message_id}/attachments/{attachment_id}")
         return _attachment_text(item)
 
     def attachment_texts(self, message_id: str, max_count: int = ATTACHMENT_COUNT) -> list[tuple[str, str]]:
         """Name and text of the readable attachments of one message, for the sync."""
         user = self._principal()
-        rows = self._get(f"/users/{user}/messages/{message_id}/attachments").get("value") or []
+        rows = self._get(f"{user}/messages/{message_id}/attachments").get("value") or []
         found: list[tuple[str, str]] = []
         for row in rows:
             if len(found) >= max_count:
@@ -126,7 +126,7 @@ class GraphClient:
             start, end = _window(date_from, date_to)
             user = self._principal()
             response = self._get(
-                f"/users/{user}/calendarView",
+                f"{user}/calendarView",
                 {"startDateTime": start, "endDateTime": end, "$top": str(limit), "$orderby": "start/dateTime"},
             )
         rows = [_event(item) for item in response.get("value") or []]
@@ -137,7 +137,7 @@ class GraphClient:
 
     def read_event(self, event_id: str) -> dict[str, Any]:
         user = self._principal()
-        return _event(self._get(f"/users/{user}/events/{event_id}"))
+        return _event(self._get(f"{user}/events/{event_id}"))
 
     def _get(self, path: str, params: dict | None = None, search: bool = False) -> dict[str, Any]:
         return self._request(GRAPH + path, params, search)
@@ -162,12 +162,13 @@ class GraphClient:
         return response.json()
 
     def _principal(self) -> str:
+        """The Graph path of the mailbox owner: /me for a signed-in user, /users/{name} for the app-only mode."""
         if microsoft_refresh():
-            return "me"
+            return "/me"
         _tenant, _client_id, _secret, user = company_microsoft_app()
         if not user.strip():
             raise GraphNotConfigured("Outlook is not configured for this company.")
-        return quote(user.strip())
+        return "/users/" + quote(user.strip())
 
     def _access_token(self) -> str:
         if self._token:

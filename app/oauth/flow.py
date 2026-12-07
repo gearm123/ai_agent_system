@@ -30,6 +30,7 @@ GOOGLE_SOURCES = {
 MICROSOFT_SOURCES = {
     "outlook_mail": ("Mail.ReadWrite", "Mail.Send"),
     "outlook_calendar": "Calendars.ReadWrite",
+    "onedrive": ("Files.ReadWrite.All", "Sites.Read.All"),
 }
 # One consent covers everything Microsoft 365 will use, so a customer approves once. The file scopes
 # are requested before any file tool exists.

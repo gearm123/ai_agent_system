@@ -160,6 +160,7 @@ EXACT = {
     "Outlook calendar is not configured": "יומן Outlook לא מוגדר",
     "Source is not enabled.": "המקור לא מופעל.",
     "Not set up yet": "עדיין לא הוגדר",
+    "OneDrive is not configured": "OneDrive לא מוגדר",
     "The worker stopped before this refresh finished.": "תהליך הרקע נעצר לפני שהרענון הסתיים.",
     "No files found in the limited Drive folders. Check the folder IDs under Advanced: Drive folder limits, or save {} to sync the whole account.": "לא נמצאו קבצים בתיקיות Drive שהוגדרו. בדקו את מזהי התיקיות תחת מתקדם: הגבלת תיקיות Drive, או שמרו {} כדי לסנכרן את כל החשבון.",
     "Google returned no files for this account. Check that the connected Google account is the one that holds the files, then reconnect Google if needed.": "Google לא החזיר קבצים לחשבון הזה. ודאו שחשבון Google המחובר הוא זה שמכיל את הקבצים, וחברו מחדש אם צריך.",

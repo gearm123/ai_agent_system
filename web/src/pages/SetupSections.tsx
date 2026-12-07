@@ -352,6 +352,7 @@ export function InternalSection({ id, check, saved }: Props) {
       </Group>
       <Group title="Microsoft 365">
       <p>{google?.microsoft ? <>{t("suConnected")}: <bdi>{google.microsoft_email}</bdi> · {new Date(google.microsoft_connected_at).toLocaleString()}</> : t("suNotConnected")}</p>
+      {google ? <p>{t("source_onedrive")}: {t(`status_${google.onedrive.status}` as never) || google.onedrive.status}{google.onedrive.status === "not_set_up" ? "" : ` · ${t("srcFiles").replace("{done}", String(google.onedrive.processed)).replace("{total}", String(google.onedrive.items))}, ${t("srcFailed").replace("{count}", String(google.onedrive.failed))}`}{google.onedrive.error ? <> · <span style={{ color: "#c62828" }}>{google.onedrive.error}</span></> : null}</p> : null}
       <small style={muted}>{t("suMsLinkHelp")}</small>
       <div className="row">
         <ActionButton action={copyMsLink} success={t("created")}>{t("suCopyLink")}</ActionButton>

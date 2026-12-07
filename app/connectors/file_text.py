@@ -6,6 +6,7 @@ from app.tools.documents import (
     extract_csv,
     extract_docx_text,
     extract_pdf_text,
+    extract_pptx_text,
     extract_spreadsheet,
     extract_text_file,
     notebook_text,
@@ -30,6 +31,8 @@ def file_text(name: str, mime: str, data: bytes) -> str:
         return table_text(extract_spreadsheet(data))
     if lowered.endswith(".docx") or mime.endswith("wordprocessingml.document"):
         return extract_docx_text(data)
+    if lowered.endswith(".pptx") or mime.endswith("presentationml.presentation"):
+        return extract_pptx_text(data)
     if lowered.endswith(".ipynb") or mime in {"application/vnd.google.colaboratory", "application/x-ipynb+json"}:
         parsed = notebook_text(data)
         if parsed:

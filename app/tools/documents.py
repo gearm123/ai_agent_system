@@ -31,6 +31,26 @@ def extract_pdf_tables(data: bytes) -> dict[str, Any]:
     return {"tables": tables, "count": len(tables)}
 
 
+def extract_pptx_text(data: bytes) -> str:
+    """Slide text in order, with the speaker notes."""
+    from pptx import Presentation
+
+    lines: list[str] = []
+    for number, slide in enumerate(Presentation(io.BytesIO(data)).slides, start=1):
+        lines.append(f"Slide {number}")
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                lines.extend(line for line in (para.text.strip() for para in shape.text_frame.paragraphs) if line)
+            if getattr(shape, "has_table", False) and shape.has_table:
+                for row in shape.table.rows:
+                    lines.append("\t".join(cell.text.strip() for cell in row.cells))
+        if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+            notes = slide.notes_slide.notes_text_frame.text.strip()
+            if notes:
+                lines.append("Notes: " + notes)
+    return "\n".join(lines).strip()
+
+
 def extract_docx_text(data: bytes) -> str:
     body = Document(io.BytesIO(data)).element.body
     # Walk the XML: document.paragraphs skips content controls (w:sdt) and tables.

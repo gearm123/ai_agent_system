@@ -204,6 +204,10 @@ class FoldersIn(BaseModel):
     drive_folders: dict[str, str] = Field(default_factory=dict)
 
 
+class MicrosoftFoldersIn(BaseModel):
+    microsoft_folders: dict[str, str] = Field(default_factory=dict)
+
+
 class WidgetIn(BaseModel):
     agent_name: str = Field(min_length=1)
     allowed_origins: list[str] = Field(default_factory=list)
@@ -1481,7 +1485,7 @@ async def staff_sources(request: Request, session: AsyncSession = Depends(get_se
             }
         )
     return {
-        "sources": sources, "connections": connections, "drive_folders": company.drive_folders,
+        "sources": sources, "connections": connections, "drive_folders": company.drive_folders, "microsoft_folders": company.microsoft_folders,
         "google_direct": await _may_connect_google(session, actor, _user),
     }
 
@@ -1562,6 +1566,27 @@ async def staff_folders(
         {},
     )
     return {"drive_folders": body.drive_folders}
+
+
+@router.put("/staff/sources/microsoft-folders")
+async def staff_microsoft_folders(
+    body: MicrosoftFoldersIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Folder limits for OneDrive and SharePoint: a name for each folder, as driveId:itemId."""
+    actor, _user = await _ready(request, session, "admin")
+    import json
+
+    cleaned = {name.strip(): value.strip() for name, value in body.microsoft_folders.items() if name.strip() and value.strip()}
+    await save_company_config(
+        session,
+        request.app.state.settings,
+        actor.customer_id,
+        {"microsoft_folders_json": json.dumps(cleaned)},
+        {},
+    )
+    return {"microsoft_folders": cleaned}
 
 
 @router.get("/staff/policies")

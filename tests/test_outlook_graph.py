@@ -44,7 +44,7 @@ def _attachment(name: str, mime: str, data: bytes, **extra) -> dict:
 def graph(monkeypatch):
     client = GraphClient(make_settings())
     monkeypatch.setattr(client, "configured", lambda: True)
-    monkeypatch.setattr(client, "_principal", lambda: "me")
+    monkeypatch.setattr(client, "_principal", lambda: "/me")
     calls: list[str] = []
     pages: dict[str, dict] = {}
 
@@ -58,8 +58,8 @@ def graph(monkeypatch):
 
 
 def test_mail_paging_follows_graph_next_links(graph):
-    second = GRAPH + "/users/me/messages?$skiptoken=abc"
-    graph.pages[GRAPH + "/users/me/messages"] = {"value": [{"id": "m1"}], "@odata.nextLink": second}
+    second = GRAPH + "/me/messages?$skiptoken=abc"
+    graph.pages[GRAPH + "/me/messages"] = {"value": [{"id": "m1"}], "@odata.nextLink": second}
     graph.pages[second] = {"value": [{"id": "m2"}]}
     rows, cursor = graph.messages("", None, None, None, 1)
     assert [row["id"] for row in rows] == ["m1"] and cursor == second
@@ -68,7 +68,7 @@ def test_mail_paging_follows_graph_next_links(graph):
 
 
 def test_a_cursor_is_only_a_graph_link(graph):
-    graph.pages[GRAPH + "/users/me/messages"] = {"value": [{"id": "m1"}]}
+    graph.pages[GRAPH + "/me/messages"] = {"value": [{"id": "m1"}]}
     rows, _cursor = graph.messages("", None, None, None, 1, "https://evil.example/steal")
     assert [row["id"] for row in rows] == ["m1"]  # ignored, so the first page
     assert all(call.startswith(GRAPH) for call in graph.calls)
@@ -77,9 +77,9 @@ def test_a_cursor_is_only_a_graph_link(graph):
 
 
 def test_calendar_paging_and_filter(graph):
-    nxt = GRAPH + "/users/me/calendarView?$skiptoken=z"
+    nxt = GRAPH + "/me/calendarView?$skiptoken=z"
     event = lambda i, name: {"id": i, "subject": name, "start": {"dateTime": "2026-01-02T10:00:00"}}
-    graph.pages[GRAPH + "/users/me/calendarView"] = {"value": [event("e1", "Dentist")], "@odata.nextLink": nxt}
+    graph.pages[GRAPH + "/me/calendarView"] = {"value": [event("e1", "Dentist")], "@odata.nextLink": nxt}
     graph.pages[nxt] = {"value": [event("e2", "Board"), event("e3", "Dentist 2")]}
     rows, cursor = graph.events("", None, None, 1)
     assert [row["id"] for row in rows] == ["e1"] and cursor == nxt
@@ -88,7 +88,7 @@ def test_calendar_paging_and_filter(graph):
 
 
 def test_attachment_text_uses_the_document_extractors(graph):
-    graph.pages[GRAPH + "/users/me/messages/m/attachments"] = {"value": [
+    graph.pages[GRAPH + "/me/messages/m/attachments"] = {"value": [
         _attachment("a.docx", "application/octet-stream", _docx("Quote total 900")),
         _attachment("b.xlsx", "application/octet-stream", _xlsx()),
         _attachment("logo.png", "image/png", b"\x89PNG"),
@@ -100,9 +100,9 @@ def test_attachment_text_uses_the_document_extractors(graph):
     assert "Quote total 900" in found["a.docx"]
     assert "bolts" in found["b.xlsx"] and "12" in found["b.xlsx"]
     assert set(found) == {"a.docx", "b.xlsx"}
-    graph.pages[GRAPH + "/users/me/messages/m/attachments/a.docx"] = _attachment("a.docx", "application/octet-stream", _docx("Quote total 900"))
+    graph.pages[GRAPH + "/me/messages/m/attachments/a.docx"] = _attachment("a.docx", "application/octet-stream", _docx("Quote total 900"))
     assert "Quote total 900" in graph.attachment_text("m", "a.docx")
-    graph.pages[GRAPH + "/users/me/messages/m/attachments/t.txt"] = _attachment("t.txt", "text/plain", "héllo".encode())
+    graph.pages[GRAPH + "/me/messages/m/attachments/t.txt"] = _attachment("t.txt", "text/plain", "héllo".encode())
     assert graph.attachment_text("m", "t.txt") == "héllo"
 
 

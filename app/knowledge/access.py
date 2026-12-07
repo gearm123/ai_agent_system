@@ -28,15 +28,16 @@ DATA_SOURCES = (
     "google_calendar",
     "outlook_mail",
     "outlook_calendar",
+    "onedrive",
     "company_records",
 )
 
 # Listed on the Sources page as "Not set up" and nowhere else: no tools, no sync, never enabled.
 # They move into DATA_SOURCES when their step is built.
-PLANNED_SOURCES = ("onedrive", "excel")
+PLANNED_SOURCES = ("excel",)
 
 SOURCE_LABELS = {
-    "onedrive": "OneDrive and SharePoint files",
+    "onedrive": "OneDrive and SharePoint",
     "excel": "Excel workbooks",
     "drive": "Google Drive",
     "email": "Email",

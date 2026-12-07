@@ -51,6 +51,7 @@ SHORT_LABELS = {
     "google_calendar": "Google Calendar",
     "outlook_mail": "Outlook",
     "outlook_calendar": "Outlook Calendar",
+    "onedrive": "OneDrive",
     "company_records": "Company records",
 }
 TOOL_PHRASE = {
@@ -62,6 +63,7 @@ TOOL_PHRASE = {
     "google_calendar": "calendar tools",
     "outlook_mail": "Outlook mail tools",
     "outlook_calendar": "calendar tools",
+    "onedrive": "OneDrive tools",
     "company_records": "company record tools",
 }
 MAIL_SOURCES = {"email", "gmail", "outlook_mail"}
@@ -72,6 +74,7 @@ PLATFORM_OF = {
     "google_calendar": "google",
     "outlook_mail": "microsoft",
     "outlook_calendar": "microsoft",
+    "onedrive": "microsoft",
 }
 RECENT_LIMIT = 5
 
@@ -879,6 +882,8 @@ async def _live_other(settings: Settings, source: str) -> list[dict]:
         return await _live_count(settings, "primary", _google_calendar_count)
     if source == "outlook_calendar":
         return await _live_count(settings, "calendar", _outlook_calendar_count)
+    if source == "onedrive":
+        return await _live_count(settings, "OneDrive", _onedrive_count)
     return []
 
 
@@ -914,8 +919,19 @@ def _outlook_mail_count(settings: Settings) -> int | None:
     client = GraphClient(settings)
     if not client.configured():
         return None
-    rows, _skip = client.messages("", None, None, None, 50, 0)
+    rows, _next = client.messages("", None, None, None, 50)
     return len(rows)
+
+
+def _onedrive_count(settings: Settings) -> int | None:
+    from app.connectors.microsoft_drive import MicrosoftDriveClient
+
+    client = MicrosoftDriveClient(settings)
+    if not client.configured():
+        return None
+    drive = client.my_drive()
+    files, _more = client.newest_children(drive["id"], "root", 100)
+    return len(files)
 
 
 def _google_calendar_count(settings: Settings) -> int | None:
@@ -934,4 +950,5 @@ def _outlook_calendar_count(settings: Settings) -> int | None:
     client = GraphClient(settings)
     if not client.configured():
         return None
-    return len(client.events("", None, None, 50))
+    rows, _next = client.events("", None, None, 50)
+    return len(rows)

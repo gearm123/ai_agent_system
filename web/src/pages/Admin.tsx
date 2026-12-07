@@ -233,15 +233,17 @@ function Sources() {
   type Key = Parameters<typeof t>[0];
   /** A translated text for a value the server sends, or the value itself when there is none. */
   const named = (prefix: string, value: string, fallback = value) => t(`${prefix}_${value}` as Key) || fallback;
-  const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string; enabled: boolean; sitemap_pages?: number; page_limit?: number }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
+  const [data, setData] = useState<{ sources: { source: string; label: string; status: string; items: number; processed: number; failed: number; error: string; finished_at: string; enabled: boolean; sitemap_pages?: number; page_limit?: number }[]; connections: { platform: string; connected: boolean; needs_reconnect: boolean; can_send: boolean; account_email: string }[]; drive_folders: Record<string, string>; microsoft_folders?: Record<string, string> }>({ sources: [], connections: [], drive_folders: {} });
   const [folders, setFolders] = useState("{}");
+  const [msFolders, setMsFolders] = useState("{}");
   const [loaded, setLoaded] = useState(false);
   const limits = useSave();
   const invalid = folderError(folders);
+  const msInvalid = folderError(msFolders);
   function load() { api<typeof data>("/staff/sources").then((result) => { setData(result); setLoaded(true); }).catch(() => undefined); }
   useEffect(load, []);
   // Fill the folder limits once, so a refresh never overwrites what is being typed.
-  useEffect(() => { if (loaded) setFolders(JSON.stringify(data.drive_folders || {}, null, 2)); }, [loaded]);
+  useEffect(() => { if (loaded) { setFolders(JSON.stringify(data.drive_folders || {}, null, 2)); setMsFolders(JSON.stringify(data.microsoft_folders || {}, null, 2)); } }, [loaded]);
   const syncing = data.sources.some((item) => item.status === "pending" || item.status === "running");
   useEffect(() => {
     if (!syncing) return;
@@ -287,6 +289,12 @@ function Sources() {
         <Field label={t("srcFolders")} help={t("srcFoldersHelp")}><textarea dir="ltr" rows={5} value={folders} aria-invalid={!!invalid} onChange={(event) => setFolders(event.target.value)} /></Field>
         {invalid ? <p role="alert" style={{ color: "#c62828" }}>{t(invalid)}</p> : null}
         <Button busy={limits.saving} disabled={!!invalid} onClick={() => limits.run(() => api("/staff/sources/folders", { method: "PUT", body: JSON.stringify({ drive_folders: JSON.parse(folders || "{}") }) }), load)}>{t("save")}</Button>
+      </details>
+      <details>
+        <summary><strong>{t("srcMsFolderLimits")}</strong></summary>
+        <Field label={t("srcMsFolders")} help={t("srcMsFoldersHelp")}><textarea dir="ltr" rows={5} value={msFolders} aria-invalid={!!msInvalid} onChange={(event) => setMsFolders(event.target.value)} /></Field>
+        {msInvalid ? <p role="alert" style={{ color: "#c62828" }}>{t(msInvalid)}</p> : null}
+        <Button busy={limits.saving} disabled={!!msInvalid} onClick={() => limits.run(() => api("/staff/sources/microsoft-folders", { method: "PUT", body: JSON.stringify({ microsoft_folders: JSON.parse(msFolders || "{}") }) }), load)}>{t("save")}</Button>
       </details>
     </div>
   );

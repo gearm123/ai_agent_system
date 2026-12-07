@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     google_service_account_json: str = ""
     google_delegated_user: str = ""
     drive_folders_json: str = "{}"
+    microsoft_folders_json: str = "{}"
     drive_scope: str = "selected"
     debug_prompts: bool = False
     log_full_prompts: bool = False
@@ -167,6 +168,17 @@ class Settings(BaseSettings):
         raw = (self.drive_folders_json or "").strip() or "{}"
         try:
             data = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(key): str(item) for key, item in data.items() if item}
+
+    @property
+    def microsoft_folders(self) -> dict[str, str]:
+        """OneDrive and SharePoint folder limits: a name for each folder, as driveId:itemId, or an item id in the user's own OneDrive."""
+        try:
+            data = json.loads((self.microsoft_folders_json or "").strip() or "{}")
         except json.JSONDecodeError:
             return {}
         if not isinstance(data, dict):

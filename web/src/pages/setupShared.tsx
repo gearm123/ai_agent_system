@@ -7,6 +7,7 @@ export interface Company {
   company_id: string; name: string; description: string; business_type: string; extra_instructions: string; website_url: string;
   purposes: string[]; website_synced: boolean; widgets: number; api: boolean; google: boolean; uploads: number; users: number;
   google_email: string; google_connected_at: string;
+  onedrive: { status: string; items: number; processed: number; failed: number; error: string };
   microsoft: boolean; microsoft_email: string; microsoft_connected_at: string;
   monitoring?: { last_activity: string | null; conversations: number; telegram: number; handoffs: number; failed_runs: number; sync_errors: number; cost: number };
 }

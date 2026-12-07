@@ -7,7 +7,7 @@ import re
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
 from app.knowledge.access import DATA_SOURCES
-from app.tools.basic import drive, email, gmail, google_calendar, outlook_calendar, outlook_mail, records, uploads, website
+from app.tools.basic import drive, email, gmail, google_calendar, onedrive, outlook_calendar, outlook_mail, records, uploads, website
 from app.tools.basic.common import (
     NO_MATCHES,
     SHORT_FILE,
@@ -34,6 +34,7 @@ _SEARCH = {
     "google_calendar": google_calendar.search_items,
     "outlook_mail": outlook_mail.search_items,
     "outlook_calendar": outlook_calendar.search_items,
+    "onedrive": onedrive.search_items,
     "company_records": records.search_items,
 }
 _LIST = {
@@ -45,6 +46,7 @@ _LIST = {
     "google_calendar": google_calendar.list_items,
     "outlook_mail": outlook_mail.list_items,
     "outlook_calendar": outlook_calendar.list_items,
+    "onedrive": onedrive.list_items,
     "company_records": records.list_items,
 }
 _READ = {
@@ -56,6 +58,7 @@ _READ = {
     "google_calendar": google_calendar.read_item,
     "outlook_mail": outlook_mail.read_item,
     "outlook_calendar": outlook_calendar.read_item,
+    "onedrive": onedrive.read_item,
     "company_records": records.read_item,
 }
 

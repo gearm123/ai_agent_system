@@ -125,6 +125,8 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
 
     connected = bool(google and google.refresh_token and google.status != "needs_reconnect")
     microsoft_connected = bool(microsoft and microsoft.refresh_token and microsoft.status != "needs_reconnect")
+    files = await session.get(SourceSync, (company_id, "onedrive"))
+    files_status = "not_set_up" if not microsoft_connected else (files.status if files else "idle")
     purposes = [purpose for purpose, agent in PURPOSE_AGENTS.items() if agent in enabled]
     if ((config.onboarding if config else None) or {}).get("telegram") or await count(TelegramBot, TelegramBot.company_id):
         purposes.append("telegram")  # it has no agent of its own: the bot uses a widget's
@@ -142,6 +144,13 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         "google": connected,
         "google_email": (google.account_email or "") if connected else "",
         "google_connected_at": google.updated_at.isoformat() if connected else "",
+        "onedrive": {
+            "status": files_status,
+            "items": files.items if files else 0,
+            "processed": files.processed if files else 0,
+            "failed": files.failed if files else 0,
+            "error": (files.error or "") if files and microsoft_connected else "",
+        },
         "microsoft": microsoft_connected,
         "microsoft_email": (microsoft.account_email or "") if microsoft_connected else "",
         "microsoft_connected_at": microsoft.updated_at.isoformat() if microsoft_connected else "",

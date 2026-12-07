@@ -9,6 +9,7 @@ Website and Drive text is also embedded for search_knowledge, unless semantic se
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from datetime import datetime, timedelta
@@ -40,6 +41,8 @@ from app.knowledge.index import DOCUMENT_TASK, replace_item_chunks, split_chunks
 from app.knowledge.sanitize import clean, clean_text
 from app.connectors.file_text import file_text
 from app.connectors.google_drive import GoogleDriveClient
+from app.connectors.microsoft_drive import MicrosoftDriveClient
+from app.knowledge import onedrive as onedrive_plan
 from app.connectors.imap_smtp import MailClient
 from app.db.repositories import customer_source_names, website_page_limit
 from app.llm.gemini_client import GeminiClient
@@ -59,7 +62,8 @@ GMAIL_LIMIT = 50
 READ_LIMIT = 20
 FOLDER_LIST_LIMIT = 200
 ACCOUNT_FILE_LIMIT = 200  # newest files synced when there are no folder limits
-EMBED_SOURCES = ("website", "drive", records.SOURCE)
+EMBED_SOURCES = ("website", "drive", "onedrive", records.SOURCE)
+FILE_SOURCES = ("drive", "onedrive")  # sources of files that are opened and read
 EMBED_CHARS = 200_000  # characters embedded per item
 CONTENT_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 15 * 1024 * 1024  # larger files are not downloaded
@@ -122,6 +126,7 @@ def setup_hints(settings: Settings, company, sources) -> dict[str, str]:
         "drive": (lambda: GoogleDriveClient(bound).configured(), "Drive is not configured"),
         "email": (lambda: bound.imap_configured, "Email is not configured"),
         "website": (lambda: bool(urlparse(bound.company_website_url.strip()).scheme), "This company's website is not configured."),
+        "onedrive": (lambda: GraphClient(bound).configured(), "OneDrive is not configured"),
         "gmail": (lambda: GmailClient(bound).configured(), "Gmail is not configured"),
         "google_calendar": (lambda: CalendarClient(bound).configured(), "Google Calendar is not configured"),
         "outlook_mail": (lambda: GraphClient(bound).configured(), "Outlook mail is not configured"),
@@ -155,8 +160,15 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
     await _status(session, customer_id, source, "running", 0, 0, 0, None, started, processed=0, failed=0, finish=False)
     try:
         truncated = False
+        state: dict = {}
+        chosen: dict[str, str] = {}
         if source == "drive":
             entries, truncated = await asyncio.to_thread(_drive_plan, settings)
+        elif source == "onedrive":
+            row = await session.get(SourceSync, (customer_id, source))
+            entries, truncated, state, chosen = await asyncio.to_thread(
+                _onedrive_plan, settings, onedrive_plan.load_state(row.delta_state if row else None)
+            )
         else:
             entries = await _collect(settings, source, session, customer_id)
     except Exception as exc:
@@ -165,14 +177,14 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
     found = len(entries)
     existing = await _hashes(session, customer_id, source)
     catalog = await catalog_hashes(session, customer_id, source)
-    if source == "drive":
+    if source in FILE_SOURCES:
         _select_reads(
             entries,
-            {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id},
+            chosen if source == "onedrive" else {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id},
             set(),
         )
-        opening = sum(1 for entry in entries if entry.get("analyze"))
-        _progress(f"drive: {found} files listed, {opening} will be opened")
+        opening = sum(1 for entry in entries if entry.get("analyze") and not entry.get("unchanged"))
+        _progress(f"{source}: {found} files listed, {opening} will be opened")
     else:
         _progress(f"{source}: {found} items listed")
     seen: set[str] = set()
@@ -184,7 +196,7 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
     folder_model = settings.gemini_folder_model
     await _touch(session, customer_id, source, found, processed, failed, started)
     for entry in entries:
-        listed = clean(entry["listing"] if source == "drive" else {k: v for k, v in entry.items() if k not in ("text", "image")})
+        listed = clean(entry["listing"] if source in FILE_SOURCES else {k: v for k, v in entry.items() if k not in ("text", "image")})
         item_id = str(listed.get("item_id") or "")
         if item_id:
             seen.add(item_id)
@@ -201,6 +213,8 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
             result, embedded = "failed", None
         if result == "processed":
             processed += 1
+            if entry.get("track") and entry["track"][1]:
+                state.setdefault("synced", {})[entry["track"][0]] = entry["track"][1]
             _progress(f"{source}: saved {listed.get('name') or item_id} ({processed} saved, {failed} failed)")
         elif result == "failed":
             failed += 1
@@ -241,8 +255,10 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
     if not seen and (existing or known) and not processed:
         outcome = "failed"
     warning = None
-    if source == "drive" and not found:
-        warning = _no_files_hint(settings)
+    if source == "onedrive":
+        await _save_state(session, customer_id, source, state)
+    if source in FILE_SOURCES and not found:
+        warning = _no_files_hint(settings) if source == "drive" else _no_onedrive_hint(settings)
         if outcome == "ready":
             outcome = "partial"
     try:
@@ -280,12 +296,14 @@ async def _sync_item(
     session, settings, gemini, customer_id: str, source: str, entry: dict, catalog: dict, summary_model: str
 ) -> tuple[str, int | None]:
     """Catalog and embed one entry. Returns processed, failed or skipped, and the new chunk count if embedded."""
-    if source == "drive":
+    if source in FILE_SOURCES:
         listing = clean(entry["listing"])
         item_id = str(listing.get("item_id") or "")
         if item_id:
             await save_listing(session, customer_id=customer_id, source=source, item=listing)
             await session.commit()
+        if entry.get("unchanged") and entry["analyze"]:
+            return "processed", None  # synced before with this eTag: nothing to read again
         if not entry["analyze"]:
             await mark_analysis(
                 session,
@@ -296,9 +314,10 @@ async def _sync_item(
                 reason=str(entry.get("skip_reason") or "not selected"),
             )
             return "skipped", None
-        _progress(f"drive: opening {listing.get('name') or item_id}")
+        _progress(f"{source}: opening {listing.get('name') or item_id}")
+        loader = _load_onedrive_file if source == "onedrive" else _load_drive_file
         item = await asyncio.wait_for(
-            asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"]),
+            asyncio.to_thread(loader, settings, entry["folder"], entry["meta"]),
             ITEM_TIMEOUT,
         )
         item = clean(item)
@@ -313,7 +332,7 @@ async def _sync_item(
         return "failed", None
     if item.get("failed"):
         oversized = (
-            source == "drive"
+            source in FILE_SOURCES
             and _sized_by_extracted_text(str(item.get("name") or ""), str(item.get("listing_mime") or ""))
             and int(item.get("size") or 0) > CONTENT_BYTES
         )
@@ -330,7 +349,7 @@ async def _sync_item(
             return "skipped", None
         raise RuntimeError(str(item.get("error") or "read failed"))
     text = item.get("text") or ""
-    if source == "drive" and _extracted_text_too_big(
+    if source in FILE_SOURCES and _extracted_text_too_big(
         str(item.get("name") or ""),
         str(item.get("listing_mime") or ""),
         text,
@@ -500,13 +519,13 @@ async def _backfill_source(session, settings, gemini, customer_id: str, source: 
     if not missing:
         return result
     try:
-        if source == "drive":
-            entries, _truncated = await asyncio.to_thread(_drive_plan, settings)
-            _select_reads(
-                entries,
-                {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id},
-                set(),
-            )
+        if source in FILE_SOURCES:
+            if source == "onedrive":
+                entries, _truncated, _state, chosen = await asyncio.to_thread(_onedrive_plan, settings, {})
+            else:
+                entries, _truncated = await asyncio.to_thread(_drive_plan, settings)
+                chosen = {str(folder_id): name for name, folder_id in settings.drive_folders.items() if folder_id}
+            _select_reads(entries, chosen, set())
             entries = [entry for entry in entries if entry["analyze"] and str(entry["listing"].get("item_id")) in missing]
         else:
             collected = await _collect(settings, source, session, customer_id, incremental=False)
@@ -517,15 +536,15 @@ async def _backfill_source(session, settings, gemini, customer_id: str, source: 
     for entry in entries:
         try:
             item = entry
-            if source == "drive":
+            if source in FILE_SOURCES:
                 item = await asyncio.wait_for(
-                    asyncio.to_thread(_load_drive_file, settings, entry["folder"], entry["meta"]),
+                    asyncio.to_thread(_load_onedrive_file if source == "onedrive" else _load_drive_file, settings, entry["folder"], entry["meta"]),
                     ITEM_TIMEOUT,
                 )
                 if item.get("failed"):
                     raise RuntimeError(item.get("error") or "read failed")
             text = item.get("text") or ""
-            if source == "drive" and _extracted_text_too_big(
+            if source in FILE_SOURCES and _extracted_text_too_big(
                 str(item.get("name") or ""), str(entry["meta"].get("mimeType") or ""), text
             ):
                 continue
@@ -584,6 +603,30 @@ def _drive_plan(settings: Settings) -> tuple[list[dict], bool]:
         return _plan_account(client)
     finally:
         _close(client)
+
+
+def _onedrive_plan(settings: Settings, state: dict) -> tuple[list[dict], bool, dict, dict[str, str]]:
+    records, truncated, state, chosen = onedrive_plan.plan(settings, state)
+    entries = []
+    for record in records:
+        entry = _planned(record["meta"], record["folder"])
+        entry["track"] = (record["key"], record["etag"])
+        entry["unchanged"] = record["unchanged"]
+        entries.append(entry)
+    return entries, truncated, state, chosen
+
+
+async def _save_state(session: AsyncSession, customer_id: str, source: str, state: dict) -> None:
+    row = await session.get(SourceSync, (customer_id, source))
+    if row is not None:
+        row.delta_state = json.dumps(state, separators=(",", ":"))
+        await session.commit()
+
+
+def _no_onedrive_hint(settings: Settings) -> str:
+    if settings.microsoft_folders:
+        return "No files found in the limited OneDrive folders. Check the folder ids under Advanced: OneDrive folder limits."
+    return "Microsoft returned no files for this account. Check that the connected Microsoft account is the one that holds the files."
 
 
 def _plan_account(client: GoogleDriveClient) -> tuple[list[dict], bool]:
@@ -776,6 +819,19 @@ def _load_drive_file(settings: Settings, folder: str, meta: dict) -> dict:
     """Download one file. A failed download stays in the source so the next sync retries it."""
     client = GoogleDriveClient(settings)
     client.max_download_bytes = MAX_FILE_BYTES
+    try:
+        return _read_file(folder, meta, lambda: client.download(meta["id"], meta.get("mimeType") or ""))
+    finally:
+        _close(client)
+
+
+def _load_onedrive_file(settings: Settings, folder: str, meta: dict) -> dict:
+    client = MicrosoftDriveClient(settings)
+    client.max_download_bytes = MAX_FILE_BYTES
+    return _read_file(folder, meta, lambda: client.download(meta["_drive"], meta["_item"]))
+
+
+def _read_file(folder: str, meta: dict, download) -> dict:
     name = meta.get("name") or meta.get("id") or ""
     mime = meta.get("mimeType") or ""
     item = {
@@ -787,15 +843,15 @@ def _load_drive_file(settings: Settings, folder: str, meta: dict) -> dict:
         "item_date": (meta.get("modifiedTime") or "")[:10] or None,
         "item_type": _kind(name, mime),
     }
+    if meta.get("owner"):
+        item["author"] = meta["owner"]
     try:
-        data = client.download(meta["id"], mime)
+        data = download()
         text = _file_text(name, mime, data)
     except Exception as exc:
         item["failed"] = True
         item["error"] = str(exc)
         return item
-    finally:
-        _close(client)
     item["text"] = text
     scan = mime.startswith("image/") or (not text.strip() and (mime == "application/pdf" or name.lower().endswith(".pdf")))
     if scan and data:
