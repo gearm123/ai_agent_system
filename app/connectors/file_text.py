@@ -22,7 +22,7 @@ def attachment_body_text(name: str, mime: str, data: bytes) -> str:
     kind = (mime or "").split(";")[0].strip().lower()
     if not data or len(data) > ATTACHMENT_BYTES or kind.startswith(("image/", "video/", "audio/")):
         return ""
-    if name.lower().endswith(IMAGE_NAMES) or data.startswith((b"PNG", b"ÿØÿ", b"GIF8")):
+    if name.lower().endswith(IMAGE_NAMES) or data.startswith((b"\x89PNG", b"\xff\xd8\xff", b"GIF8")):
         return ""
     return file_text(_sniffed_name(name, data), kind, data)
 
