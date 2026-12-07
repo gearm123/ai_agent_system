@@ -1,4 +1,4 @@
-"""The link a customer opens to connect their own Google or Microsoft account, without signing in to the staff app.
+"""The link a customer opens to connect their own Google, Microsoft or Facebook account, without signing in to the staff app.
 
 The URL is signed, names one company, expires, and works only while its id is the one stored for that
 company. Making the link, and the platform admin checks around it, keep our own accounts off a customer.
@@ -23,20 +23,24 @@ from app.companies import seal_token
 from app.db.models import Customer, CustomerConfig, User
 from app.db.repositories import enable_customer_sources, save_connection
 from app.deps import get_session
+from app.oauth.facebook import consent_url as facebook_consent_url
 from app.oauth.flow import GOOGLE, MICROSOFT, PLATFORM_SOURCES, PLATFORMS, consent_url, exchange_code, sign_state
 from app.staff.access import is_member
 from app.staff.sessions import SESSION_COOKIE, session_from_token
 
 router = APIRouter()
 LINK_DAYS = 7
+FACEBOOK = "facebook"  # its consent and Page choice are in app/oauth/facebook.py and app/api/facebook_connect.py
+LINKED = (*PLATFORMS, FACEBOOK)
 
-PROVIDER = {GOOGLE: "Google", MICROSOFT: "Microsoft"}
+PROVIDER = {GOOGLE: "Google", MICROSOFT: "Microsoft", FACEBOOK: "Facebook"}
 APPS = {
     GOOGLE: ("Drive and Gmail", "ל-Drive ול-Gmail"),
     MICROSOFT: (
         "Outlook mail and calendar, and OneDrive and Excel files",
         "לדואר וליומן של Outlook, ול-OneDrive ולקובצי Excel",
     ),
+    FACEBOOK: ("Messenger and Instagram messages", "להודעות במסנג׳ר ובאינסטגרם"),
 }
 TEXT = {
     "title": ("Connect your {provider} account", "חיבור חשבון {provider}"),
@@ -45,6 +49,14 @@ TEXT = {
         "החיבור מאפשר גישה {apps} עבור {name}. התחברו עם החשבון ששייך ל-{name}.",
     ),
     "go": ("Continue with {provider}", "המשך עם {provider}"),
+    "connect": ("Connect with Facebook", "התחברות עם Facebook"),
+    "pick": ("Choose the Facebook Page", "בחרו את דף הפייסבוק"),
+    "use": ("Connect this Page", "חיבור הדף"),
+    "nopages": (
+        "No Facebook Page was found. Open the link again and allow access to the Page.",
+        "לא נמצא דף פייסבוק. פתחו שוב את הקישור ואשרו גישה לדף.",
+    ),
+    "taken": ("This Page is already connected to another company.", "הדף הזה כבר מחובר לחברה אחרת."),
     "done": ("Connected, thank you", "החיבור בוצע, תודה"),
     "close": ("You can close this page.", "אפשר לסגור את הדף."),
     "invalid": (
@@ -89,7 +101,7 @@ def _stored(config: CustomerConfig | None, platform: str) -> dict | None:
 async def read_link(session: AsyncSession, secret: str, token: str, platform: str = GOOGLE) -> tuple[str, str] | None:
     """The company and link id of a token that is signed by us, current and not revoked."""
     raw, _, digest = token.partition(".")
-    if platform not in PLATFORMS or not secret or not hmac.compare_digest(_sign(secret, platform, raw).encode(), digest.encode()):
+    if platform not in LINKED or not secret or not hmac.compare_digest(_sign(secret, platform, raw).encode(), digest.encode()):
         return None
     company_id, link_id, expires = json.loads(bytes.fromhex(raw))
     link = _stored(await session.get(CustomerConfig, company_id), platform)
@@ -120,7 +132,7 @@ def set_link(config: CustomerConfig, keep: bool, platform: str = GOOGLE) -> None
 
 
 def _page(
-    request: Request, key: str, name: str = "", go: str = "", status: int = 200, platform: str = GOOGLE
+    request: Request, key: str, name: str = "", go: str = "", status: int = 200, platform: str = GOOGLE, form: str = ""
 ) -> HTMLResponse:
     hebrew = request.headers.get("accept-language", "").strip().lower().startswith("he")
     at = 1 if hebrew else 0
@@ -129,7 +141,10 @@ def _page(
         return escape(TEXT[item][at].format(name=name, provider=PROVIDER[platform], apps=APPS[platform][at]))
 
     if key == "explain":
-        body = f'<h1>{say("title")}</h1><p>{say("explain")}</p><p><a href="{escape(go)}">{say("go")}</a></p>'
+        label = say("connect" if platform == FACEBOOK else "go")
+        body = f'<h1>{say("title")}</h1><p>{say("explain")}</p><p><a href="{escape(go)}">{label}</a></p>'
+    elif key == "pick":  # the caller escapes the form
+        body = f'<h1>{say("pick")}</h1>{form}<p><button form="pick">{say("use")}</button></p>'
     elif key == "done":
         body = f'<h1>{say("done")}</h1><p>{say("close")}</p>'
     else:
@@ -154,7 +169,7 @@ async def _platform_browser(request: Request, session: AsyncSession, company_id:
 
 
 def _platform_of(platform: str) -> str:
-    if platform not in PLATFORMS:
+    if platform not in LINKED:
         raise HTTPException(status_code=404, detail="Unknown platform.")
     return platform
 
@@ -180,6 +195,10 @@ async def start_consent(platform: str, token: str, request: Request, session: As
         return _page(request, "invalid", status=410, platform=platform)
     if await _platform_browser(request, session, found[0]):
         return _page(request, "admin", status=403, platform=platform)
+    if platform == FACEBOOK:
+        if not settings.meta_app_configured:
+            return _page(request, "failed", status=400, platform=platform)
+        return RedirectResponse(facebook_consent_url(settings, found[0], token), status_code=302)
     sources = list(PLATFORM_SOURCES[platform])
     state = sign_state(settings.api_key, customer_id=found[0], platform=platform, sources=sources, link=token)
     try:

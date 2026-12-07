@@ -120,6 +120,9 @@ class Settings(BaseSettings):
     microsoft_oauth_client_id: str = ""
     microsoft_oauth_client_secret: str = ""
     microsoft_oauth_tenant: str = "common"
+    meta_app_id: str = ""  # the platform's own Meta app, for companies that do not bring theirs
+    meta_app_secret: str = ""
+    meta_webhook_verify_token: str = ""
     max_agent_steps: int = 8
     history_message_limit: int = 40
     tool_result_max_chars: int = 15000
@@ -220,6 +223,10 @@ class Settings(BaseSettings):
     @property
     def google_oauth_configured(self) -> bool:
         return bool(self.google_oauth_client_id.strip() and self.google_oauth_client_secret.strip())
+
+    @property
+    def meta_app_configured(self) -> bool:
+        return bool(self.meta_app_id.strip() and self.meta_app_secret.strip() and self.meta_webhook_verify_token.strip())
 
     @property
     def microsoft_oauth_configured(self) -> bool:

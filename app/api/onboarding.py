@@ -301,6 +301,43 @@ async def revoke_google_link(company_id: str, request: Request, session: AsyncSe
     return await _revoke_link(request, session, company_id, "google")
 
 
+class FacebookLinkIn(BaseModel):
+    widget_id: str = Field(min_length=1)  # the agent and handoff rules the connected Page will use
+
+
+@router.get("/{company_id}/facebook-link")
+async def read_facebook_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    return await _read_link(request, session, company_id, "facebook")
+
+
+@router.post("/{company_id}/facebook-link")
+async def make_facebook_link(
+    company_id: str, body: FacebookLinkIn, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    _platform_admin(request)
+    settings = request.app.state.settings
+    if not settings.meta_app_configured:
+        raise HTTPException(status_code=400, detail="The platform Meta app is not configured on this server.")
+    if not settings.api_key:
+        raise HTTPException(status_code=400, detail="Set API_KEY before making a connect link.")
+    _company_row, config = await _company(session, company_id)
+    widget = await session.get(Widget, body.widget_id)
+    if widget is None or widget.company_id != company_id:
+        raise HTTPException(status_code=404, detail="Widget not found.")
+    if await session.scalar(select(MetaPage.id).where(MetaPage.company_id == company_id)):
+        raise HTTPException(status_code=409, detail="Disconnect the Facebook Page first.")
+    set_link(config, keep=True, platform="facebook")
+    link = config.onboarding["facebook_link"]
+    config.onboarding = {**config.onboarding, "facebook_link": {**link, "widget_id": widget.id}}
+    await session.commit()
+    return link_state(settings, config, "facebook")
+
+
+@router.delete("/{company_id}/facebook-link")
+async def revoke_facebook_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    return await _revoke_link(request, session, company_id, "facebook")
+
+
 @router.get("/{company_id}/microsoft-link")
 async def read_microsoft_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     return await _read_link(request, session, company_id, "microsoft")

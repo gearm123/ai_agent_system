@@ -18,7 +18,7 @@ from fastapi.exception_handlers import http_exception_handler, request_validatio
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import mcp_servers, meta, telegram, whatsapp
+from app.api import facebook_connect, mcp_servers, meta, meta_app, telegram, whatsapp
 from app.api import assist, approvals, auth_staff, connect_link, connections, conversations, customers, debug, drafts, health, inbox, jobs, notes, notifications, onboarding, public_chat, runs, schedules, staff_app, uploads, widgets
 from app.api.agents import build_agent_router
 from app.api.conversations import register_conversation_lists
@@ -100,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(customers.router)
     app.include_router(schedules.router)
     app.include_router(uploads.router)
+    app.include_router(facebook_connect.router)  # before /connections/{platform}/callback, which would match it
     app.include_router(connections.router)
     app.include_router(connect_link.router)
     app.include_router(conversations.router)
@@ -118,6 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(whatsapp.webhook_router)
     app.include_router(meta.router)
     app.include_router(meta.webhook_router)
+    app.include_router(meta_app.router)
     app.include_router(auth_staff.router)
     app.include_router(staff_app.router)
     app.include_router(onboarding.router)

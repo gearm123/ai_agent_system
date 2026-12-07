@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import httpx
+
 from app.channels import graph
 from app.channels.text import send_parts
 
@@ -12,6 +14,17 @@ class MetaError(RuntimeError):
 
 async def call(token: str, method: str, path: str, payload: dict | None = None) -> dict:
     return await graph.request("Meta", MetaError, token, method, path, payload)
+
+
+async def access_token(params: dict) -> str:
+    """A token from Meta's OAuth endpoint. The app secret is in the query, so errors never carry the URL."""
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.get(f"{graph.GRAPH}/oauth/access_token", params=params)
+        token = response.json()["access_token"]
+    except Exception as exc:
+        raise MetaError(f"Meta request failed: {type(exc).__name__}") from None
+    return str(token)
 
 
 async def send_text(token: str, page_id: str, channel: str, to: str, text: str) -> None:

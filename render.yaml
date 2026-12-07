@@ -31,6 +31,12 @@ envVarGroups:
         sync: false
       - key: MICROSOFT_OAUTH_CLIENT_SECRET
         sync: false
+      - key: META_APP_ID
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_WEBHOOK_VERIFY_TOKEN
+        sync: false
       - key: TIMEZONE
         value: Asia/Jerusalem
       - key: COMPANY_API_MODE

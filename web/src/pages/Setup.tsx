@@ -84,8 +84,8 @@ export function Setup({ me }: { me: Me }) {
         {panel("admin", () => <><AdminSection {...section} /><McpSection {...section} /></>)}
         {panel("internal", () => <InternalSection {...section} />)}
         {panel("telegram", () => <Group><TelegramSection key={version} {...section} /></Group>)}
-        {panel("whatsapp", () => <Group><WhatsAppSection key={version} {...section} /></Group>)}
-        {panel("meta", () => <Group><MessengerSection key={version} {...section} /></Group>)}
+        {panel("whatsapp", () => <Group><WhatsAppSection key={version} {...section} chooser /></Group>)}
+        {panel("meta", () => <Group><MessengerSection key={version} {...section} chooser /></Group>)}
         {panel("users", () => <People check={check} saved={saved} version={version} />)}
         {panel("handover", () => <Handover companyId={id} check={check} version={version} website={has("website")} admin={has("admin")} saved={saved} />)}
       </SectionLayout>

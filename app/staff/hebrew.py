@@ -47,6 +47,8 @@ EXACT = {
     "This company has no WhatsApp number.": "לחברה הזו אין מספר וואטסאפ.",
     "Disconnect the Facebook Page first.": "קודם נתקו את דף הפייסבוק.",
     "This company has no Facebook Page.": "לחברה הזו אין דף פייסבוק.",
+    "The platform Meta app is not configured on this server.": "אפליקציית Meta של הפלטפורמה לא מוגדרת בשרת הזה.",
+    "Paste the access token.": "הדביקו את אסימון הגישה.",
     "This Page is already connected to another company.": "הדף הזה כבר מחובר לחברה אחרת.",
     "That Instagram account is not linked to this Page.": "חשבון האינסטגרם הזה לא מקושר לדף הזה.",
     "Messenger only allows replies within 24 hours of the person's last message": "מסנג׳ר מאפשר לענות רק בתוך 24 שעות מההודעה האחרונה של הפונה",

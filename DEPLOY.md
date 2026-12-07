@@ -104,5 +104,6 @@ Before switching, check that every `GEMINI_*_MODEL`, `DATING_COACH_MODEL` and th
 - Set `PUBLIC_BASE_URL` to the new URL.
 - Save each company's Telegram bot again, which registers the new webhook.
 - Paste each company's new WhatsApp and Messenger & Instagram webhook URLs (shown in those sections) into its Meta app.
+- For the platform Meta app (`META_APP_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`): set its webhook callback to `https://YOUR_URL/public/meta-app` and its Facebook Login redirect URI to `https://YOUR_URL/connections/facebook/callback`.
 - Add the new redirect URI in the Google OAuth client: `https://YOUR_URL/connections/google/callback`. For Microsoft: `https://YOUR_URL/connections/microsoft/callback`.
 - Update website widget and embed snippets, and any WhatsApp or other webhook or caller that uses the old URL.

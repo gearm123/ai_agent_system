@@ -6,6 +6,6 @@ const WHATSAPP: MetaKind = {
   paste: "waPaste", needAll: "waNeedAll", needWidget: "waNeedWidget", confirm: "waConfirm", tested: "waTested",
 };
 
-export function WhatsAppSection(props: { id: string; check?: () => Promise<void>; saved?: () => void }) {
+export function WhatsAppSection(props: { id: string; check?: () => Promise<void>; saved?: () => void; chooser?: boolean }) {
   return <MetaAppSection kind={WHATSAPP} {...props} />;
 }

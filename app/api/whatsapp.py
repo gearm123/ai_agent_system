@@ -39,6 +39,7 @@ class NumberIn(BaseModel):
     widget_id: str = Field(min_length=1)
     token: str = Field(default="", max_length=1000)  # empty keeps the stored one
     app_secret: str = Field(default="", max_length=200)
+    platform: bool = False  # use the platform's Meta app: no app secret or webhook of the company's own
 
 
 async def _number(session: AsyncSession, company_id: str) -> WhatsAppNumber | None:
@@ -46,16 +47,27 @@ async def _number(session: AsyncSession, company_id: str) -> WhatsAppNumber | No
 
 
 def _public(request: Request, row: WhatsAppNumber | None) -> dict:
-    """The access token and the app secret never leave the server. The verify token is for pasting into Meta."""
-    if row is None:
-        return {"configured": False}
+    """The access token and the app secret never leave the server. The verify token is for pasting into Meta.
+
+    A connection with no app secret of its own goes through the platform's Meta app.
+    """
     settings = request.app.state.settings
-    return {
+    available = settings.meta_app_configured
+    if row is None:
+        return {"configured": False, "platform_available": available}
+    shared = {
         "configured": True,
+        "platform": not row.app_secret_enc,
+        "platform_available": available,
         "phone_number_id": row.phone_number_id,
         "waba_id": row.waba_id,
         "widget_id": row.widget_id,
         "display_number": row.display_number,
+    }
+    if not row.app_secret_enc:
+        return shared
+    return {
+        **shared,
         "webhook_url": f"{settings.public_base_url.rstrip('/')}/public/whatsapp/{row.id}",
         "verify_token": decrypt_text(settings, row.verify_token_enc),
     }
@@ -88,7 +100,13 @@ async def save_number(company_id: str, body: NumberIn, request: Request, session
     row = await _number(session, company_id)
     token = body.token.strip() or (decrypt_text(settings, row.token_enc) if row else "")
     app_secret = body.app_secret.strip() or (decrypt_text(settings, row.app_secret_enc) if row else "")
-    if not token or not app_secret:
+    if body.platform:
+        if not settings.meta_app_configured:
+            raise HTTPException(status_code=400, detail="The platform Meta app is not configured on this server.")
+        app_secret = ""
+        if not token:
+            raise HTTPException(status_code=400, detail="Paste the access token.")
+    elif not token or not app_secret:
         raise HTTPException(status_code=400, detail="Paste the access token and the app secret.")
     phone_id, waba_id = body.phone_number_id.strip(), body.waba_id.strip()
     display = await _check(token, phone_id)
@@ -102,8 +120,12 @@ async def save_number(company_id: str, body: NumberIn, request: Request, session
     except whatsapp.WhatsAppError as exc:
         logger.warning("Could not subscribe to the WhatsApp account of company %s: %s", company_id, exc)
     if row is None:
-        row = WhatsAppNumber(id=new_id(), company_id=company_id, verify_token_enc=encrypt_text(settings, secrets.token_urlsafe(24)))
+        row = WhatsAppNumber(id=new_id(), company_id=company_id)
         session.add(row)
+    if body.platform:
+        row.verify_token_enc = ""
+    elif not row.verify_token_enc:
+        row.verify_token_enc = encrypt_text(settings, secrets.token_urlsafe(24))
     row.widget_id = widget.id
     row.phone_number_id = phone_id
     row.waba_id = waba_id
@@ -152,10 +174,15 @@ async def webhook(
     """Check the signature and queue. The worker answers, so Meta is not kept waiting."""
     row = await session.get(WhatsAppNumber, config_id)
     raw = await signed_body(request, row, x_hub_signature_256)
+    await receive(request, session, row, raw)
+    return {"ok": True}
+
+
+async def receive(request: Request, session: AsyncSession, row: WhatsAppNumber, raw: bytes) -> None:
+    """Queue the messages of a signed body that are for this number."""
     for message_id, sender, text, name, at in _messages(raw, row.phone_number_id):
         if _limiter(request).allow(f"whatsapp:{row.id}:{sender}", 20, 60):
             await queue_message(session, "whatsapp", row, message_id, sender, text, name, at)
-    return {"ok": True}
 
 
 def _messages(raw: bytes, phone_number_id: str) -> list[tuple[str, str, str, str, int]]:

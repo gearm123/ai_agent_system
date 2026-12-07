@@ -44,16 +44,27 @@ async def _page(session: AsyncSession, company_id: str) -> MetaPage | None:
 
 
 def _public(request: Request, row: MetaPage | None) -> dict:
-    """The access token and the app secret never leave the server. The verify token is for pasting into Meta."""
-    if row is None:
-        return {"configured": False}
+    """The access token and the app secret never leave the server. The verify token is for pasting into Meta.
+
+    A connection with no app secret of its own goes through the platform's Meta app.
+    """
     settings = request.app.state.settings
-    return {
+    available = settings.meta_app_configured
+    if row is None:
+        return {"configured": False, "platform_available": available}
+    shared = {
         "configured": True,
+        "platform": not row.app_secret_enc,
+        "platform_available": available,
         "page_id": row.page_id,
         "instagram_id": row.instagram_id or "",
         "widget_id": row.widget_id,
         "page_name": row.page_name,
+    }
+    if not row.app_secret_enc:
+        return shared
+    return {
+        **shared,
         "webhook_url": f"{settings.public_base_url.rstrip('/')}/public/meta/{row.id}",
         "verify_token": decrypt_text(settings, row.verify_token_enc),
     }
@@ -87,6 +98,8 @@ async def save_page(company_id: str, body: PageIn, request: Request, session: As
         raise HTTPException(status_code=404, detail="Widget not found.")
     settings = request.app.state.settings
     row = await _page(session, company_id)
+    if row is not None and not row.app_secret_enc:
+        raise HTTPException(status_code=409, detail="Disconnect the Facebook Page first.")
     token = body.token.strip() or (decrypt_text(settings, row.token_enc) if row else "")
     app_secret = body.app_secret.strip() or (decrypt_text(settings, row.app_secret_enc) if row else "")
     if not token or not app_secret:
@@ -132,6 +145,12 @@ async def delete_page(company_id: str, request: Request, session: AsyncSession =
     row = await _page(session, company_id)
     if row is None:
         raise HTTPException(status_code=404, detail=NOT_CONNECTED)
+    if not row.app_secret_enc:  # stop Meta sending this Page's messages to the platform app
+        try:
+            token = decrypt_text(request.app.state.settings, row.token_enc)
+            await meta.call(token, "DELETE", f"{row.page_id}/subscribed_apps")
+        except meta.MetaError as exc:
+            logger.warning("Could not unsubscribe the Facebook Page of company %s: %s", company_id, exc)
     await session.execute(delete(MetaChat).where(MetaChat.bot_id == row.id))
     await session.delete(row)
     await session.commit()
@@ -153,10 +172,15 @@ async def webhook(
     """Check the signature and queue. The worker answers, so Meta is not kept waiting."""
     row = await session.get(MetaPage, config_id)
     raw = await signed_body(request, row, x_hub_signature_256)
+    await receive(request, session, row, raw)
+    return {"ok": True}
+
+
+async def receive(request: Request, session: AsyncSession, row: MetaPage, raw: bytes) -> None:
+    """Queue the messages of a signed body that are for this Page or its Instagram account."""
     for channel, message_id, sender, text, at in _messages(raw, row):
         if _limiter(request).allow(f"{channel}:{row.id}:{sender}", 20, 60):
             await queue_message(session, channel, row, message_id, sender, text, "", at)
-    return {"ok": True}
 
 
 def _messages(raw: bytes, row: MetaPage) -> list[tuple[str, str, str, str, int]]:
