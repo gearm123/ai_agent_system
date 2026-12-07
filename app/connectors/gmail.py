@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.config import Settings
+from app.connectors.attachment_limits import ATTACHMENT_CHARS, ATTACHMENT_COUNT
 from app.companies import company_service_account, connection_needs_reconnect, google_refresh
 from app.connectors.google_workspace import GoogleNotConfigured, delegated_service, user_service
 from app.connectors.mail_text import clean_email_body
@@ -98,7 +99,10 @@ class GmailClient:
         self._send_api().users().messages().send(userId="me", body={"raw": raw}).execute()
         return {"status": "sent", "to": to, "subject": subject}
 
-    def attachment_text(self, message_id: str, attachment_id: str) -> str:
+    def attachment_text(self, message_id: str, attachment_id: str, name: str = "") -> str:
+        """The readable text of one attachment: pdf, docx, xlsx, csv and plain text. Anything else is empty."""
+        from app.connectors.file_text import attachment_body_text
+
         loaded = (
             self._api()
             .users()
@@ -107,8 +111,22 @@ class GmailClient:
             .get(userId="me", messageId=message_id, id=attachment_id)
             .execute()
         )
-        raw = loaded.get("data") or ""
-        return base64.urlsafe_b64decode(raw + "==").decode("utf-8", errors="replace")
+        data = base64.urlsafe_b64decode((loaded.get("data") or "") + "==")
+        return attachment_body_text(name, "", data)
+
+    def attachment_texts(self, message_id: str, attachments: list[dict[str, str]], max_count: int = ATTACHMENT_COUNT) -> list[tuple[str, str]]:
+        """Name and text of the readable attachments of one message, for the sync."""
+        found: list[tuple[str, str]] = []
+        for item in attachments:
+            if len(found) >= max_count:
+                break
+            try:
+                text = self.attachment_text(message_id, item["id"], item.get("name") or "")
+            except Exception:
+                continue
+            if text.strip():
+                found.append((str(item.get("name") or ""), text[:ATTACHMENT_CHARS]))
+        return found
 
     def _summary(self, message_id: str) -> dict[str, Any]:
         message = (

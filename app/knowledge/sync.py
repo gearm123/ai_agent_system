@@ -972,6 +972,14 @@ def _collect_gmail(settings: Settings) -> list[dict]:
                 _progress(f"gmail: reading message {index}/{total}")
             message = client.read(row["id"])
             text = message.get("body") or ""
+            if message.get("attachments"):
+                try:
+                    found = client.attachment_texts(row["id"], message["attachments"])
+                except Exception as exc:  # the message is still indexed without its attachments
+                    logger.warning("Gmail attachments skipped for %s: %s", row["id"], type(exc).__name__)
+                    found = []
+                for name, extracted in found:
+                    text += f"\n\nAttachment: {name}\n{extracted}"
             items.append(
                 {
                     "item_id": row["id"],

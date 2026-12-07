@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.connectors.attachment_limits import ATTACHMENT_BYTES
 from app.tools.documents import (
     extract_csv,
     extract_docx_text,
@@ -11,6 +12,39 @@ from app.tools.documents import (
     extract_text_file,
     notebook_text,
 )
+
+
+IMAGE_NAMES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff")
+
+
+def attachment_body_text(name: str, mime: str, data: bytes) -> str:
+    """Text of a mail attachment. Media, oversized and unreadable files give an empty string."""
+    kind = (mime or "").split(";")[0].strip().lower()
+    if not data or len(data) > ATTACHMENT_BYTES or kind.startswith(("image/", "video/", "audio/")):
+        return ""
+    if name.lower().endswith(IMAGE_NAMES) or data.startswith((b"PNG", b"ÿØÿ", b"GIF8")):
+        return ""
+    return file_text(_sniffed_name(name, data), kind, data)
+
+
+def _sniffed_name(name: str, data: bytes) -> str:
+    """A name with the right extension when only the bytes say what the file is (Gmail gives no name by id)."""
+    if name.lower().endswith((".pdf", ".docx", ".xlsx", ".pptx", ".csv", ".txt")):
+        return name
+    if data.startswith(b"%PDF"):
+        return name + ".pdf"
+    if data.startswith(b"PK"):
+        import io
+        import zipfile
+
+        try:
+            members = set(zipfile.ZipFile(io.BytesIO(data)).namelist())
+        except zipfile.BadZipFile:
+            return name
+        for marker, extension in (("word/document.xml", ".docx"), ("xl/workbook.xml", ".xlsx"), ("ppt/presentation.xml", ".pptx")):
+            if marker in members:
+                return name + extension
+    return name
 
 
 def table_text(table: dict) -> str:

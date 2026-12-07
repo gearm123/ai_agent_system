@@ -59,7 +59,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
     try:
         if item_id.startswith("att:"):
             _, message_id, attachment_id = item_id.split(":", 2)
-            text = await asyncio.to_thread(client.attachment_text, message_id, attachment_id)
+            text = await asyncio.to_thread(client.attachment_text, message_id, attachment_id)  # the name is not known from the id alone
             return {"source": "gmail", "item_id": item_id, "name": attachment_id, "item_type": "attachment", "parent": message_id, "text": text[:limit]}
         message = await asyncio.to_thread(client.read, item_id)
     except GoogleNotConfigured as exc:
@@ -71,7 +71,7 @@ async def read_item(ctx: ToolContext, item_id: str, max_chars: int | None = None
         name = str(item.get("name") or "")
         if is_image_name(name):
             continue
-        loaded = await asyncio.to_thread(client.attachment_text, item_id, item["id"])
+        loaded = await asyncio.to_thread(client.attachment_text, item_id, item["id"], name)
         if loaded:
             attachments.append((name, loaded))
     text, cleaned_characters = present_email_text(message.get("body") or "", attachments)

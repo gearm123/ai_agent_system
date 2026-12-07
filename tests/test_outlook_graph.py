@@ -119,3 +119,42 @@ def test_mail_sync_adds_attachment_text(monkeypatch):
     monkeypatch.setattr("app.connectors.microsoft_graph.GraphClient", Fake)
     items = sync._collect_outlook_mail(make_settings())
     assert "See attached" in items[0]["text"] and "Attachment: q.docx\nTotal 900" in items[0]["text"]
+
+
+def test_gmail_attachments_use_the_shared_extractors(monkeypatch):
+    from app.connectors.gmail import GmailClient
+
+    blobs = {"1": _docx("Invoice 557 total"), "2": _xlsx(), "3": b"plain text", "4": b"\x89PNG", "5": _docx("x" * 10)}
+
+    class Api:
+        def __init__(self): self.id = None
+        def users(self): return self
+        def messages(self): return self
+        def attachments(self): return self
+        def get(self, userId, messageId, id): self.id = id; return self
+        def execute(self): return {"data": base64.urlsafe_b64encode(blobs[self.id]).decode()}
+
+    client = GmailClient(make_settings())
+    monkeypatch.setattr(client, "_api", lambda: Api())
+    assert "Invoice 557" in client.attachment_text("m", "1", "a.docx")
+    assert "Invoice 557" in client.attachment_text("m", "1")  # no name: the bytes decide
+    assert "bolts" in client.attachment_text("m", "2", "b.xlsx")
+    assert client.attachment_text("m", "4", "logo.png") == ""
+    found = client.attachment_texts("m", [{"id": key, "name": name} for key, name in
+                                          (("1", "a.docx"), ("2", "b.xlsx"), ("3", "c.txt"), ("4", "d.png"), ("5", "e.docx"), ("1", "f.docx"), ("2", "g.xlsx"))])
+    assert [name for name, _text in found] == ["a.docx", "b.xlsx", "c.txt", "e.docx", "f.docx"]  # five, the image skipped
+
+
+def test_gmail_sync_adds_attachment_text(monkeypatch):
+    from app.knowledge import sync
+
+    class Fake:
+        def __init__(self, _settings): ...
+        def configured(self): return True
+        def search(self, *args): return [{"id": "g1"}], None
+        def read(self, _id): return {"subject": "Quote", "body": "See attached", "date": "2026-01-01", "from": "a@b.c", "attachments": [{"id": "x", "name": "q.pdf"}]}
+        def attachment_texts(self, _id, attachments): return [("q.pdf", "Total 900")]
+
+    monkeypatch.setattr("app.connectors.gmail.GmailClient", Fake)
+    items = sync._collect_gmail(make_settings())
+    assert "Attachment: q.pdf\nTotal 900" in items[0]["text"]

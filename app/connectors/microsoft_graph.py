@@ -18,9 +18,7 @@ from app.companies import (
 from app.config import Settings
 
 GRAPH = "https://graph.microsoft.com/v1.0"
-ATTACHMENT_BYTES = 15 * 1024 * 1024  # larger attachments are not read
-ATTACHMENT_CHARS = 100_000  # text kept per attachment in the sync
-ATTACHMENT_COUNT = 5  # attachments read per message in the sync
+from app.connectors.attachment_limits import ATTACHMENT_BYTES, ATTACHMENT_CHARS, ATTACHMENT_COUNT  # noqa: E402
 
 
 class GraphNotConfigured(RuntimeError):
@@ -231,18 +229,12 @@ def _next_link(value: object) -> str | None:
 def _attachment_text(item: dict[str, Any]) -> str:
     import base64
 
-    from app.connectors.file_text import file_text
+    from app.connectors.file_text import attachment_body_text
 
     content = item.get("contentBytes") or ""
-    mime = str(item.get("contentType") or "").split(";")[0].strip().lower()
-    if not content or mime.startswith(("image/", "video/", "audio/")):
+    if not content or int(item.get("size") or 0) > ATTACHMENT_BYTES:
         return ""
-    if int(item.get("size") or 0) > ATTACHMENT_BYTES:
-        return ""
-    data = base64.b64decode(content)
-    if len(data) > ATTACHMENT_BYTES:
-        return ""
-    return file_text(str(item.get("name") or ""), mime, data)
+    return attachment_body_text(str(item.get("name") or ""), str(item.get("contentType") or ""), base64.b64decode(content))
 
 
 def _mail(item: dict[str, Any]) -> dict[str, Any]:
