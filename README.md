@@ -86,6 +86,21 @@ pytest
 
 A live smoke test calls Gemini only when `GEMINI_API_KEY` is set. Otherwise it is skipped.
 
+## Run locally for the dating coach
+
+One-time setup (Windows, Python 3.12):
+
+1. Copy `.env.example` to `.env`.
+2. Set `GEMINI_API_KEY` (from https://aistudio.google.com/apikey) and save. Leave `DATABASE_URL`, `API_KEY` and `ENCRYPTION_KEY` empty.
+3. Only if the app asks you to sign in: it emails the link, so also set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USER` and `SMTP_FROM` (your address), and `SMTP_PASSWORD` (a Google [app password](https://myaccount.google.com/apppasswords)).
+4. After the first start, put a personal access key (in the app: Admin → Users → Access keys) in the extension's options, and as `access_key` in `dating_runner\config.json`. A key you already set up keeps working.
+
+Each time:
+
+1. Double-click `start_local.bat`. It backs up `bot_system.db`, updates it, and opens a web window and a worker window. The app is at http://127.0.0.1:8000/app.
+2. For Tinder, double-click `run.bat` in the `dating_runner` folder (`login.bat` first if Tinder logged you out). The OkCupid extension needs only the server.
+3. To stop, close the runner's browser window, then the `bot_system web` and `bot_system worker` windows.
+
 ## Deployment
 
 See [DEPLOY.md](DEPLOY.md): Render (`render.yaml`), a single Linux VM with Docker Compose, or Google Cloud Run with Cloud SQL.
