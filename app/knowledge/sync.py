@@ -132,7 +132,7 @@ def setup_hints(settings: Settings, company, sources) -> dict[str, str]:
         "outlook_mail": (lambda: GraphClient(bound).configured(), "Outlook mail is not configured"),
         "outlook_calendar": (lambda: GraphClient(bound).configured(), "Outlook calendar is not configured"),
     }
-    checks[records.SOURCE] = (lambda: bool(company.company_api_catalogs), "No API catalog is configured.")
+    checks[records.SOURCE] = (lambda: bool(records.company_catalogs(company)), "No API catalog is configured.")
     token = current_company.set(company)
     try:
         return {name: checks[name][1] for name in sources if name in checks and not checks[name][0]()}
@@ -572,7 +572,7 @@ async def _collect(
         return await _collect_uploads(session, customer_id)
     if source == records.SOURCE:
         company = current_company.get()
-        return await records.collect(settings, company.company_api_catalogs if company else [])
+        return await records.collect_company(settings, company)
     if source == "gmail":
         return await asyncio.to_thread(_collect_gmail, settings)
     if source == "google_calendar":

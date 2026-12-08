@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.connectors.api_connections import API_TOOL, find_connection, is_api_tool
 from app.connectors import mcp_client
 from app.core.registry import Registry
 from app.core.types import AgentConfig, ToolContext
@@ -82,7 +83,7 @@ def summarize_action(action: str, args: dict[str, Any]) -> str:
         return f"Move file {args.get('file_id')} to folder {args.get('target_folder')}."
     if action == "drive_create_draft_document":
         return f"Create draft document '{args.get('title')}' in folder {args.get('folder')}."
-    if action == "company_api_request":
+    if is_api_tool(action):
         title = " ".join(str(args.get("summary") or "").split())
         return title or f"{args.get('method', 'POST')} {args.get('path')} on the company API."
     preview = json.dumps(args, ensure_ascii=False, default=str)
@@ -267,6 +268,18 @@ async def execute_approval(
             await session.commit()
             await session.refresh(approval)
             return approval
+    if spec is None and is_api_tool(approval.action) and approval.action != API_TOOL:  # an additional API connection
+        from app.companies import load_company
+        from app.tools.company_api import connection_spec
+
+        connection = find_connection(await load_company(session, settings, approval.customer_id), approval.action)
+        if connection is None:
+            approval.status = "failed"
+            approval.result = {"error": "This API connection was removed."}
+            await session.commit()
+            await session.refresh(approval)
+            return approval
+        spec = connection_spec(connection)
     if spec is None:
         approval.status = "executed"
         approval.result = {

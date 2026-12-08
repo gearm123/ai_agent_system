@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.connectors.api_connections import load_connections
 from app.db.models import Customer, CustomerConfig, CustomerConnection, MetaPage, TelegramBot, WhatsAppNumber, Widget
 from app.security.crypto import decrypt_secrets, decrypt_text, encrypt_secrets, encrypt_text
 
@@ -65,6 +66,8 @@ class CompanyCredentials:
     write_policy: dict = field(default_factory=dict)
     company_api_write_paths: list[dict] = field(default_factory=list)
     company_api_catalogs: list[dict] = field(default_factory=list)
+    company_api_name: str = ""
+    company_api_connections: list = field(default_factory=list)  # the additional ones, as ApiConnection
     extra_instructions: str = ""
     contact_email: str = ""
     telegram_bot_token: str = ""
@@ -213,6 +216,8 @@ async def load_company(session: AsyncSession, settings: Settings, customer_id: s
         write_policy=dict((config.write_policy if config else None) or {}),
         company_api_write_paths=list((config.company_api_write_paths if config else None) or []),
         company_api_catalogs=list((config.company_api_catalogs if config else None) or []),
+        company_api_name=(config.company_api_name if config else "") or "",
+        company_api_connections=await load_connections(session, settings, customer_id),
         extra_instructions=(config.extra_instructions if config else "") or "",
         contact_email=await _contact_email(session, customer_id),
         telegram_bot_token=await _telegram_token(session, settings, customer_id),

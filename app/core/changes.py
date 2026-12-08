@@ -7,12 +7,14 @@ import json
 import logging
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import or_, select
 
 from app.connectors import get_company_api
+from app.connectors.api_connections import API_TOOL, connection_settings, find_connection, is_api_tool, load_connections
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
 from app.core.write_paths import EXCEL_WRITE_TOOLS, GOOGLE_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
@@ -74,6 +76,9 @@ async def prepare_change(ctx: ToolContext, company: Any, tool: str, args: dict[s
     if match.rule.delete:  # a create: reversible once the response gives the new id
         return ChangePlan(match=match, reversible=True)
     read = read_path(match.rule, match.values, sent_fields(match.rule, args.get("body")))
+    connection = find_connection(company, tool)
+    if connection is not None:
+        ctx = replace(ctx, settings=connection_settings(ctx.settings, connection))
     if not read or not path_allowed(ctx, str(args.get("path") or "")) or not path_allowed(ctx, clean_path(read)):
         return ChangePlan(match=match)
     try:
@@ -132,7 +137,7 @@ NOT_SAVED = (
 
 
 def _target(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) -> str:
-    if tool == "company_api_request":
+    if is_api_tool(tool):
         target = args.get("path")
     else:
         target = args.get("to") or args.get("file_id") or args.get("name") or args.get("title") or args.get("event_id") or args.get("subject") or args.get("message_id")
@@ -151,7 +156,7 @@ def _target(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) ->
 
 
 def _row_fields(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) -> dict[str, Any]:
-    api = tool == "company_api_request"
+    api = is_api_tool(tool)
     undo_method, undo_path = _undo(plan, args, response)
     if tool in EXCEL_WRITE_TOOLS:
         from app.core import excel_changes
@@ -245,6 +250,18 @@ def _short(value: Any) -> str:
     return text if len(text) <= 60 else text[:57] + "..."
 
 
+def _singular(word: str) -> str:
+    """'activities' reads as 'activity' and 'addresses' as 'address'; 'status' stays."""
+    low = word.lower()
+    if low.endswith("ies") and len(low) > 4 and low not in ("movies", "series"):
+        return word[:-3] + "y"
+    if low.endswith(("sses", "xes", "ches", "shes", "statuses", "bonuses", "campuses", "aliases")):
+        return word[:-2]
+    if low.endswith(("ss", "us", "is", "series")) or not low.endswith("s"):
+        return word
+    return word[:-1] or word
+
+
 def _subject(path: str) -> str:
     """'/leads/212' reads as 'lead 212'."""
     parts = [part for part in clean_path(path).split("/") if part]
@@ -252,8 +269,8 @@ def _subject(path: str) -> str:
         return "record"
     at = next((index for index in range(len(parts) - 1, -1, -1) if any(ch.isdigit() for ch in parts[index])), None)
     if at is None or at == 0:
-        return parts[-1].rstrip("s") or parts[-1]
-    name = f"{parts[at - 1].rstrip('s')} {parts[at]}"
+        return _singular(parts[-1])
+    name = f"{_singular(parts[at - 1])} {parts[at]}"
     return " ".join([name, *parts[at + 1:]])
 
 
@@ -351,8 +368,15 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
         return excel_changes.summary(row)
     if "__" in row.tool:
         return _short(f"{row.tool.replace('__', ': ')} {row.path}")
-    if row.tool != "company_api_request":
+    if not is_api_tool(row.tool):
         return _short(f"{row.tool.replace('_', ' ')}: {row.path}")
+    connection = find_connection(company, row.tool)
+    prefix = f"{connection.name} · " if connection else ""
+    return prefix + _api_summary(row, company)
+
+
+def _api_summary(row: ChangeRecord, company: Any) -> str:
+    sent = row.request_body if isinstance(row.request_body, dict) else {}
     if row.revert_method == "DELETE" and row.revert_path:
         return f"{_subject(row.revert_path)}: created"
     subject = _subject(row.path)
@@ -403,10 +427,15 @@ async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple
         from app.core import word_changes
 
         return await word_changes.revert(settings, row)
+    if row.tool != API_TOOL:
+        connection = find_connection(company, row.tool)
+        if connection is None:
+            return "cant_undo", "This API connection was removed."
+        settings = connection_settings(settings, connection)
     if row.revert_method == "DELETE":  # a create
         _response, problem = await _call(settings, "DELETE", row.revert_path)
         return ("failed", problem) if problem else ("reverted", "")
-    match = match_write(company, "company_api_request", {"method": row.method, "path": row.path})
+    match = match_write(company, row.tool, {"method": row.method, "path": row.path})
     sent = _sent(row, match.rule) if match else {}
     read = read_path(match.rule, match.values, sent) if match and match.rule.read else None
     if not read:
@@ -514,6 +543,15 @@ async def decide_changes(
     return message.content
 
 
+async def summary_company(session, company_id: str) -> Any:
+    """What summarize_change needs to know about a company: the write mappings of every connection."""
+    config = await session.get(CustomerConfig, company_id)
+    return SimpleNamespace(
+        company_api_write_paths=config.company_api_write_paths if config else None,
+        company_api_connections=await load_connections(session, None, company_id),
+    )
+
+
 async def post_changes(session, *, run_id: str, conversation_id: str, only: list[str] | None = None) -> None:
     """One chat message listing what a run, and the agents it delegated to, changed."""
     children = select(AgentRun.id).where(AgentRun.parent_run_id == run_id)
@@ -523,7 +561,7 @@ async def post_changes(session, *, run_id: str, conversation_id: str, only: list
     rows = list((await session.execute(query.order_by(ChangeRecord.created_at))).scalars())
     if not rows:
         return
-    company = await session.get(CustomerConfig, rows[0].company_id)
+    company = await summary_company(session, rows[0].company_id)
     items = [{"id": row.id, "summary": summarize_change(row, company), "reversible": row.reversible} for row in rows]
     await add_message(
         session,

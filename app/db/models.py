@@ -108,6 +108,8 @@ class CustomerConfig(Base):
     write_policy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     company_api_write_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
     company_api_catalogs: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    company_api_name: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    company_api_template: Mapped[str] = mapped_column(String(40), default="", server_default="")
     drive_folders_json: Mapped[str] = mapped_column(Text, default="{}")
     microsoft_folders_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
     drive_scope: Mapped[str] = mapped_column(String(20), default="selected")
@@ -949,4 +951,27 @@ class RunEvent(Base):
     seq: Mapped[int] = mapped_column(Integer)
     kind: Mapped[str] = mapped_column(String(40))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CompanyApiConnection(Base):
+    """An additional Company API of a company. The first one is in CustomerConfig. A removed row is kept so its
+    tool name is never given to another system."""
+
+    __tablename__ = "company_api_connections"
+    __table_args__ = (UniqueConstraint("customer_id", "slug", name="uq_company_api_connections_slug"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"))
+    slug: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(100))
+    base_url: Mapped[str] = mapped_column(Text, default="")
+    auth: Mapped[str] = mapped_column(String(200), default="bearer")
+    token_enc: Mapped[str] = mapped_column(Text, default="")
+    guide: Mapped[str] = mapped_column(Text, default="")
+    paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    write_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    catalogs: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    template: Mapped[str] = mapped_column(String(40), default="")
+    removed: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

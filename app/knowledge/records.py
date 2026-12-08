@@ -14,8 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.connectors import get_company_api
+from app.connectors.api_connections import connection_settings, load_connections
 from app.core.permissions import path_allowed
-from app.db.models import CompanyRecord, CustomerSource, KnowledgeChunk, SourceItem, SourceMap, SourceSync, utcnow
+from app.db.models import CompanyRecord, CustomerConfig, CustomerSource, KnowledgeChunk, SourceItem, SourceMap, SourceSync, utcnow
 
 SOURCE = "company_records"
 MAX_RECORDS = 5000
@@ -96,13 +97,40 @@ def _lines(value: Any, label: str = "") -> list[str]:
     return [] if value in (None, "") else [f"{label}: {' '.join(str(value).split())}"]
 
 
-def record_item(catalog: Catalog, record: dict) -> dict:
+def _prefix(slug: str) -> str:
+    """Folders of an additional connection. A catalog path cannot hold "@", so they never meet the first one's."""
+    return f"@{slug}/"
+
+
+def company_catalogs(company: Any) -> list[dict]:
+    """The catalogs of every connection, each additional one's path under its folder prefix."""
+    if company is None:
+        return []
+    found = list(company.company_api_catalogs)
+    for item in company.company_api_connections:
+        found += [{**raw, "path": _prefix(item.slug) + folder_of(str(raw.get("path") or ""))} for raw in item.catalogs]
+    return found
+
+
+async def collect_company(settings: Settings, company: Any) -> list[dict]:
+    """Every record of every connection's catalogs. Any failure fails the whole listing."""
+    if not company_catalogs(company):
+        raise RuntimeError("No API catalog is configured.")
+    items = await collect(settings, company.company_api_catalogs) if company.company_api_catalogs else []
+    for connection in company.company_api_connections:
+        if connection.catalogs:
+            bound = connection_settings(settings, connection)
+            items += await collect(bound, connection.catalogs, prefix=_prefix(connection.slug))
+    return items
+
+
+def record_item(catalog: Catalog, record: dict, prefix: str = "") -> dict:
     key = record.get(catalog.id_field) if catalog.id_field else None
     if key in (None, ""):
         key = record.get("id")
     if key in (None, ""):
         key = hashlib.sha256(json.dumps(record, sort_keys=True, default=str).encode()).hexdigest()[:16]
-    folder = catalog.path.strip("/")
+    folder = prefix + catalog.path.strip("/")
     item_id = f"{folder}/{key}"
     if len(item_id) > 200:
         item_id = f"{folder[:100]}/{hashlib.sha256(item_id.encode()).hexdigest()}"
@@ -119,7 +147,7 @@ def record_item(catalog: Catalog, record: dict) -> dict:
     }
 
 
-async def collect(settings: Settings, catalogs: list[dict]) -> list[dict]:
+async def collect(settings: Settings, catalogs: list[dict], prefix: str = "") -> list[dict]:
     """Every record of every catalog, up to each one's limit. A failed request fails the whole listing,
     so records are never dropped because a page could not be read."""
     if not catalogs:
@@ -142,7 +170,7 @@ async def collect(settings: Settings, catalogs: list[dict]) -> list[dict]:
             before = len(found)
             for record in rows:
                 if isinstance(record, dict) and len(found) < catalog.max_records:
-                    item = record_item(catalog, record)
+                    item = record_item(catalog, record, prefix)
                     found[item["item_id"]] = item
             offset, number = offset + len(rows), number + 1
             if not catalog.page_param or len(found) == before:  # an empty or repeated page is the end
@@ -159,6 +187,15 @@ async def store_record(session: AsyncSession, customer_id: str, item: dict) -> N
         session.add(row)
     if (row.name, row.path, row.text) != (item["name"], item["path"], item["text"]):
         row.name, row.path, row.text, row.updated_at = item["name"], item["path"], item["text"], utcnow()
+
+
+async def apply_company_catalogs(session: AsyncSession, customer_id: str) -> None:
+    """apply_catalogs for everything the company's connections now list."""
+    config = await session.get(CustomerConfig, customer_id)
+    catalogs = list((config.company_api_catalogs if config else None) or [])
+    for connection in await load_connections(session, None, customer_id):
+        catalogs += connection.catalogs
+    await apply_catalogs(session, customer_id, catalogs)
 
 
 async def apply_catalogs(session: AsyncSession, customer_id: str, catalogs: list[dict]) -> None:

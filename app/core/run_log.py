@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.companies import current_company
 from app.config import Settings
 from app.db.models import (
     GeminiCall,
@@ -219,6 +220,8 @@ def request_document(
     if not settings.log_full_prompts:
         return None
     secrets = [settings.gemini_api_key, settings.api_key, settings.company_api_token]
+    company = current_company.get()
+    secrets += [item.token for item in (company.company_api_connections if company else [])]
     return {
         "model": model,
         "temperature": temperature,

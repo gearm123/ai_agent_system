@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.connectors.api_connections import load_connections
 from app.api.connect_link import link_state, set_link
 from app.core.monitoring import company_monitoring, empty
 from app.db.models import (
@@ -149,7 +150,7 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         "purposes": purposes,
         "website_synced": bool(sync and sync.status in {"ok", "ready"}),
         "widgets": await count(Widget, Widget.company_id),
-        "api": bool(config and config.company_api_base_url),
+        "api": bool(config and config.company_api_base_url) or bool(await load_connections(session, None, company_id)),
         "google": connected,
         "google_email": (google.account_email or "") if connected else "",
         "google_connected_at": google.updated_at.isoformat() if connected else "",

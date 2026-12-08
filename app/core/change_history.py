@@ -8,8 +8,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.changes import summarize_change
-from app.db.models import AgentRun, ChangeRecord, Contact, Conversation, CustomerConfig, Message, User
+from app.core.changes import summarize_change, summary_company
+from app.db.models import AgentRun, ChangeRecord, Contact, Conversation, Message, User
 
 PAGE_SIZE = 50
 
@@ -56,7 +56,7 @@ async def change_history(
     runs = await _by_id(session, AgentRun, {row.run_id for row in rows})
     people = await _by_id(session, User, {chat.user_id for chat in chats.values()})
     visitors = await _by_id(session, Contact, {chat.contact_id for chat in chats.values()})
-    company = await session.get(CustomerConfig, company_id)
+    company = await summary_company(session, company_id)
     items = []
     for row in rows:
         card = cards.get(row.id)

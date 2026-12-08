@@ -390,6 +390,20 @@ def company_api_guide_section(settings, tool_names: list[str]) -> str:
     return f"Company API guide:\n{guide[:6000]}"
 
 
+def connection_guides_section(company, tool_names: list[str]) -> str:
+    """One guide per additional API connection, each naming its own tool."""
+    parts = []
+    for item in getattr(company, "company_api_connections", None) or []:
+        if item.tool not in tool_names:
+            continue
+        guide = item.guide.strip()[:6000] or f"Allowed paths: {', '.join(item.paths) or 'none'}"
+        parts.append(f"{item.name} API guide (use {item.tool} for it, with the same rules as company_api_request):\n{guide}")
+    if parts and "company_api_request" in tool_names:
+        first = getattr(company, "company_api_name", "") or "Company API"
+        parts.insert(0, f"There are several APIs. company_api_request calls only the {first} one.")
+    return "\n\n".join(parts)
+
+
 def _clock(timezone_name: str) -> str:
     try:
         zone = ZoneInfo((timezone_name or "").strip() or "UTC")

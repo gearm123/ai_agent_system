@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+from app.companies import current_company, load_company
 from app.connectors import get_company_api
+from app.connectors.api_connections import ApiConnection, connection_settings, find_connection
 from app.core.permissions import path_allowed, scoped_customer_id
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
@@ -210,3 +214,48 @@ async def company_api_request(
     if not path_allowed(ctx, path):
         return {"error": "This agent is not allowed to call that company API path."}
     return await get_company_api(ctx.settings).request(method, path, params=params, body=body)
+
+
+_REQUEST_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "method": {"type": "string", "description": "HTTP method."},
+        "path": {"type": "string", "description": "Path beginning with /, for example /orders."},
+        "params": {"type": "object", "description": "Query parameters."},
+        "body": {"type": "object", "description": "JSON body for write methods."},
+        "summary": {"type": "string", "description": "Short plain description of a change, for example 'Approve photographer tempo (ID 5)'."},
+    },
+    "required": ["method", "path"],
+}
+
+
+def connection_spec(connection: ApiConnection) -> ToolSpec:
+    """The request tool of an additional API connection."""
+    tool = connection.tool
+
+    async def request(
+        ctx: ToolContext,
+        method: str,
+        path: str,
+        params: dict | None = None,
+        body: dict | None = None,
+        summary: str | None = None,
+    ) -> dict:
+        company = current_company.get()
+        if company is None or company.customer_id != ctx.customer_id:
+            company = await load_company(ctx.session, ctx.settings, ctx.customer_id)
+        found = find_connection(company, tool)  # read again: it may have been edited or removed since
+        if found is None:
+            return {"error": "This API connection was removed."}
+        bound = connection_settings(ctx.settings, found)
+        return await company_api_request(replace(ctx, settings=bound), method, path, params=params, body=body)
+
+    return ToolSpec(
+        name=tool,
+        description=(
+            f"Call an allow-listed path of the {connection.name} API. GET runs immediately. Any other method follows "
+            "the company's write rules: it runs, waits for human approval, or is refused. The result says which."
+        ),
+        parameters=_REQUEST_PARAMETERS,
+        implementation=request,
+    )

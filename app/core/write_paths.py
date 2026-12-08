@@ -10,6 +10,8 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from app.connectors.api_connections import API_TOOL, find_connection, is_api_tool
+
 _SLOT = re.compile(r"\{(\w+)\}")
 
 
@@ -139,13 +141,18 @@ def is_read(company: Any, tool: str, args: dict[str, Any]) -> bool:
 
 def match_write(company: Any, tool: str, args: dict[str, Any]) -> PathMatch | None:
     """The mapping for this write. Only company API writes can have one; a DELETE never does."""
-    if tool != "company_api_request":
+    if not is_api_tool(tool):
         return None
     method = str(args.get("method") or "").strip().upper()
     raw = str(args.get("path") or "")
     if unclear_path(raw):
         return None
-    for entry in getattr(company, "company_api_write_paths", None) or []:
+    if tool == API_TOOL:
+        entries = getattr(company, "company_api_write_paths", None)
+    else:  # each connection has its own mappings
+        connection = find_connection(company, tool)
+        entries = connection.write_paths if connection else None
+    for entry in entries or []:
         try:
             rule = WritePath.model_validate(entry)
         except ValidationError:

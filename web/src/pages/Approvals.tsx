@@ -4,6 +4,9 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 
+/** The request tool of any company API connection. */
+const isApi = (action: string) => /^(company_api_request|api_[a-z0-9_]+_request)$/.test(action);
+
 interface Approval {
   id: string;
   agent_name: string;
@@ -70,8 +73,8 @@ export function Approvals() {
           const currentEdits = edits[row.id] || {};
           return (
             <article key={row.id} id={row.id} className="card">
-              <strong>{row.action === "company_api_request" ? row.summary : row.action}</strong>
-              {row.action === "company_api_request" ? null : <p>{row.summary}</p>}
+              <strong>{isApi(row.action) ? row.summary : row.action}</strong>
+              {isApi(row.action) ? null : <p>{row.summary}</p>}
               <p>{row.agent_name} · {row.requested_by || row.payload._user_id || ""}</p>
               <p><Link to={`/chat?conversation=${row.conversation_id}`}>{t("conversation")}</Link></p>
               {row.status === "pending" ? fields.map(([key, value]) => (

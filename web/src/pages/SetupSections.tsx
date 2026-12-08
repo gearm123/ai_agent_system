@@ -104,16 +104,31 @@ export function WebsiteSection({ id, check, saved, websiteUrl }: Props & { websi
 interface ApiSettings {
   company_api_base_url: string; company_api_auth: string; company_api_token_set: boolean; company_api_guide: string;
   company_api_paths: string[]; company_api_write_paths: object[]; write_policy: Policy; embed_origins: string[];
-  company_api_catalogs: Catalog[];
+  company_api_catalogs: Catalog[]; company_api_name: string; company_api_template: string; company_api_present: boolean;
+  company_api_connections: Connection[];
 }
+interface Connection { id: string; name: string; base_url: string; auth: string; token_set: boolean; guide: string; paths: string[]; write_paths: object[]; catalogs: Catalog[]; template: string }
 interface Policy { default: string; rules: object[] }
 interface Template { key: string; name: string; base_url: string; auth: string; guide: string; allowed_paths: string[]; write_paths: object[]; write_policy: Policy }
 
 const pretty = (value: object) => JSON.stringify(value, null, 2);
 
+/** The connection being edited: "primary" is the first one, "new" is one not saved yet, otherwise an id. */
+function chosen(row: ApiSettings, id: string): Connection {
+  const blank = { id, name: "", base_url: "", auth: "bearer", token_set: false, guide: "", paths: [], write_paths: [], catalogs: [], template: "" };
+  if (id === "primary") return {
+    id, name: row.company_api_name, base_url: row.company_api_base_url, auth: row.company_api_auth || "bearer", token_set: row.company_api_token_set,
+    guide: row.company_api_guide, paths: row.company_api_paths, write_paths: row.company_api_write_paths, catalogs: row.company_api_catalogs || [], template: row.company_api_template,
+  };
+  return row.company_api_connections.find((item) => item.id === id) || blank;
+}
+
+const home = (row: ApiSettings) => (row.company_api_present || !row.company_api_connections.length ? "primary" : row.company_api_connections[0].id);
+
 export function AdminSection({ check, saved }: Props) {
   const { t } = useI18n();
-  const [form, setForm] = useState({ base: "", kind: "bearer", param: "", secret: "", guide: "", paths: "", writes: "approve", origins: "", mappings: "[]", rules: "[]" });
+  const [selected, setSelected] = useState("primary");
+  const [form, setForm] = useState({ name: "", base: "", kind: "bearer", param: "", secret: "", guide: "", paths: "", writes: "approve", origins: "", mappings: "[]", rules: "[]" });
   const [templates, setTemplates] = useState<Template[]>([]);
   const [picked, setPicked] = useState<Template | null>(null);
   const [stored, setStored] = useState<ApiSettings | null>(null);
@@ -128,12 +143,15 @@ export function AdminSection({ check, saved }: Props) {
     return { kind: cut > 0 ? auth.slice(0, cut) : auth, param: cut > 0 ? auth.slice(cut + 1) : "" };
   }
 
-  function show(row: ApiSettings) {
+  function show(row: ApiSettings, id = home(row)) {
+    const one = chosen(row, id);
+    setSelected(id);
     setPicked(null);
+    setResult("");
     setStored(row);
-    setPath(row.company_api_paths[0] || "");
-    setCatalogs(row.company_api_catalogs || []);
-    setForm({ base: row.company_api_base_url, ...split(row.company_api_auth || "bearer"), secret: "", guide: row.company_api_guide, paths: row.company_api_paths.join("\n"), writes: row.write_policy.default, origins: row.embed_origins.join(", "), mappings: pretty(row.company_api_write_paths), rules: pretty(row.write_policy.rules) });
+    setPath(one.paths[0] || "");
+    setCatalogs(one.catalogs);
+    setForm({ name: one.name, base: one.base_url, ...split(one.auth), secret: "", guide: one.guide, paths: one.paths.join("\n"), writes: row.write_policy.default, origins: row.embed_origins.join(", "), mappings: pretty(one.write_paths), rules: pretty(row.write_policy.rules) });
   }
 
   useEffect(() => {
@@ -144,14 +162,50 @@ export function AdminSection({ check, saved }: Props) {
     });
   }, []);
 
-  /** Fill the section from a template. Nothing is stored until Save. */
+  /** Fill a new connection from a template. Nothing is stored until Save. A saved connection is never replaced. */
   function pick(key: string) {
     const found = templates.find((item) => item.key === key);
-    if (!found || (form.base && !window.confirm(t("suReplaceApi")))) return false;
+    if (!found || !stored) return false;
+    const first = !stored.company_api_present && !stored.company_api_connections.length;
+    if (!first) show(stored, "new");
     setPicked(found);
     setResult("");
-    setForm({ ...form, ...split(found.auth), base: found.base_url, guide: found.guide, paths: found.allowed_paths.join("\n"), writes: found.write_policy.default, mappings: pretty(found.write_paths), rules: pretty(found.write_policy.rules) });
+    const names = [stored.company_api_present ? stored.company_api_name : "", ...stored.company_api_connections.map((item) => item.name)].map((item) => item.toLowerCase());
+    const short = found.name.split(" (")[0];
+    let name = short;
+    for (let number = 2; names.includes(name.toLowerCase()); number += 1) name = `${short} ${number}`;
+    // The write rules are the company's. Only its first connection takes them from the template.
+    const policy = first ? { writes: found.write_policy.default, rules: pretty(found.write_policy.rules) } : {};
+    setForm((now) => ({ ...now, ...split(found.auth), name, base: found.base_url, guide: found.guide, paths: found.allowed_paths.join("\n"), mappings: pretty(found.write_paths), ...policy }));
     return true;
+  }
+
+  /** Save the selected connection, then show it. `company` holds the settings shared by all connections. */
+  async function store(row: ApiSettings, values: Omit<Connection, "id" | "token_set">, token: string, company: object) {
+    const first = selected === "primary";
+    if (first) {
+      return show(await send<ApiSettings>("/staff/settings", "PUT", {
+        ...company,
+        company_api_mode: values.base_url.trim() ? "live" : "mock",
+        company_api_name: values.name,
+        company_api_template: values.template,
+        company_api_base_url: values.base_url,
+        company_api_auth: values.auth,
+        ...(token ? { company_api_token: token } : {}),
+        company_api_guide: values.guide,
+        company_api_paths: values.paths,
+        company_api_write_paths: values.write_paths,
+        company_api_catalogs: values.catalogs,
+      }), "primary");
+    }
+    const url = "/staff/company-api/connections";
+    const body = { ...values, token };
+    const saved = await send<ApiSettings>(selected === "new" ? url : `${url}/${selected}`, selected === "new" ? "POST" : "PUT", body);
+    const known = row.company_api_connections.map((item) => item.id);
+    const id = selected === "new" ? saved.company_api_connections.find((item) => !known.includes(item.id))?.id || "primary" : selected;
+    // Selected first, so a failure below does not add the connection a second time.
+    show(saved, id);
+    if (Object.keys(company).length) show(await send<ApiSettings>("/staff/settings", "PUT", company), id);
   }
 
   function save(event: FormEvent) {
@@ -169,45 +223,90 @@ export function AdminSection({ check, saved }: Props) {
         throw new Error(t("wpNotList"));
       });
       await check();
-      show(await send<ApiSettings>("/staff/settings", "PUT", {
-        company_api_mode: form.base.trim() ? "live" : "mock",
-        company_api_base_url: form.base,
-        company_api_auth: form.kind === "header" || form.kind === "query" ? `${form.kind}:${form.param.trim()}` : form.kind,
-        ...(form.secret ? { company_api_token: form.secret } : {}),
-        company_api_guide: form.guide,
-        company_api_paths: list(form.paths, "\n"),
-        company_api_write_paths: mappings,
-        company_api_catalogs: catalogs.filter((item) => item.path.trim()),
+      await store(stored, {
+        name: form.name.trim(),
+        base_url: form.base,
+        auth: form.kind === "header" || form.kind === "query" ? `${form.kind}:${form.param.trim()}` : form.kind,
+        guide: form.guide,
+        paths: list(form.paths, "\n"),
+        write_paths: mappings,
+        catalogs: catalogs.filter((item) => item.path.trim()),
+        template: picked?.key || chosen(stored, selected).template,
+      }, form.secret, {
         write_policy: { ...(picked?.write_policy || stored.write_policy), default: form.writes, rules },
         embed_origins: list(form.origins, ","),
-      }));
+      });
       saved();
     });
   }
 
   /** Save an imported proposal. The secret and the write policy are left as they are. */
   async function applyImport(values: ImportedSettings) {
+    if (!stored) return;
     await check();
-    show(await send<ApiSettings>("/staff/settings", "PUT", { ...values, ...(values.company_api_base_url ? { company_api_mode: "live" } : {}) }));
+    const one = chosen(stored, selected);
+    const host = values.company_api_base_url.replace(/^\w+:\/\//, "").split("/")[0];
+    await store(stored, {
+      name: form.name.trim() || host,
+      base_url: values.company_api_base_url,
+      auth: values.company_api_auth,
+      guide: values.company_api_guide,
+      paths: values.company_api_paths,
+      write_paths: values.company_api_write_paths,
+      catalogs: one.catalogs,
+      template: one.template,
+    }, form.secret, {});
     saved();
+  }
+
+  function remove(id: string) {
+    if (!window.confirm(t("suDropConfirm"))) return;
+    action.submit(async () => {
+      await check();
+      show(await api<ApiSettings>(`/staff/company-api/connections/${id}`, { method: "DELETE" }));
+      saved();
+    });
   }
 
   function tryPath() {
     setResult("");
     test.submit(async () => {
       await check();
-      const done = await send<{ ok: boolean; mode: string; detail: string }>("/staff/company-api/test", "POST", { path });
+      const done = await send<{ ok: boolean; mode: string; detail: string }>("/staff/company-api/test", "POST", { path, connection: selected === "primary" ? "" : selected });
       if (!done.ok) throw new Error(done.detail);
       setResult(t(done.mode === "live" ? "suTestOk" : "suTestMock"));
     }, t("done"));
   }
 
   const mono = { fontFamily: "monospace" } as const;
-  const current = stored || { company_api_base_url: "", company_api_auth: "", company_api_guide: "", company_api_paths: [], company_api_write_paths: [] };
+  const one = stored ? chosen(stored, selected) : null;
+  const current = {
+    company_api_base_url: one?.base_url || "", company_api_auth: one?.auth || "", company_api_guide: one?.guide || "",
+    company_api_paths: one?.paths || [], company_api_write_paths: one?.write_paths || [],
+  };
+  const connections = stored ? [
+    ...(stored.company_api_present ? [chosen(stored, "primary")] : []),
+    ...stored.company_api_connections,
+  ] : [];
 
   return (
     <div className="cards">
+      <section className="card">
+        <h4>{t("suConnections")}</h4>
+        {stored && !connections.length ? <small style={muted}>{t("suNoApi")}</small> : null}
+        {connections.map((item) => (
+          <div className="row" key={item.id}>
+            <strong>{item.name}</strong>
+            <bdi dir="ltr">{item.base_url}</bdi>
+            <button type="button" className="ghost" aria-pressed={selected === item.id} onClick={() => stored && show(stored, item.id)}>{t("suEditApi")}</button>
+            <button type="button" className="ghost" disabled={action.busy} onClick={() => remove(item.id)}>{t("suDropApi")}</button>
+          </div>
+        ))}
+        {connections.length ? <button type="button" className="ghost" onClick={() => stored && show(stored, "new")}>{t("suAddApi")}</button> : null}
+        {selected === "new" ? <p role="status">{t("suNewApi")}</p> : null}
+      </section>
       <ImportApi
+        key={selected}
         current={current}
         ready={Boolean(stored)}
         check={check}
@@ -230,20 +329,21 @@ export function AdminSection({ check, saved }: Props) {
       />
       <form id="admin-api" className="cards" onSubmit={save}>
         <Step number={3} title={t("stConnect")} help={t("stConnectHelp")}>
-          <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>
+          <label style={block}>{t("suApiName")}<input dir="auto" maxLength={100} required={selected !== "primary"} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+          <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" required={selected !== "primary"} value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>
           <label style={block}>{t("suAuth")}
             <select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value })}>
               {["bearer", "header", "query", "basic", "none"].map((kind) => <option key={kind}>{kind}</option>)}
             </select>
           </label>
           {form.kind === "header" || form.kind === "query" ? <label style={block}>{t("suAuthName")}<input dir="ltr" required value={form.param} onChange={(event) => setForm({ ...form, param: event.target.value })} /></label> : null}
-          <label style={block}>{t("suSecret")}<input type="password" autoComplete="new-password" dir="ltr" placeholder={t(stored?.company_api_token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
+          <label style={block}>{t("suSecret")}<input type="password" autoComplete="new-password" dir="ltr" placeholder={t(one?.token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
         </Step>
         <Step number={4} title={t("stTest")} help={t("suTestHelp")}>
           <div className="row">
-            <input dir="ltr" list="allowed-paths" aria-label={t("suPaths")} value={path} onChange={(event) => setPath(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (path && !test.busy) tryPath(); } }} />
-            <datalist id="allowed-paths">{stored?.company_api_paths.map((item) => <option key={item} value={item} />)}</datalist>
-            <Button busy={test.busy} busyText={t("inProgress")} disabled={!path} onClick={tryPath}>{t("suTest")}</Button>
+            <input dir="ltr" list="allowed-paths" aria-label={t("suPaths")} value={path} onChange={(event) => setPath(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (path && !test.busy && selected !== "new") tryPath(); } }} />
+            <datalist id="allowed-paths">{one?.paths.map((item) => <option key={item} value={item} />)}</datalist>
+            <Button busy={test.busy} busyText={t("inProgress")} disabled={!path || selected === "new"} onClick={tryPath}>{t("suTest")}</Button>
           </div>
           {result ? <p role="status" style={{ color: "#1a7f37" }}>{result}</p> : null}
           <Problem text={test.error} />

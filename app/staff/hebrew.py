@@ -14,6 +14,10 @@ HEADER = "x-staff-lang"
 EXACT = {
     "You cannot remove yourself.": "אי אפשר להסיר את עצמכם.",
     "You cannot remove the last admin.": "אי אפשר להסיר את מנהל החברה האחרון.",
+    "A connection needs a name and a base URL.": "לחיבור נדרשים שם וכתובת בסיס.",
+    "Another connection already has this name.": "כבר קיים חיבור בשם הזה.",
+    "Connection not found.": "החיבור לא נמצא.",
+    "This API connection was removed.": "חיבור ה־API הזה הוסר.",
     "Every catalog must be under one of the allowed API paths.": "כל קטלוג חייב להיות תחת אחד מנתיבי ה־API המותרים.",
     "No API catalog is configured.": "לא הוגדר קטלוג API.",
     "MCP server not found.": "שרת ה־MCP לא נמצא.",

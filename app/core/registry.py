@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.connectors.api_connections import is_api_tool
 from app.core.write_policy import CONFIRM_PARAMETERS
 
 ToolFn = Callable[..., Awaitable[dict[str, Any]]]
@@ -23,14 +24,14 @@ class ToolSpec:
     confirm: bool = False  # set on registration: the runner takes needs_confirmation and reason for itself
 
     def effects(self, args: dict[str, Any]) -> bool:
-        if self.name == "company_api_request":
+        if is_api_tool(self.name):
             method = str(args.get("method") or "GET").upper()
             return method != "GET"
         return self.side_effect
 
 
 def _with_confirmation(spec: ToolSpec) -> ToolSpec:
-    if spec.side_effect or spec.name == "company_api_request":
+    if spec.side_effect or is_api_tool(spec.name):
         own = spec.parameters.get("properties") or {}
         if not (spec.external and set(own) & set(CONFIRM_PARAMETERS)):  # its own arguments of those names stay its own
             spec.parameters = {**spec.parameters, "properties": {**own, **CONFIRM_PARAMETERS}}

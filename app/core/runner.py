@@ -16,12 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.connectors import mcp_client
+from app.connectors.api_connections import API_TOOL, is_api_tool
 from app.core.approvals import queue_approval, summarize_action
 from app.core.changes import ChangeNotSaved, abandon_change, begin_change, post_changes, prepare_change, record_change, refusal, with_static_body
 from app.core.write_paths import is_read
 from app.core.write_policy import BLOCKED_MESSAGE, decide_write
 from app.core.context_builder import (
     company_api_guide_section,
+    connection_guides_section,
     insert_data_sources,
     instruction_sections,
     load_notes,
@@ -56,6 +58,7 @@ from app.knowledge.access import (
 )
 from app.knowledge import records
 from app.knowledge.catalog import sources_section
+from app.tools.company_api import connection_spec
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
@@ -234,9 +237,17 @@ async def run_agent(
         agent=agent,
     )
     company = await load_company(session, settings, customer_id)
+    # Additional API connections go to the agents that have the company API. An agent limited to certain paths
+    # was limited for the first API, so it gets none.
+    extras = company.company_api_connections
+    if extras and API_TOOL in agent.tools and not agent.permissions.company_api_paths:
+        registry = registry.extended([connection_spec(item) for item in extras])
+        removed = company.company_api_mode == "live" and not company.company_api_base_url.strip()  # the first one
+        kept = [name for name in agent.tools if not (removed and name == API_TOOL)]
+        agent = replace(agent, tools=[*kept, *(item.tool for item in extras)])
     if user_id is None and trigger == "chat":  # a visitor sees only the catalogs marked visible to visitors
         sources = [source for source in sources if source != records.SOURCE]
-        folders = records.visitor_folders(company.company_api_catalogs if company else [])
+        folders = records.visitor_folders(records.company_catalogs(company))
         if folders and await session.get(CustomerSource, (customer_id, records.SOURCE)):
             sources.append(records.SOURCE)
             agent = replace(
@@ -472,6 +483,7 @@ async def run_agent(
                 )
                 system_instruction = insert_data_sources(system_instruction, source_map)
                 system_instruction = insert_data_sources(system_instruction, company_api_guide_section(bound, tool_names))
+                system_instruction = insert_data_sources(system_instruction, connection_guides_section(company, tool_names))
                 call_note = ""
                 call_trigger = None
                 if follow_up:
@@ -1266,7 +1278,7 @@ async def _execute_call(
             parent_conversation_id=ctx.parent_conversation_id,
             run_id=ctx.run_id,
             action=name,
-            args={key: value for key, value in clean.items() if not (name == "company_api_request" and key == "summary")},
+            args={key: value for key, value in clean.items() if not (is_api_tool(name) and key == "summary")},
             summary=f"{summary} (Agent is unsure: {reason})" if unsure and reason else summary,
             context=ctx.context,
             user_id=ctx.user_id,

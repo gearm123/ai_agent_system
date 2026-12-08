@@ -19,8 +19,8 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.widgets import DisplayMode, HandoffMode, _branding, _origins, _public, _require_agent
 from app.api.onboarding import new_company_id, website_url
-from app.companies import current_company, load_company, overlay, save_company_config
-from app.security.crypto import decrypt_secrets
+from app.companies import current_company, load_company, overlay, save_company_config, seal_token
+from app.security.crypto import decrypt_secrets, encrypt_secrets
 from app.core.company_data import delete_company, export_company
 from app.core.approvals import apply_edits, approval_line, publish_approval_event, reject_approval
 from app.core.approval_auth import authorize_approval, authorize_reject, may_decide
@@ -29,6 +29,7 @@ from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
 from app.connectors import api_import, get_company_api
+from app.connectors.api_connections import API_TOOL, PRIMARY, PRIMARY_NAME, connection_settings, load_connections, slug_for
 from app.connectors.mock_realty import REALTY_DATASET
 from app.connectors.templates import TEMPLATES
 from app.llm.gemini_client import GeminiNotConfigured
@@ -55,6 +56,8 @@ from app.db.models import (
     Widget,
     new_id,
     utcnow,
+    ChangeRecord,
+    CompanyApiConnection,
 )
 from app.db.repositories import (
     WEBSITE_PAGE_LIMIT_MAX,
@@ -193,6 +196,8 @@ class SettingsIn(BaseModel):
     write_policy: WritePolicy | None = None
     company_api_write_paths: list[WritePath] | None = None
     company_api_catalogs: list[Catalog] | None = Field(default=None, max_length=20)
+    company_api_name: str | None = Field(default=None, max_length=100)
+    company_api_template: str | None = Field(default=None, max_length=40)
     extra_instructions: str | None = Field(default=None, max_length=4000)
 
 
@@ -1849,6 +1854,17 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
         ],
         "company_api_write_paths": list((config.company_api_write_paths if config else None) or []),
         "company_api_catalogs": list((config.company_api_catalogs if config else None) or []),
+        "company_api_name": (config.company_api_name if config else "") or PRIMARY_NAME,
+        "company_api_template": (config.company_api_template if config else "") or "",
+        "company_api_present": _has_first_api(config),
+        "company_api_connections": [
+            {
+                "id": item.id, "name": item.name, "tool": item.tool, "base_url": item.base_url, "auth": item.auth,
+                "token_set": bool(item.token), "guide": item.guide, "paths": item.paths,
+                "write_paths": item.write_paths, "catalogs": item.catalogs, "template": item.template,
+            }
+            for item in await load_connections(session, request.app.state.settings, actor.customer_id)
+        ],
         "extra_instructions": (config.extra_instructions if config else "") or "",
         "company_api_token_set": bool(
             config and config.secrets_enc and decrypt_secrets(request.app.state.settings, config.secrets_enc).get("company_api_token")
@@ -1900,13 +1916,14 @@ async def staff_settings_save(
         if dataset not in {"", REALTY_DATASET}:
             raise HTTPException(status_code=400, detail=f"The mock dataset must be empty or {REALTY_DATASET}.")
         values["company_api_dataset"] = dataset
+    if body.company_api_name is not None:
+        values["company_api_name"] = body.company_api_name.strip()
+    if body.company_api_template is not None:
+        values["company_api_template"] = body.company_api_template.strip()
     if body.company_api_base_url is not None:
         values["company_api_base_url"] = body.company_api_base_url.strip()
     if body.company_api_auth is not None:
-        auth = body.company_api_auth.strip() or "bearer"
-        if auth not in {"bearer", "basic", "none"} and not auth.startswith(("header:", "query:")):
-            raise HTTPException(status_code=400, detail="Auth must be bearer, header:<Name>, query:<param>, basic or none.")
-        values["company_api_auth"] = auth
+        values["company_api_auth"] = _api_auth(body.company_api_auth)
     if body.company_api_guide is not None:
         values["company_api_guide"] = body.company_api_guide
     if body.company_api_paths is not None:
@@ -1926,8 +1943,158 @@ async def staff_settings_save(
     await save_company_config(session, request.app.state.settings, actor.customer_id, values, secrets)
     catalogs = values.get("company_api_catalogs")
     if catalogs is not None and catalogs != catalogs_before:
-        await records.apply_catalogs(session, actor.customer_id, catalogs)
+        await records.apply_company_catalogs(session, actor.customer_id)
     await ensure_embed_secret(session, request.app.state.settings, actor.customer_id)
+    return await staff_settings(request, session)
+
+
+def _api_auth(value: str) -> str:
+    auth = value.strip() or "bearer"
+    if auth not in {"bearer", "basic", "none"} and not auth.startswith(("header:", "query:")):
+        raise HTTPException(status_code=400, detail="Auth must be bearer, header:<Name>, query:<param>, basic or none.")
+    return auth
+
+
+def _has_first_api(config: CustomerConfig | None) -> bool:
+    """Whether the first connection is in use: a real address, or a demo that was filled in."""
+    if config is None:
+        return False
+    if (config.company_api_base_url or "").strip():
+        return True
+    demo = (config.company_api_mode or "mock") == "mock"
+    return demo and bool(config.company_api_guide or config.company_api_paths or config.company_api_dataset)
+
+
+class ConnectionIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    base_url: str = Field(min_length=1, max_length=2000)
+    auth: str = Field(default="bearer", max_length=200)
+    token: str = ""
+    guide: str = ""
+    paths: list[str] = Field(default_factory=list)
+    write_paths: list[WritePath] = Field(default_factory=list)
+    catalogs: list[Catalog] = Field(default_factory=list, max_length=20)
+    template: str = Field(default="", max_length=40)
+
+
+def _connection_values(body: ConnectionIn) -> dict:
+    name, base = body.name.strip(), body.base_url.strip()
+    if not name or not base:
+        raise HTTPException(status_code=400, detail="A connection needs a name and a base URL.")
+    paths = [item.strip() for item in body.paths if item.strip()]
+    if not all(records.allowed(item.path, paths) for item in body.catalogs):
+        raise HTTPException(status_code=400, detail="Every catalog must be under one of the allowed API paths.")
+    return {
+        "name": name, "base_url": base, "auth": _api_auth(body.auth), "guide": body.guide, "paths": paths,
+        "write_paths": [item.model_dump(exclude_none=True) for item in body.write_paths],
+        "catalogs": [item.model_dump() for item in body.catalogs], "template": body.template.strip(),
+    }
+
+
+async def _connection_rows(session: AsyncSession, company_id: str) -> list[CompanyApiConnection]:
+    query = select(CompanyApiConnection).where(CompanyApiConnection.customer_id == company_id)
+    return list((await session.execute(query)).scalars())
+
+
+async def _unused_name(session: AsyncSession, company_id: str, name: str, own: str = "") -> None:
+    config = await session.get(CustomerConfig, company_id)
+    taken = {row.name.lower() for row in await _connection_rows(session, company_id) if not row.removed and row.id != own}
+    if _has_first_api(config):
+        taken.add((config.company_api_name or PRIMARY_NAME).lower())
+    if name.lower() in taken:
+        raise HTTPException(status_code=400, detail="Another connection already has this name.")
+
+
+@router.post("/staff/company-api/connections")
+async def staff_api_connection_add(body: ConnectionIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """A new connection. A company without one gets it as the first, with the company_api_request tool."""
+    actor, _user = await _ready(request, session, "admin")
+    if await session.get(Customer, actor.customer_id) is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    values = _connection_values(body)
+    await _unused_name(session, actor.customer_id, values["name"])
+    settings, token = request.app.state.settings, body.token.strip()
+    if not _has_first_api(await session.get(CustomerConfig, actor.customer_id)):
+        first = {f"company_api_{key}": value for key, value in values.items()}
+        first.update(company_api_mode="live", company_api_dataset="")
+        await save_company_config(session, settings, actor.customer_id, first, {"company_api_token": token})
+    else:
+        taken = {row.slug for row in await _connection_rows(session, actor.customer_id)}
+        session.add(CompanyApiConnection(
+            customer_id=actor.customer_id, slug=slug_for(values["name"], taken),
+            token_enc=seal_token(settings, token), **values,
+        ))
+        await session.commit()
+    if values["catalogs"]:
+        await records.apply_company_catalogs(session, actor.customer_id)
+    return await staff_settings(request, session)
+
+
+async def _own_connection(session: AsyncSession, company_id: str, connection_id: str) -> CompanyApiConnection:
+    row = await session.get(CompanyApiConnection, connection_id)
+    if row is None or row.removed or row.customer_id != company_id:
+        raise HTTPException(status_code=404, detail="Connection not found.")
+    return row
+
+
+@router.put("/staff/company-api/connections/{connection_id}")
+async def staff_api_connection_save(
+    connection_id: str, body: ConnectionIn, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """Edit an additional connection. The tool name stays; an empty token keeps the stored one."""
+    actor, _user = await _ready(request, session, "admin")
+    row = await _own_connection(session, actor.customer_id, connection_id)
+    values = _connection_values(body)
+    await _unused_name(session, actor.customer_id, values["name"], row.id)
+    changed = values["catalogs"] != list(row.catalogs or [])
+    for key, value in values.items():
+        setattr(row, key, value)
+    if body.token.strip():
+        row.token_enc = seal_token(request.app.state.settings, body.token.strip())
+    await session.commit()
+    if changed:
+        await records.apply_company_catalogs(session, actor.customer_id)
+    return await staff_settings(request, session)
+
+
+@router.delete("/staff/company-api/connections/{connection_id}")
+async def staff_api_connection_remove(
+    connection_id: str, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """Remove a connection and its secret. Its past changes can no longer be undone from here."""
+    actor, _user = await _ready(request, session, "admin")
+    if connection_id == PRIMARY:
+        config = await session.get(CustomerConfig, actor.customer_id)
+        if not _has_first_api(config):
+            raise HTTPException(status_code=404, detail="Connection not found.")
+        had_catalogs = bool(config.company_api_catalogs)
+        config.company_api_mode, config.company_api_dataset = "live", ""
+        config.company_api_base_url = config.company_api_guide = ""
+        config.company_api_name = config.company_api_template = ""
+        config.company_api_auth = "bearer"
+        config.company_api_paths, config.company_api_write_paths, config.company_api_catalogs = [], [], []
+        if config.secrets_enc:
+            secrets = decrypt_secrets(request.app.state.settings, config.secrets_enc)
+            secrets.pop("company_api_token", None)
+            config.secrets_enc = encrypt_secrets(request.app.state.settings, secrets)
+        # A later first connection takes the same tool name, so nothing old may reach it.
+        await session.execute(
+            update(ChangeRecord)
+            .where(ChangeRecord.company_id == actor.customer_id, ChangeRecord.tool == API_TOOL)
+            .values(reversible=False)
+        )
+        await session.execute(
+            update(Approval)
+            .where(Approval.customer_id == actor.customer_id, Approval.action == API_TOOL, Approval.status == "pending")
+            .values(status="failed", result={"error": "This API connection was removed."})
+        )
+    else:
+        row = await _own_connection(session, actor.customer_id, connection_id)
+        had_catalogs = bool(row.catalogs)
+        row.removed, row.token_enc = True, ""
+    await session.commit()
+    if had_catalogs:
+        await records.apply_company_catalogs(session, actor.customer_id)
     return await staff_settings(request, session)
 
 
@@ -1984,6 +2151,7 @@ async def staff_company_api_import(
 
 class ApiTestIn(BaseModel):
     path: str = Field(min_length=1, max_length=500)
+    connection: str = Field(default="", max_length=36)  # an additional connection's id; empty is the first
 
 
 @router.get("/staff/company-api/templates")
@@ -2023,6 +2191,11 @@ async def staff_company_api_test(
         raise HTTPException(status_code=400, detail="Choose a company.")
     company = await load_company(session, request.app.state.settings, actor.customer_id)
     bound = overlay(request.app.state.settings, company)
+    if body.connection and body.connection != PRIMARY:
+        found = next((item for item in company.company_api_connections if item.id == body.connection), None)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Connection not found.")
+        bound = connection_settings(request.app.state.settings, found)
     path, _, query = body.path.strip().partition("?")
     scope = SimpleNamespace(permissions=SimpleNamespace(company_api_paths=[]), settings=bound)
     if not path.startswith("/") or "#" in query or unclear_path(path) or not path_allowed(scope, path):

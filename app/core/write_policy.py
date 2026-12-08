@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.connectors.api_connections import is_api_tool
 from app.core.write_paths import EXCEL_WRITE_TOOLS, GOOGLE_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, clean_path, match_write, unclear_path
 
 Decision = Literal["auto", "approve", "block"]
@@ -113,7 +114,7 @@ def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) 
         # Only a live request from staff may write without a person approving it.
         if caller != "staff" or args.get("needs_confirmation") is True:
             return "approve"
-        if tool == "company_api_request" and unclear_path(str(args.get("path") or "")):
+        if is_api_tool(tool) and unclear_path(str(args.get("path") or "")):
             return "approve"
         # What cannot be undone waits for a person, unless a rule names this write. The default is not enough.
         if not ruled and tool not in EXCEL_WRITE_TOOLS and match_write(company, tool, args) is None:

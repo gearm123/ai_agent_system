@@ -11,7 +11,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
-    CompanyRecord, AgentRun, Approval, ApprovalPolicy, ChangeRecord, CompanyKey, Contact, ContactSession, Conversation, Customer,
+    CompanyApiConnection, CompanyRecord, AgentRun, Approval, ApprovalPolicy, ChangeRecord, CompanyKey, Contact, ContactSession, Conversation, Customer,
     CustomerAgent, CustomerConfig, CustomerConnection, CustomerSource, Draft, EmailLoginCode, GeminiCall, IndexedItem,
     Job, KnowledgeChunk, McpServer, MemoryNote, Message, Notification, Reminder, RunEvent, Schedule, SourceItem, SourceMap,
     SkippedChat, SourceSync, StaffLoginToken, StaffSession, TelegramBot, TelegramChat, ToolCallRecord, UploadedItem, User, UserSource, WhatsAppChat, WhatsAppNumber, MetaChat, MetaPage, Widget,
@@ -60,6 +60,7 @@ async def export_company(session: AsyncSession, company_id: str) -> bytes:
             ("connections", CustomerConnection, CustomerConnection.customer_id),
             ("widgets", Widget, Widget.company_id),
             ("mcp_servers", McpServer, McpServer.company_id),
+            ("api_connections", CompanyApiConnection, CompanyApiConnection.customer_id),
             ("telegram_bots", TelegramBot, TelegramBot.company_id),
             ("telegram_chats", TelegramChat, TelegramChat.company_id),
             ("whatsapp_numbers", WhatsAppNumber, WhatsAppNumber.company_id),
@@ -129,7 +130,7 @@ async def delete_company(session: AsyncSession, company_id: str) -> None:
             await run(delete(model).where(model.company_id == company_id))
         for model in (
             CompanyRecord, KnowledgeChunk, UploadedItem, IndexedItem, SourceSync, SourceItem, SourceMap, ApprovalPolicy, Schedule,
-            Job, StaffLoginToken, CompanyKey, User, CustomerAgent, CustomerSource, CustomerConnection, CustomerConfig,
+            Job, StaffLoginToken, CompanyKey, CompanyApiConnection, User, CustomerAgent, CustomerSource, CustomerConnection, CustomerConfig,
         ):
             await run(delete(model).where(model.customer_id == company_id))
         await run(delete(Customer).where(Customer.id == company_id))
