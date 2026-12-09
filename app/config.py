@@ -132,6 +132,9 @@ class Settings(BaseSettings):
     slack_client_id: str = ""  # the platform's own Slack app
     slack_client_secret: str = ""
     slack_signing_secret: str = ""
+    teams_bot_app_id: str = ""  # the platform's own Azure Bot
+    teams_bot_app_password: str = ""
+    teams_bot_tenant_id: str = ""  # only for a single-tenant registration: where its token comes from
     max_agent_steps: int = 8
     history_message_limit: int = 40
     tool_result_max_chars: int = 12000
@@ -248,6 +251,10 @@ class Settings(BaseSettings):
     @property
     def meta_app_configured(self) -> bool:
         return bool(self.meta_app_id.strip() and self.meta_app_secret.strip() and self.meta_webhook_verify_token.strip())
+
+    @property
+    def teams_configured(self) -> bool:
+        return bool(self.teams_bot_app_id.strip() and self.teams_bot_app_password.strip())
 
     @property
     def slack_configured(self) -> bool:

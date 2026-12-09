@@ -202,6 +202,9 @@ async def publish_approval_event(
     from app.queue.jobs import DELIVER_MESSAGE, enqueue
 
     await queue_refresh(session, approval.id)
+    from app.channels import teams_cards
+
+    await teams_cards.queue_refresh(session, approval.id)
     for conversation_id in approval_conversation_ids(approval):
         await enqueue(
             session,

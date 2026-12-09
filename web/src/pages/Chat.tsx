@@ -420,7 +420,7 @@ export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: 
             <div className={thread.id === current ? "chat-row active" : "chat-row"} key={thread.id}>
               <button className="chat-open" type="button" onClick={() => selectThread(thread)}>
                 <strong>{thread.title || t("newChat")}</strong>
-                <time>{thread.channel === "slack" ? `${t("fromSlack")} · ` : ""}{age(thread.updated_at)}</time>
+                <time>{thread.channel === "slack" ? `${t("fromSlack")} · ` : thread.channel === "teams" ? `${t("fromTeams")} · ` : ""}{age(thread.updated_at)}</time>
               </button>
               <button className="chat-delete" type="button" aria-label={t("deleteChat")} onClick={() => removeThread(thread.id)}>×</button>
             </div>

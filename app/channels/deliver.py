@@ -27,6 +27,10 @@ async def push_external(conversation: Conversation, text: str, *, session: Async
         from app.channels.slack_chat import send_to_thread  # imports the runner, which imports this package
 
         await send_to_thread(session, settings, conversation, body)
+    elif channel == "teams":
+        from app.channels import teams_chat
+
+        await teams_chat.send_to_thread(session, settings, conversation, body)
     elif channel == "email":
         await send_email(settings, address, body, {"subject": conversation.title or "Message"})
     else:
@@ -44,6 +48,10 @@ async def send_to_conversation(
         from app.channels.slack_cards import card_for
 
         carded = await card_for(session, str(approval.get("id") or "")) is not None  # the card shows it
+    if channel == "teams" and approval:
+        from app.channels import teams_cards
+
+        carded = await teams_cards.card_for(session, str(approval.get("id") or "")) is not None
     if not carded:
         await push_external(conversation, body, session=session, settings=settings)
     await add_message(

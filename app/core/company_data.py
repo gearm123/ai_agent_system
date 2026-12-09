@@ -14,7 +14,7 @@ from app.db.models import (
     CompanyApiConnection, CompanyRecord, AgentRun, Approval, ApprovalPolicy, ChangeRecord, CompanyKey, Contact, ContactSession, Conversation, Customer,
     CustomerAgent, CustomerConfig, CustomerConnection, CustomerSource, Draft, EmailLoginCode, GeminiCall, IndexedItem,
     Job, KnowledgeChunk, McpServer, MemoryNote, Message, Notification, Reminder, RunEvent, Schedule, SourceItem, SourceMap,
-    SkippedChat, SlackCard, SlackWorkspace, SourceSync, SyncCost, StaffLoginToken, StaffSession, TelegramBot, TelegramChat, ToolCallRecord, UploadedItem, User, UserSource, WhatsAppChat, WhatsAppNumber, MetaChat, MetaPage, Widget,
+    SkippedChat, SlackCard, SlackWorkspace, TeamsCard, TeamsTenant, SourceSync, SyncCost, StaffLoginToken, StaffSession, TelegramBot, TelegramChat, ToolCallRecord, UploadedItem, User, UserSource, WhatsAppChat, WhatsAppNumber, MetaChat, MetaPage, Widget,
 )
 from app.staff.access import PLATFORM_ROLE
 
@@ -62,6 +62,7 @@ async def export_company(session: AsyncSession, company_id: str) -> bytes:
             ("mcp_servers", McpServer, McpServer.company_id),
             ("api_connections", CompanyApiConnection, CompanyApiConnection.customer_id),
             ("slack_workspaces", SlackWorkspace, SlackWorkspace.company_id),
+            ("teams_tenants", TeamsTenant, TeamsTenant.company_id),
             ("telegram_bots", TelegramBot, TelegramBot.company_id),
             ("telegram_chats", TelegramChat, TelegramChat.company_id),
             ("whatsapp_numbers", WhatsAppNumber, WhatsAppNumber.company_id),
@@ -117,7 +118,7 @@ async def delete_company(session: AsyncSession, company_id: str) -> None:
         await run(delete(SkippedChat).where(SkippedChat.company_id == company_id))
         for model in (Approval, MemoryNote, Reminder, Notification):
             await run(delete(model).where(model.customer_id == company_id))
-        for model in (SlackCard, SlackWorkspace, TelegramChat, TelegramBot, WhatsAppChat, WhatsAppNumber, MetaChat, MetaPage, McpServer):
+        for model in (SlackCard, SlackWorkspace, TeamsCard, TeamsTenant, TelegramChat, TelegramBot, WhatsAppChat, WhatsAppNumber, MetaChat, MetaPage, McpServer):
             await run(delete(model).where(model.company_id == company_id))
         await run(update(AgentRun).where(AgentRun.customer_id == company_id).values(parent_run_id=None))
         await run(delete(AgentRun).where(AgentRun.customer_id == company_id))

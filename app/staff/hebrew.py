@@ -138,6 +138,8 @@ EXACT = {
     "This company has no Telegram bot.": "לחברה הזו אין בוט טלגרם.",
     "This company has no Slack workspace.": "לחברה הזו אין סביבת עבודה ב-Slack.",
     "Slack is not configured on this server.": "Slack אינו מוגדר בשרת הזה.",
+    "This company has no linked Microsoft Teams.": "לחברה הזו אין Microsoft Teams מקושר.",
+    "Teams is not configured on this server.": "Teams אינו מוגדר בשרת הזה.",
     "This connection link is invalid or expired.": "קישור החיבור שגוי או שפג תוקפו.",
     "This conversation is not with the team.": "השיחה הזו לא נמצאת אצל הצוות.",
     "This customer does not have this agent.": "ללקוח הזה אין את העוזר הזה.",

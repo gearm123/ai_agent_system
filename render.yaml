@@ -53,6 +53,12 @@ envVarGroups:
         sync: false
       - key: SLACK_SIGNING_SECRET
         sync: false
+      - key: TEAMS_BOT_APP_ID
+        sync: false
+      - key: TEAMS_BOT_APP_PASSWORD
+        sync: false
+      - key: TEAMS_BOT_TENANT_ID
+        sync: false
       - key: TIMEZONE
         value: Asia/Jerusalem
       - key: COMPANY_API_MODE

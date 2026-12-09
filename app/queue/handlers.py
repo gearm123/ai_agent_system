@@ -23,7 +23,7 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import BACKUP_DATABASE, DELIVER_WEBHOOK, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, SLACK_ACTION, SLACK_CARD, SLACK_EVENT, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
+from app.queue.jobs import BACKUP_DATABASE, DELIVER_WEBHOOK, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, SLACK_ACTION, SLACK_CARD, SLACK_EVENT, TEAMS_ACTION, TEAMS_CARD, TEAMS_EVENT, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
 from app.security.crypto import decrypt_text
 
 logger = logging.getLogger(__name__)
@@ -123,6 +123,11 @@ async def handle_execute_approval(session: AsyncSession, payload: dict, ctx: Wor
     if await card_for(session, approval.id) is not None:  # the write it ran may now be reviewed
         conversation_id = approval.parent_conversation_id or approval.conversation_id
         await post_cards(session, ctx.settings, conversation_id, approval.run_id or "")
+    from app.channels import teams_cards
+
+    if await teams_cards.card_for(session, approval.id) is not None:
+        conversation_id = approval.parent_conversation_id or approval.conversation_id
+        await teams_cards.post_cards(session, ctx.settings, conversation_id, approval.run_id or "")
 
 
 async def handle_notify(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
@@ -191,6 +196,26 @@ async def handle_slack_action(session: AsyncSession, payload: dict, ctx: WorkerC
 
 async def handle_slack_card(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
     from app.channels.slack_cards import refresh_card
+
+    await refresh_card(session, ctx.settings, payload["card_id"])
+
+
+async def handle_teams_event(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.teams_chat import answer_event
+
+    await answer_event(
+        session, payload, settings=ctx.settings, registry=ctx.registry, gemini=ctx.gemini, agents=ctx.agents
+    )
+
+
+async def handle_teams_action(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.teams_chat import decide
+
+    await decide(session, payload, settings=ctx.settings)
+
+
+async def handle_teams_card(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.teams_cards import refresh_card
 
     await refresh_card(session, ctx.settings, payload["card_id"])
 
@@ -332,6 +357,9 @@ async def handle_resume(session: AsyncSession, payload: dict, ctx: WorkerContext
         from app.channels.slack_cards import post_cards
 
         await post_cards(session, ctx.settings, done.conversation_id, done.run_id)
+        from app.channels import teams_cards
+
+        await teams_cards.post_cards(session, ctx.settings, done.conversation_id, done.run_id)
 
 
 async def handle_sync(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
@@ -400,6 +428,9 @@ HANDLERS = {
     SLACK_EVENT: handle_slack_event,
     SLACK_ACTION: handle_slack_action,
     SLACK_CARD: handle_slack_card,
+    TEAMS_EVENT: handle_teams_event,
+    TEAMS_ACTION: handle_teams_action,
+    TEAMS_CARD: handle_teams_card,
     TELEGRAM_SEND: handle_telegram_send,
     WHATSAPP_UPDATE: handle_windowed_update,
     WHATSAPP_SEND: handle_windowed_send,

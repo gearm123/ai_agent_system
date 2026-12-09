@@ -592,6 +592,9 @@ async def decide_changes(
     from app.channels.slack_cards import queue_refresh
 
     await queue_refresh(session, message.id)
+    from app.channels import teams_cards
+
+    await teams_cards.queue_refresh(session, message.id)
     await session.commit()
     if lines:
         verb = "accepted" if accept else "rejected"

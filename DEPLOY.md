@@ -105,6 +105,7 @@ Before switching, check that every `GEMINI_*_MODEL`, `DATING_COACH_MODEL` and th
 - Save each company's Telegram bot again, which registers the new webhook.
 - Paste each company's new WhatsApp and Messenger & Instagram webhook URLs (shown in those sections) into its Meta app.
 - For the platform Slack app (`SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET`): set its OAuth redirect URL to `https://YOUR_URL/slack/oauth/callback` and its Events request URL to `https://YOUR_URL/public/slack/events`, with the bot events `app_mention` and `message.im`, and its Interactivity request URL to `https://YOUR_URL/public/slack/interactions`.
+- For the platform Teams bot (`TEAMS_BOT_APP_ID`, `TEAMS_BOT_APP_PASSWORD`, and `TEAMS_BOT_TENANT_ID` if the Azure Bot is single-tenant): set its messaging endpoint to `https://YOUR_URL/public/teams/messages`, turn on its Microsoft Teams channel, and upload the app package from a company's setup page.
 - For the platform Meta app (`META_APP_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`): set its webhook callback to `https://YOUR_URL/public/meta-app` and its Facebook Login redirect URI to `https://YOUR_URL/connections/facebook/callback`.
 - Add the new redirect URI in the Google OAuth client: `https://YOUR_URL/connections/google/callback`. For Microsoft: `https://YOUR_URL/connections/microsoft/callback`.
 - Update website widget and embed snippets, and any WhatsApp or other webhook or caller that uses the old URL.
