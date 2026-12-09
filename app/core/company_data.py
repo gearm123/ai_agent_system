@@ -14,7 +14,7 @@ from app.db.models import (
     CompanyApiConnection, CompanyRecord, AgentRun, Approval, ApprovalPolicy, ChangeRecord, CompanyKey, Contact, ContactSession, Conversation, Customer,
     CustomerAgent, CustomerConfig, CustomerConnection, CustomerSource, Draft, EmailLoginCode, GeminiCall, IndexedItem,
     Job, KnowledgeChunk, McpServer, MemoryNote, Message, Notification, Reminder, RunEvent, Schedule, SourceItem, SourceMap,
-    SkippedChat, SourceSync, StaffLoginToken, StaffSession, TelegramBot, TelegramChat, ToolCallRecord, UploadedItem, User, UserSource, WhatsAppChat, WhatsAppNumber, MetaChat, MetaPage, Widget,
+    SkippedChat, SourceSync, SyncCost, StaffLoginToken, StaffSession, TelegramBot, TelegramChat, ToolCallRecord, UploadedItem, User, UserSource, WhatsAppChat, WhatsAppNumber, MetaChat, MetaPage, Widget,
 )
 from app.staff.access import PLATFORM_ROLE
 
@@ -129,7 +129,7 @@ async def delete_company(session: AsyncSession, company_id: str) -> None:
         for model in (Contact, Widget):
             await run(delete(model).where(model.company_id == company_id))
         for model in (
-            CompanyRecord, KnowledgeChunk, UploadedItem, IndexedItem, SourceSync, SourceItem, SourceMap, ApprovalPolicy, Schedule,
+            CompanyRecord, KnowledgeChunk, UploadedItem, IndexedItem, SourceSync, SourceItem, SourceMap, SyncCost, ApprovalPolicy, Schedule,
             Job, StaffLoginToken, CompanyKey, CompanyApiConnection, User, CustomerAgent, CustomerSource, CustomerConnection, CustomerConfig,
         ):
             await run(delete(model).where(model.customer_id == company_id))

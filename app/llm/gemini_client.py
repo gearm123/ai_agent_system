@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 from google import genai
@@ -14,6 +17,27 @@ from app.config import Settings
 logger = logging.getLogger(__name__)
 
 RETRYABLE_CODES = {408, 429, 500, 502, 503, 504}
+
+
+# Set while a source sync runs: each answered call is noted here as (model, time, response), to be priced.
+usage_sink: ContextVar[list | None] = ContextVar("gemini_usage_sink", default=None)
+
+
+def _note(model: str, response: Any) -> None:
+    sink = usage_sink.get()
+    if sink is not None:
+        sink.append((model, datetime.now(timezone.utc), response))
+
+
+def _embed_usage(text: str, response: Any) -> Any:
+    """Input tokens of an embedding. Vertex reports them. The Gemini API does not, so they are estimated:
+    about four ASCII characters a token, and two for other scripts such as Hebrew."""
+    statistics = getattr(response.embeddings[0], "statistics", None)
+    tokens = getattr(statistics, "token_count", None)
+    if tokens is None:
+        ascii_chars = sum(1 for char in text if char.isascii())
+        tokens = max(1, round(ascii_chars / 4 + (len(text) - ascii_chars) / 2))
+    return SimpleNamespace(usage_metadata=SimpleNamespace(prompt_token_count=int(tokens)))
 
 
 class GeminiNotConfigured(RuntimeError):
@@ -146,6 +170,7 @@ class GeminiClient:
                 output_dimensionality=self.settings.embedding_dimensions,
             ),
         )
+        _note(self.settings.gemini_embedding_model, _embed_usage(text, response))
         values = [float(value) for value in response.embeddings[0].values]
         width = self.settings.embedding_dimensions
         if len(values) > width:
@@ -177,11 +202,13 @@ class GeminiClient:
         last_error: Exception | None = None
         for attempt in range(3):
             try:
-                return await self._client.aio.models.generate_content(
+                response = await self._client.aio.models.generate_content(
                     model=model,
                     contents=contents,
                     config=config,
                 )
+                _note(model, response)
+                return response
             except Exception as exc:
                 last_error = exc
                 if attempt == 2 or not _retryable(exc):

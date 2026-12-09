@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.companies import current_company, load_company, overlay
 from app.companies.events import flush_connection_events
 from app.config import Settings
+from app.core import sync_cost
 from app.core.permissions import drive_scope_of
 from app.db.models import CompanyRecord, CustomerSource, IndexedItem, Job, KnowledgeChunk, SourceItem, SourceSync, UploadedItem, utcnow
 from app.knowledge.catalog import (
@@ -143,16 +144,19 @@ def setup_hints(settings: Settings, company, sources) -> dict[str, str]:
 async def _sync_source(session, settings, gemini, customer_id: str, source: str) -> dict:
     """Run one source; whatever happens, leave a final status behind."""
     started = utcnow()
-    try:
-        return await _run_source(session, settings, gemini, customer_id, source, started)
-    except Exception as exc:
-        logger.exception("Sync crashed customer=%s source=%s", customer_id, source)
+    with sync_cost.metered():
         try:
-            await session.rollback()
-            await _status(session, customer_id, source, "failed", 0, 0, 0, f"Sync stopped: {exc}"[:500], started, processed=0, failed=0)
-        except Exception:
-            logger.exception("Could not record the failed status for %s %s", customer_id, source)
-        return {"error": str(exc)}
+            return await _run_source(session, settings, gemini, customer_id, source, started)
+        except Exception as exc:
+            logger.exception("Sync crashed customer=%s source=%s", customer_id, source)
+            try:
+                await session.rollback()
+                await _status(session, customer_id, source, "failed", 0, 0, 0, f"Sync stopped: {exc}"[:500], started, processed=0, failed=0)
+            except Exception:
+                logger.exception("Could not record the failed status for %s %s", customer_id, source)
+            return {"error": str(exc)}
+        finally:
+            await sync_cost.save(session, customer_id, source)
 
 
 async def _run_source(session, settings, gemini, customer_id: str, source: str, started) -> dict:
@@ -222,6 +226,7 @@ async def _run_source(session, settings, gemini, customer_id: str, source: str, 
             changed += 1
             chunks += embedded
         await _touch(session, customer_id, source, found, processed, failed, started)
+        await sync_cost.save(session, customer_id, source)
         # Items are handled one at a time; a finished one keeps no content.
         entry.pop("text", None)
         entry.pop("image", None)
@@ -496,7 +501,11 @@ async def backfill_embeddings(session: AsyncSession, settings: Settings, gemini:
     try:
         for source in EMBED_SOURCES:
             if source in sources:
-                report[source] = await _backfill_source(session, bound, gemini, customer_id, source)
+                with sync_cost.metered():
+                    try:
+                        report[source] = await _backfill_source(session, bound, gemini, customer_id, source)
+                    finally:
+                        await sync_cost.save(session, customer_id, source)
     finally:
         await flush_connection_events(session, bound)
         current_company.reset(token)
@@ -558,6 +567,7 @@ async def _backfill_source(session, settings, gemini, customer_id: str, source: 
             logger.warning("Backfill failed customer=%s source=%s: %s", customer_id, source, exc)
             await session.rollback()
             result["failed"] += 1
+        await sync_cost.save(session, customer_id, source)
     return result
 
 

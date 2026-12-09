@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.connectors.api_connections import load_connections
 from app.api.connect_link import link_state, set_link
 from app.config import get_settings
-from app.core import usage_limit
+from app.core import sync_cost, usage_limit
 from app.core.run_log import SELECTABLE_MODELS, model_choices
 from app.core.monitoring import company_monitoring, empty
 from app.db.models import (
@@ -172,7 +172,15 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         "model": company.ai_model,
         "models": model_choices(),
         "usage": (await usage_limit.current_usage(session, get_settings(), company)).as_dict(),
+        "sync_cost_ils": await _sync_cost_ils(session, company_id),
     }
+
+
+async def _sync_cost_ils(session: AsyncSession, company_id: str) -> float:
+    """This month's syncing and indexing cost. Shown beside the usage, never counted in it."""
+    _month, start, end = usage_limit.month_window()
+    usd = await sync_cost.month_cost_usd(session, company_id, start, end)
+    return round(usd * get_settings().ils_per_usd, 2)
 
 
 def _apply_basics(company: Customer, config: CustomerConfig, body: BasicsIn) -> None:

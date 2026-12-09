@@ -11,7 +11,8 @@ export interface Company {
   microsoft: boolean; microsoft_email: string; microsoft_connected_at: string;
   model?: string; models?: { id: string; input: number; cached: number; output: number }[];
   usage?: { month: string; monthly_limit_ils: number | null; topup_ils: number; usage_ils: number; percent: number | null };
-  monitoring?: { last_activity: string | null; conversations: number; telegram: number; whatsapp: number; messenger: number; instagram: number; handoffs: number; failed_runs: number; sync_errors: number; cost: number };
+  sync_cost_ils?: number;
+  monitoring?: { last_activity: string | null; conversations: number; telegram: number; whatsapp: number; messenger: number; instagram: number; handoffs: number; failed_runs: number; sync_errors: number; cost: number; sync_cost: number };
 }
 
 export const PURPOSES = [["website", "suWebsite"], ["admin", "suAdmin"], ["internal", "suInternal"], ["telegram", "suTelegram"], ["whatsapp", "suWhatsApp"], ["meta", "suMeta"]] as const;

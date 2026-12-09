@@ -71,6 +71,7 @@ export function UsageSection({ company, check, onSaved }: { company: Company; ch
             </div>
           )}
           {percent == null ? null : <small dir="ltr" style={muted}>60% · 90%</small>}
+          <p>{t("usSyncCost")}: <bdi dir="ltr">{(company.sync_cost_ils ?? 0).toFixed(2)} ₪</bdi></p>
         </div>
       ) : null}
     </section>
