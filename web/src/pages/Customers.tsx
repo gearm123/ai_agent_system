@@ -49,6 +49,7 @@ export function Customers() {
           ["monFailed", seen.failed_runs, `${activity}&status=failed`],
           ["monSync", seen.sync_errors, "/app/admin/sources"],
           ["monCost", `$${seen.cost}`, "/app/reports?tab=usage"],
+          ["monUsage", row.usage?.percent == null ? "—" : `${row.usage.percent}%`, "/app/admin/setup"],
         ] as const : [];
         return (
           <article key={row.company_id} className="card row" style={{ flexWrap: "wrap" }}>

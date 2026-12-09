@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Notification
@@ -18,13 +18,12 @@ async def list_notifications(
     session: AsyncSession = Depends(get_session),
 ) -> list[dict]:
     actor = require_actor(request.state.actor)
+    mine = Notification.customer_id == actor.customer_id
+    if actor.platform_admin:  # notices about any company, such as a usage limit
+        mine = or_(mine, Notification.template == "usage_notice")
     result = await session.execute(
         select(Notification)
-        .where(
-            Notification.customer_id == actor.customer_id,
-            Notification.user_id == actor.user_id,
-            Notification.channel == "in_app",
-        )
+        .where(mine, Notification.user_id == actor.user_id, Notification.channel == "in_app")
         .order_by(Notification.created_at.desc())
         .limit(50)
     )

@@ -6,6 +6,7 @@ import { STARTERS } from "./onboardingStarters";
 import { McpSection } from "./McpSection";
 import { WebhooksSection } from "./WebhooksSection";
 import { LeadsSection } from "./LeadsSection";
+import { UsageSection } from "./UsageSection";
 import { Handover } from "./SetupHandover";
 import { TelegramSection } from "./TelegramSection";
 import { WhatsAppSection } from "./WhatsAppSection";
@@ -81,7 +82,7 @@ export function Setup({ me }: { me: Me }) {
       {company ? <SetupHeader company={company} status={status} /> : <header className="card setup-head"><h3>{t("suNew")}</h3></header>}
       <SectionLayout items={SECTIONS.map((key) => ({ key, label: t(TITLES[key]) }))} current={current} search={search}>
         {panel("overview", () => <PurposeCards company={company!} status={status} busy={purposes.busy} toggle={toggle} search={search} error={purposes.error} />)}
-        {panel("company", () => <Basics key={id} company={company} check={check} onSaved={(row) => { setCompany(row); saved(); }} />)}
+        {panel("company", () => <><Basics key={id} company={company} check={check} onSaved={(row) => { setCompany(row); saved(); }} />{company ? <UsageSection key={`${id}-${company.usage?.monthly_limit_ils}-${company.usage?.topup_ils}`} company={company} check={check} onSaved={(row) => { setCompany(row); saved(); }} /> : null}</>)}
         {panel("website", () => <><WebsiteSection {...section} websiteUrl={company!.website_url} /><LeadsSection {...section} /></>)}
         {panel("admin", () => <><AdminSection {...section} /><McpSection {...section} /><WebhooksSection {...section} /></>)}
         {panel("internal", () => <InternalSection {...section} />)}

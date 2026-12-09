@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connectors.api_connections import load_connections
 from app.api.connect_link import link_state, set_link
+from app.config import get_settings
+from app.core import usage_limit
 from app.core.monitoring import company_monitoring, empty
 from app.db.models import (
     Customer,
@@ -166,6 +168,7 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         "microsoft_connected_at": microsoft.updated_at.isoformat() if microsoft_connected else "",
         "uploads": await count(UploadedItem, UploadedItem.customer_id),
         "users": await count(User, User.customer_id),
+        "usage": (await usage_limit.current_usage(session, get_settings(), company)).as_dict(),
     }
 
 
@@ -226,6 +229,24 @@ async def save_basics(
     _named(body)
     _apply_basics(company, config, body)
     await session.commit()
+    return await _state(session, company_id)
+
+
+class UsageLimitIn(BaseModel):
+    monthly_limit_ils: float | None = Field(default=None, ge=0, le=10_000_000)  # empty: no limit
+    topup_ils: float | None = Field(default=None, ge=0, le=10_000_000)  # for this month only
+
+
+@router.put("/{company_id}/usage-limit")
+async def save_usage_limit(
+    company_id: str, body: UsageLimitIn, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """The company's monthly AI usage limit and this month's top-up, in shekels."""
+    _platform_admin(request)
+    company, _config = await _company(session, company_id)
+    await usage_limit.set_limits(
+        session, request.app.state.settings, company, limit=body.monthly_limit_ils, topup=body.topup_ils
+    )
     return await _state(session, company_id)
 
 

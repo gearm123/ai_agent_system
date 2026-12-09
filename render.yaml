@@ -13,6 +13,10 @@ envVarGroups:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-2.5-flash
+      - key: DEFAULT_MONTHLY_LIMIT_ILS
+        value: "80"
+      - key: ILS_PER_USD
+        value: "3.7"
       - key: API_KEY
         generateValue: true
       - key: ENCRYPTION_KEY

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.connectors import mcp_client
 from app.connectors.api_connections import API_TOOL, is_api_tool
+from app.core import usage_limit
 from app.core.approvals import queue_approval, summarize_action
 from app.core.changes import ChangeNotSaved, abandon_change, begin_change, post_changes, prepare_change, record_change, refusal, with_static_body
 from app.core.write_paths import is_read
@@ -200,8 +201,10 @@ async def run_agent(
         parent_run_id=parent_run_id,
     )
     run_token = run_id_var.set(run.id)
+    # At the monthly limit a new run does not start. A delegated run belongs to the run that is already going.
+    limit_reached = trigger != "delegation" and await usage_limit.blocked(session, settings.server, customer_id)
     # Connected (MCP) tools are for live requests from staff only, never for visitors or automation.
-    if user_id is not None and "staff" == await _write_caller(
+    if not limit_reached and user_id is not None and "staff" == await _write_caller(
         session,
         customer_id=customer_id,
         user_id=user_id,
@@ -295,6 +298,32 @@ async def run_agent(
         if conversation.handled_by == "human":
             await notify_waiting_staff(session, conversation, text, bound)
             status = "with_human"
+        elif limit_reached:
+            visitor = user_id is None and trigger == "chat"
+            reply = usage_limit.blocked_reply(text, visitor=visitor, contact_email=bound.company_contact_email)
+            status = "limit_reached"
+            error = "the monthly usage limit was reached"
+            if visitor:  # the existing handoff, so the visitor and the lead are not lost
+                await pass_to_team(
+                    session,
+                    conversation,
+                    reason="the assistant is unavailable: monthly usage limit reached",
+                    summary=text,
+                    settings=bound,
+                    run_id=run.id,
+                )
+            await _say(session, conversation.id, run.id, reply)
+            await record_event(
+                session, run_id=run.id, conversation_id=conversation.id, seq=1, kind="usage_limit", detail={}
+            )
+            await record_event(
+                session,
+                run_id=run.id,
+                conversation_id=conversation.id,
+                seq=2,
+                kind="final_reply",
+                detail={"source": "usage_limit", "call_number": 0},
+            )
         elif trigger == "chat" and not internal and message_asks_for_a_person(text):
             await pass_to_team(
                 session,
@@ -1037,6 +1066,11 @@ async def run_agent(
             except Exception:
                 logger.exception("Could not post the changes message")
         logger.info("Run finished status=%s steps=%s", status, len(steps))
+        if trigger != "delegation" and not limit_reached:  # what this run cost may have crossed a warning level
+            try:
+                await usage_limit.blocked(session, settings.server, customer_id)
+            except Exception:
+                logger.exception("Could not check the usage limit")
         reply = strip_reply(reply)
         current_company.reset(company_token)
         run_id_var.reset(run_token)

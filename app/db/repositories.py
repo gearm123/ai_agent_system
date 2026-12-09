@@ -151,7 +151,10 @@ async def save_customer(
             raise ValueError("Unknown data sources: " + ", ".join(unknown_sources))
     customer = await session.get(Customer, customer_id)
     if customer is None:
-        customer = Customer(id=customer_id, name=name.strip())
+        from app.config import get_settings
+        from app.core.usage_limit import default_limit
+
+        customer = Customer(id=customer_id, name=name.strip(), monthly_limit_ils=default_limit(get_settings()))
         session.add(customer)
         await session.flush()
     else:

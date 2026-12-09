@@ -11,12 +11,13 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies import current_company
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.db.models import (
     GeminiCall,
     ModelPrice,
@@ -26,16 +27,58 @@ from app.db.models import (
     utcnow,
 )
 
-# Per million tokens. Cached is a tenth of input, matching the published ratio
-# used for these models. Edit the model_prices rows to change later costs.
-DEFAULT_PRICES: dict[str, tuple[float, float, float]] = {
-    "gemini-2.5-flash": (0.30, 0.03, 2.50),
-    "gemini-2.5-flash-lite": (0.10, 0.01, 0.40),
-    "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
-    "gemini-4-carbon": (4.00, 0.20, 20.00),
-    # Embeddings bill input only. Output is not charged. Cached input is not published, so it follows the tenth-of-input ratio.
-    "gemini-embedding-001": (0.15, 0.015, 0.0),
+# Per million tokens: (input, cached input, output), by the date the price starts in Asia/Jerusalem.
+# Cached is a tenth of input, matching the published ratio used for these models.
+# Embeddings bill input only. Output is not charged. Cached input is not published, so it follows the tenth-of-input ratio.
+# A call is priced by the date it started, so a later change leaves earlier costs as they were.
+PRICE_SCHEDULE: dict[str, list[tuple[str, float, float, float]]] = {
+    "gemini-2.5-flash": [
+        ("2000-01-01", 0.75, 0.075, 3.75),
+        ("2027-01-01", 1.50, 0.15, 7.50),
+    ],
+    "gemini-2.5-flash-lite": [("2000-01-01", 0.10, 0.01, 0.40)],
+    "gemini-3.5-flash-lite": [("2000-01-01", 0.30, 0.03, 2.50)],
+    "gemini-4-carbon": [("2000-01-01", 4.00, 0.20, 20.00)],
+    "gemini-embedding-001": [("2000-01-01", 0.15, 0.015, 0.0)],
 }
+PRICE_ZONE = ZoneInfo("Asia/Jerusalem")
+
+
+def _price_date(at: datetime | None) -> str:
+    moment = at or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(PRICE_ZONE).date().isoformat()
+
+
+def _override(model: str) -> tuple[float, float, float] | None:
+    """MODEL_PRICES_JSON: {"model": {"input": 1, "cached": 0.1, "output": 5}}. Cached defaults to a tenth of input."""
+    try:
+        data = json.loads(get_settings().model_prices_json or "{}")
+        row = data.get(model) if isinstance(data, dict) else None
+        if not isinstance(row, dict):
+            return None
+        incoming = float(row["input"])
+        return incoming, float(row.get("cached", incoming / 10)), float(row["output"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def scheduled_price(model: str, at: datetime | None = None) -> tuple[float, float, float] | None:
+    """(input, cached, output) per million tokens for a model on a date: the env override, else the schedule."""
+    override = _override(model)
+    if override is not None:
+        return override
+    steps = PRICE_SCHEDULE.get(model)
+    if not steps:
+        return None
+    day = _price_date(at)
+    current = steps[0]
+    for step in steps:
+        if step[0] <= day:
+            current = step
+    return current[1], current[2], current[3]
+
 
 _SECRET = re.compile(
     r"(?i)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|authorization|bearer)"
@@ -179,22 +222,26 @@ def _digest(payload: dict) -> str:
 
 
 async def ensure_prices(session: AsyncSession) -> None:
-    existing = set((await session.execute(select(ModelPrice.model))).scalars().all())
-    for model, (incoming, cached, outgoing) in DEFAULT_PRICES.items():
-        if model in existing:
-            continue
-        session.add(
-            ModelPrice(
-                model=model,
-                input_per_million=incoming,
-                cached_per_million=cached,
-                output_per_million=outgoing,
+    """Keep the model_prices table showing today's price for each known model."""
+    rows = {row.model: row for row in (await session.execute(select(ModelPrice))).scalars().all()}
+    for model in PRICE_SCHEDULE:
+        incoming, cached, outgoing = scheduled_price(model)  # type: ignore[misc]
+        row = rows.get(model)
+        if row is None:
+            session.add(
+                ModelPrice(model=model, input_per_million=incoming, cached_per_million=cached, output_per_million=outgoing)
             )
-        )
+        elif (row.input_per_million, row.cached_per_million, row.output_per_million) != (incoming, cached, outgoing):
+            row.input_per_million, row.cached_per_million, row.output_per_million = incoming, cached, outgoing
+            row.updated_at = utcnow()
 
 
-async def price_for(session: AsyncSession, model: str) -> ModelPrice | None:
+async def price_for(session: AsyncSession, model: str, at: datetime | None = None) -> ModelPrice | None:
+    """The price on the day of a call. Known models follow the schedule and env overrides; others use their table row."""
     await ensure_prices(session)
+    found = scheduled_price(model, at)
+    if found is not None:
+        return ModelPrice(model=model, input_per_million=found[0], cached_per_million=found[1], output_per_million=found[2])
     return await session.get(ModelPrice, model)
 
 
@@ -313,7 +360,7 @@ async def record_gemini_call(
             body={"description": spec.description, "parameters": spec.parameters},
         )
         tool_hashes.append({"name": spec.name, "hash": digest})
-    price = await price_for(session, model)
+    price = await price_for(session, model, started_at)
     row = GeminiCall(
         run_id=run_id,
         conversation_id=conversation_id,

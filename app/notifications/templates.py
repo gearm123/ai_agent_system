@@ -15,6 +15,7 @@ TEMPLATES = {
     "handoff_message": "New message while the team has this conversation: {text}",
     "escalation_unclaimed": "Still waiting for a person ({waiting}). {reason} {summary}\n{contact}",
     "escalation_managers": "Unclaimed for 30 minutes. {reason} {summary}\n{contact}",
+    "usage_notice": "{text}",
     "connection_needs_reconnect": "Reconnect {platform}. The saved sign-in was rejected.",
 }
 

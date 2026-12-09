@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 768
     semantic_search_enabled: bool = True
     dating_coach_model: str = "gemini-4-carbon"
+    default_monthly_limit_ils: float = 80  # the AI usage limit a new company starts with; 0 or less means none
+    ils_per_usd: float = 3.7  # converts the tracked USD cost to shekels
+    model_prices_json: str = ""  # optional price overrides: {"model": {"input": 1, "cached": 0.1, "output": 5}} per million tokens
     database_url: str = "sqlite+aiosqlite:///./bot_system.db"
     api_key: str = ""
     # Rate limits read the caller's address from a proxy header only on Render, or when one is named here.
@@ -147,6 +150,16 @@ class Settings(BaseSettings):
         if name not in ("api_key", "vertex"):
             raise ValueError("GEMINI_BACKEND must be api_key or vertex.")
         return name
+
+    @field_validator("default_monthly_limit_ils", mode="before")
+    @classmethod
+    def _blank_default_limit(cls, value: object) -> object:
+        return 80 if value is None or str(value).strip() == "" else value
+
+    @field_validator("ils_per_usd", mode="before")
+    @classmethod
+    def _blank_rate(cls, value: object) -> object:
+        return 3.7 if value is None or str(value).strip() == "" else value
 
     @field_validator("run_migrations_on_start", mode="before")
     @classmethod
