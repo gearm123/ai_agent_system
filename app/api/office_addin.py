@@ -28,7 +28,7 @@ from app.security.client_ip import client_ip
 from app.staff.access import PLATFORM_ROLE, user_email
 from app.staff.login import issue_token, take_token
 from app.staff.sessions import SESSION_HEADER, open_staff_session, revoke_token
-from app.tools import word_pane
+from app.tools import excel_pane, word_pane
 from app.widgets.limits import RateLimiter
 
 router = APIRouter()
@@ -284,7 +284,7 @@ async def start_approved(
         raise HTTPException(status_code=409, detail="This edit was already applied.")
     send = {key: value for key, value in args.items() if not key.startswith("_")}
     send["_expect"] = args.get("_expect", "")
-    if approval.action != "word_comment":
+    if approval.action in ("word_insert", "word_replace"):
         send["track_changes"] = True
     row = ClientAction(
         run_id=approval.run_id, conversation_id=approval.conversation_id, session_id=staff.id,
@@ -299,8 +299,12 @@ async def _finish_approved(session: AsyncSession, request: Request, row: ClientA
     approval = await session.get(Approval, row.approval_id)
     await session.refresh(approval)
     failed = "error" in result
+    args = (approval.payload or {}).get("args") or {}
+    excel = approval.action == "excel_write"
+    if excel:
+        result = excel_pane.completed(args, result, str(args.get("_document") or ""))
     approval.status = "failed" if failed else "executed"
-    approval.result = result
+    approval.result = excel_pane.for_model(result) if excel else result
     approval.decided_at = approval.decided_at or utcnow()
     row.args = {}
     await session.commit()
@@ -314,11 +318,12 @@ async def _finish_approved(session: AsyncSession, request: Request, row: ClientA
                 settings=request.app.state.settings, session=session, permissions=AgentPermissions(),
                 context={}, delegation_depth=0, gemini=None, registry=None, agents={},
             )
-            args = (approval.payload or {}).get("args") or {}
-            change = await record_change(ctx, approval.action, args, {**result, "note": word_pane.REVIEW_NOTE}, ChangePlan())
+            done = result if excel else {**result, "note": word_pane.REVIEW_NOTE}
+            change = await record_change(ctx, approval.action, args, done, ChangePlan())
             if change:
                 await post_changes(session, run_id=approval.run_id or "", conversation_id=approval.conversation_id, only=[change])
-        text = f"{approval.summary} Status: {approval.status}. {result.get('error') or word_pane.REVIEW_NOTE}"
+        note = "" if excel else word_pane.REVIEW_NOTE
+        text = f"{approval.summary} Status: {approval.status}. {result.get('error') or note}".rstrip()
         await publish_approval_event(
             session, approval, text=text, template="approval_finished",
             data={"summary": approval.summary, "status": approval.status},

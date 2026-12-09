@@ -62,7 +62,7 @@ from app.knowledge.access import (
 )
 from app.knowledge import records
 from app.knowledge.catalog import sources_section
-from app.tools import word_pane
+from app.tools import excel_pane, word_pane
 from app.tools.company_api import connection_spec
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
@@ -227,13 +227,13 @@ async def run_agent(
             agent = replace(agent, tools=[*agent.tools, *(spec.name for spec in connected)])
     # Client tools exist only for a live staff message sent from a pane in that host.
     if pane is not None and trigger == "chat" and user_id is not None and not limit_reached:
-        offered = word_pane.specs(pane.host)
+        offered = [*word_pane.specs(pane.host), *excel_pane.specs(pane.host)]
         if offered:
             registry = registry.extended(offered)
             agent = replace(
                 agent,
                 tools=[*agent.tools, *(spec.name for spec in offered)],
-                instructions=f"{agent.instructions}\n{word_pane.GUIDE}",
+                instructions=f"{agent.instructions}\n{excel_pane.GUIDE if pane.host == 'Excel' else word_pane.GUIDE}",
             )
     logger.info("Run started trigger=%s agent=%s", trigger, agent.name)
 
@@ -1325,7 +1325,10 @@ async def _execute_call(
         if refused:
             return packed({"error": refused}, None, clean)
         if name in PANE_EDIT_TOOLS:
-            refused, target = await word_pane.prepare_approval(ctx, name, clean)
+            if name == "excel_write":
+                refused, target = await excel_pane.prepare_approval(ctx, clean)
+            else:
+                refused, target = await word_pane.prepare_approval(ctx, name, clean)
             if refused:
                 return packed({"error": refused}, None, clean)
             clean = {**clean, **target}
@@ -1388,9 +1391,11 @@ async def _execute_call(
         if plan is not None and "error" in result:
             await abandon_change(ctx, change_id)
         if plan is not None and "error" not in result:
-            if name in PANE_EDIT_TOOLS:
+            if name in PANE_EDIT_TOOLS and name != "excel_write":
                 result = {**result, "note": word_pane.REVIEW_NOTE}
             await record_change(ctx, name, clean, result, plan, change_id)
+            if name == "excel_write":
+                result = excel_pane.for_model(result)
         # A shaped tool is cut when its response is saved for the model, so here it is only redacted.
         prepared = _redact(result) if shaping_kind(name, clean, spec.external) else _prepare_result(result, ceiling)
         if plan is not None and "error" not in result:
@@ -1418,8 +1423,8 @@ def _for_model(
         args=args,
         max_chars=max_chars,
         max_items=settings.tool_result_max_items,
-        # A paragraph is read to be edited, so only the total limit cuts its text.
-        max_string=max_chars if kind == "document" else settings.tool_result_max_string,
+        # A paragraph or cell is read to be edited, so only the total limit cuts its text.
+        max_string=max_chars if kind in ("document", "sheet") else settings.tool_result_max_string,
     )
     return shown, len(json.dumps(shown, ensure_ascii=False, default=str)), truncated or cut
 

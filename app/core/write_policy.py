@@ -9,7 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.connectors.api_connections import is_api_tool
-from app.core.write_paths import EXCEL_WRITE_TOOLS, GOOGLE_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, clean_path, match_write, unclear_path
+from app.core.write_paths import EXCEL_WRITE_TOOLS, GOOGLE_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, PANE_AUTO_TOOLS, clean_path, match_write, unclear_path
 
 Decision = Literal["auto", "approve", "block"]
 # staff: a signed-in person asked, live. visitor: a website or outside customer. automation: everything else.
@@ -122,8 +122,8 @@ def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) 
         deletes = policy.approve_deletes and _method(args) == "DELETE"
         if deletes or record_count(tool, args) > policy.approve_bulk_over:
             decision = "approve"
-        elif tool in EXCEL_WRITE_TOOLS:
-            decision = "auto"  # revertible, so it runs and is reviewed afterwards, unless a rule says otherwise
+        elif tool in EXCEL_WRITE_TOOLS or tool in PANE_AUTO_TOOLS:
+            decision = "auto"  # reviewed afterwards (revertible or tracked), unless a rule says otherwise
         else:
             decision = policy.default
     if decision == "auto":
@@ -133,6 +133,6 @@ def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) 
         if is_api_tool(tool) and unclear_path(str(args.get("path") or "")):
             return "approve"
         # What cannot be undone waits for a person, unless a rule names this write. The default is not enough.
-        if not ruled and tool not in EXCEL_WRITE_TOOLS and match_write(company, tool, args) is None:
+        if not ruled and tool not in (*EXCEL_WRITE_TOOLS, *PANE_AUTO_TOOLS) and match_write(company, tool, args) is None:
             return "approve"
     return decision

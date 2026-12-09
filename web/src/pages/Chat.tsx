@@ -477,7 +477,7 @@ export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: 
           {open?.handled_by === "human" ? <div className="banner">{t("banner")}</div> : null}
           <div className="messages">
             {(open?.messages || []).filter((message) => !message.content.internal && (message.type === "text" || message.type === "event" || message.type === "notice" || message.type === "changes")).map((message) => (
-              message.type === "changes" ? <ChangesCard key={message.id} message={message} onDecided={(content) => setOpen((thread) => thread && { ...thread, messages: thread.messages.map((item) => (item.id === message.id ? { ...item, content } : item)) })} /> :
+              message.type === "changes" ? <ChangesCard key={message.id} client={panel?.client} message={message} onDecided={(content) => setOpen((thread) => thread && { ...thread, messages: thread.messages.map((item) => (item.id === message.id ? { ...item, content } : item)) })} /> :
               message.content.approval ? <ApprovalNote key={message.id} item={message.content.approval as ApprovalLine} link={panel?.approvalLink((message.content.approval as ApprovalLine).id)} /> :
               <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">
                 {message.role === "staff" ? <small>{speaker(message.role)}</small> : null}
@@ -542,7 +542,7 @@ export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: 
 const CHANGE_OUTCOMES = { accepted: "changeAccepted", reverted: "changeReverted", conflict: "changeConflict", cant_undo: "changeCantUndo", failed: "changeFailed" } as const;
 interface ChangeLine { id: string; summary: string; reversible: boolean; outcome?: keyof typeof CHANGE_OUTCOMES; note?: string }
 
-export function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (content: Record<string, unknown>) => void }) {
+export function ChangesCard({ message, onDecided, client }: { message: Msg; onDecided: (content: Record<string, unknown>) => void; client?: () => object }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -554,7 +554,7 @@ export function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (
     setBusy(true);
     setProblem("");
     try {
-      const done = await api<{ content: Record<string, unknown> }>(`/staff/changes/${message.id}/${verdict}`, { method: "POST" });
+      const done = await api<{ content: Record<string, unknown> }>(`/staff/changes/${message.id}/${verdict}`, { method: "POST", ...(client ? { body: JSON.stringify({ client: client() }) } : {}) });
       onDecided(done.content);
       notify("saved", t("done"));
     } catch (reason) {

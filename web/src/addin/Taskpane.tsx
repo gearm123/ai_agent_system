@@ -5,6 +5,7 @@ import { useI18n } from "../i18n";
 import { Chat, PanelOptions } from "../pages/Chat";
 import { CompanyPicker } from "../shell";
 import { officeHost } from "./office";
+import { runExcelAction } from "./excel";
 import { Action, clientInfo, runWordAction } from "./word";
 
 const SESSION_KEY = "addin-session";
@@ -81,7 +82,8 @@ export function Taskpane() {
 
   /** Does one action in the document and reports what happened. */
   async function perform(action: Action) {
-    const result = await runWordAction(action.tool, action.args);
+    const run = action.tool.startsWith("excel_") ? runExcelAction : runWordAction;
+    const result = await run(action.tool, action.args);
     await api(`/addin/actions/${action.id}/result`, { method: "POST", body: JSON.stringify({ result }) });
   }
 
@@ -105,7 +107,7 @@ export function Taskpane() {
   const panel: PanelOptions = {
     client: () => clientInfo(host || ""),
     onThread,
-    decidesHere: (action) => host === "Word" && action.startsWith("word_"),
+    decidesHere: (action) => (host === "Word" && action.startsWith("word_")) || (host === "Excel" && action.startsWith("excel_")),
     confirm: (text) => new Promise((resolve) => setAsking({ text, answer: (yes) => { setAsking(null); resolve(yes); } })),
     approvalLink: (id) => <a href={`${window.location.origin}/app/approvals/${id}`} target="_blank" rel="noreferrer">{t("adOpenApproval")}</a>,
   };

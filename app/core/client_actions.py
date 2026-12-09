@@ -22,9 +22,11 @@ from app.staff.sessions import SESSION_HEADER
 WAIT_SECONDS = 60.0
 POLL_SECONDS = 0.25
 MAX_RESULT_CHARS = 60_000
+# An Excel write also returns what the cells held before it, which must reach the change record.
+MAX_CELLS_CHARS = 400_000
 
-# The client tools that change the document. Another host's tools (Excel) are added here too.
-PANE_EDIT_TOOLS = {"word_insert", "word_replace", "word_comment"}
+# The client tools that change the document.
+PANE_EDIT_TOOLS = {"word_insert", "word_replace", "word_comment", "excel_write"}
 
 NO_ANSWER = (
     "The task pane did not answer. It may be closed or showing another document. Do not assume anything was "
@@ -65,7 +67,7 @@ def pane_from(request: Request, client: dict | None) -> Pane | None:
     )
 
 
-async def ask(ctx: Any, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+async def ask(ctx: Any, tool: str, args: dict[str, Any], wait: float | None = None) -> dict[str, Any]:
     """Have the pane do one thing, and wait for its answer."""
     session: AsyncSession = ctx.session
     row = ClientAction(
@@ -73,7 +75,7 @@ async def ask(ctx: Any, tool: str, args: dict[str, Any]) -> dict[str, Any]:
     )
     session.add(row)
     await session.commit()
-    deadline = time.monotonic() + WAIT_SECONDS
+    deadline = time.monotonic() + (WAIT_SECONDS if wait is None else min(wait, WAIT_SECONDS))
     while True:
         await asyncio.sleep(POLL_SECONDS)
         found = (await session.execute(select(ClientAction.status, ClientAction.result).where(ClientAction.id == row.id))).one()
@@ -101,7 +103,8 @@ async def answer(session: AsyncSession, action_id: str, session_id: str, result:
     row = await session.get(ClientAction, action_id)
     if row is None or row.session_id != session_id:
         raise HTTPException(status_code=404, detail="Not found.")
-    if len(json.dumps(result, ensure_ascii=False, default=str)) > MAX_RESULT_CHARS:
+    limit = MAX_CELLS_CHARS if row.tool in ("excel_write", "excel_probe") else MAX_RESULT_CHARS
+    if len(json.dumps(result, ensure_ascii=False, default=str)) > limit:
         result = {"error": TOO_LARGE}
     claimed = await session.execute(
         update(ClientAction)

@@ -222,7 +222,7 @@ async def test_without_the_track_changes_api_the_edit_is_refused(api):
 
 async def test_an_edit_that_needs_approval_is_applied_by_the_pane_after_it(api):
     client, application = api
-    headers = await _setup(application)  # the default policy: writes wait for approval
+    headers = await _setup(application, {"rules": [{"match": {"tool": "word_replace"}, "decision": "approve"}]})
     chat = await _chat(client, headers)
     application.state.gemini = FakeGemini([call_response("word_replace", REPLACE), text_response("Waiting.")])
     done, asked = await _run(client, headers, chat, [{"found": True, "current": "Net 60 days", "title": "Offer"}])
@@ -257,6 +257,21 @@ async def test_an_edit_that_needs_approval_is_applied_by_the_pane_after_it(api):
     (change,) = await _all(application, ChangeRecord)
     assert change.tool == "word_replace" and not change.reversible
     assert (await _answer(client, headers, action, {"applied": True})).status_code == 409
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("word_replace", REPLACE),
+    ("word_insert", {"text": "Hi", "position": "selection"}),
+    ("word_comment", {"text": "Check this"}),
+])
+async def test_word_edits_run_without_approval_by_default(api, tool, args):
+    client, application = api
+    headers = await _setup(application)
+    chat = await _chat(client, headers)
+    application.state.gemini = FakeGemini([call_response(tool, args), text_response("Done.")])
+    _done, asked = await _run(client, headers, chat, [{"applied": True, "title": "Offer"}])
+    assert asked[0]["tool"] == tool
+    assert await _all(application, Approval) == [] and len(await _all(application, ChangeRecord)) == 1
 
 
 async def test_a_blocked_edit_never_reaches_the_pane(api):

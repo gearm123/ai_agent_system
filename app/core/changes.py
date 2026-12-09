@@ -159,7 +159,12 @@ def _target(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) ->
         from app.core import excel_changes
 
         target = excel_changes.target(args, response, plan.before)
-    if tool in PANE_EDIT_TOOLS:
+    if tool == "excel_write":
+        from app.tools import excel_pane
+
+        title = (response or {}).get("title") or args.get("_title") or "Excel workbook"
+        target = f"{str(title)[:200]} · {excel_pane.where(response or args)}"
+    elif tool in PANE_EDIT_TOOLS:
         from app.tools import word_pane
 
         title = (response or {}).get("title") or args.get("_title") or "Word document"
@@ -186,7 +191,7 @@ def _row_fields(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan
 
         undo_method, undo_path = word_changes.undo(plan, response)
     graphql = _graphql_call(tool, args)  # never undone automatically: it has no mapping
-    return dict(
+    fields = dict(
         tool=tool,
         method=("MUTATION" if graphql else str(args.get("method") or "").upper()) if api else None,
         path=_target(tool, args, response, plan),
@@ -197,6 +202,11 @@ def _row_fields(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan
         revert_method=undo_method,
         revert_path=undo_path,
     )
+    if tool == "excel_write":
+        from app.tools import excel_pane
+
+        fields.update(excel_pane.record_fields(response))
+    return fields
 
 
 async def warn_chat(ctx: ToolContext, text: str) -> None:
@@ -384,7 +394,11 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
     sent = row.request_body if isinstance(row.request_body, dict) else {}
     if row.tool == "email_send":
         return _short(f"email sent to {sent.get('to')}: {sent.get('subject')}")
-    if row.tool in PANE_EDIT_TOOLS:
+    if row.tool == "excel_write" and isinstance(row.before, dict):
+        from app.core import excel_changes
+
+        return excel_changes.summary(row)
+    if row.tool in PANE_EDIT_TOOLS and row.tool != "excel_write":
         from app.tools import word_pane
 
         return f"{_short(row.path)} — {word_pane.REVIEW_NOTE}"
@@ -454,10 +468,14 @@ async def _call(settings: Any, method: str, path: str, body: dict | None = None)
     return response, ""
 
 
-async def revert_change(settings: Any, company: Any, row: ChangeRecord) -> tuple[str, str]:
+async def revert_change(settings: Any, company: Any, row: ChangeRecord, pane_ctx: Any = None) -> tuple[str, str]:
     """Undo one write. Returns reverted, conflict, cant_undo or failed, with a note."""
     if not row.reversible or not row.revert_path:
         return "cant_undo", ""
+    if row.tool == "excel_write":
+        from app.tools import excel_pane
+
+        return await excel_pane.revert(pane_ctx, row)
     if row.tool in EXCEL_WRITE_TOOLS:
         from app.core import excel_changes
 
@@ -523,7 +541,7 @@ def _decision_line(row: ChangeRecord, outcome: str, note: str, company: Any) -> 
         from app.core import word_changes
 
         return word_changes.restored_line(row)
-    if row.tool in EXCEL_WRITE_TOOLS and isinstance(row.before, dict):
+    if row.tool in (*EXCEL_WRITE_TOOLS, "excel_write") and isinstance(row.before, dict):
         from app.core import excel_changes
 
         return excel_changes.restored_line(row)
@@ -544,7 +562,7 @@ _STATUS = {"accepted": "accepted", "reverted": "reverted", "conflict": "revert_c
 
 
 async def decide_changes(
-    session, *, message: Message, company: Any, settings: Any, accept: bool, user_id: str
+    session, *, message: Message, company: Any, settings: Any, accept: bool, user_id: str, pane_ctx: Any = None
 ) -> dict:
     """Accept or reject every change in one changes message, newest first."""
     content = dict(message.content or {})
@@ -557,7 +575,7 @@ async def decide_changes(
         row = rows.get(change_id)
         if row is None or row.status != "applied":  # settled by an earlier try
             continue
-        outcome, note = ("accepted", "") if accept else await revert_change(settings, company, row)
+        outcome, note = ("accepted", "") if accept else await revert_change(settings, company, row, pane_ctx)
         row.status = _STATUS.get(outcome, row.status)
         unfinished = unfinished or outcome == "failed"
         if outcome == "reverted":

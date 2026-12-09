@@ -74,6 +74,10 @@ def word_summary(action: str, args: dict[str, Any]) -> str:
 def summarize_action(action: str, args: dict[str, Any]) -> str:
     if action == "email_send":
         return f"Send email to {args.get('to')} with subject '{args.get('subject')}'."
+    if action == "excel_write":
+        from app.tools import excel_pane
+
+        return excel_pane.summary(args)
     if action in PANE_EDIT_TOOLS:
         from app.tools import word_pane
 

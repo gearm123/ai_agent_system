@@ -30,6 +30,8 @@ def shaping_kind(name: str, args: dict[str, Any], external: bool) -> str | None:
     """Which paging advice fits this tool, or None when its results are not shaped."""
     if name == "word_read":
         return "document"
+    if name == "excel_read":
+        return "sheet"
     if is_api_tool(name):
         return "sql" if "sql" in args else "api"
     if name in _COMPANY_TOOLS:
@@ -145,6 +147,8 @@ def _hint(kind: str, args: dict[str, Any], result: dict[str, Any]) -> str:
         return "To get the rest, use a narrower search, or read the next rows or a smaller range."
     if kind == "document":
         return "To get the rest, call word_read again with start set to the next paragraph number."
+    if kind == "sheet":
+        return "To get the rest, call excel_read again with start set to next_start, or read a smaller range."
     if kind == "mcp":
         return "To get the rest, call the tool again with a narrower filter or its next page."
     found: list[str] = []

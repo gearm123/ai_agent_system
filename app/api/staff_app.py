@@ -123,6 +123,10 @@ class ChatIn(BaseModel):
     client: dict | None = None  # the Office task pane: its host and what it can do
 
 
+class DecideIn(BaseModel):
+    client: dict | None = None  # the Office task pane, which alone can undo its own Excel writes
+
+
 class ApprovalEdit(BaseModel):
     edits: dict = Field(default_factory=dict)
     reason: str | None = None
@@ -620,6 +624,7 @@ async def staff_decide_changes(
     message_id: str,
     verdict: Literal["accept", "reject"],
     request: Request,
+    body: DecideIn | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     actor, user = await _ready(request, session, "chat")
@@ -635,10 +640,12 @@ async def staff_decide_changes(
         company = await load_company(session, request.app.state.settings, actor.customer_id)
         bound = overlay(request.app.state.settings, company)
         token = current_company.set(company)
+        pane = client_actions.pane_from(request, body.client if body else None)
+        pane_ctx = SimpleNamespace(session=session, conversation_id=message.conversation_id, run_id="", pane=pane)
         try:
             content = await decide_changes(
                 session, message=message, company=company, settings=bound,
-                accept=verdict == "accept", user_id=actor.user_id,
+                accept=verdict == "accept", user_id=actor.user_id, pane_ctx=pane_ctx,
             )
         finally:
             current_company.reset(token)
