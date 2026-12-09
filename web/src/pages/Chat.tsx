@@ -6,7 +6,7 @@ import { useI18n } from "../i18n";
 import { Markdown } from "../Markdown";
 
 interface Agent { name: string; title: string; description: string }
-interface Thread { id: string; agent_name: string; title: string; handled_by: string; updated_at: string }
+interface Thread { id: string; agent_name: string; title: string; handled_by: string; updated_at: string; channel?: string }
 interface ApprovalLine { id: string; status: string; summary: string; method?: string; path?: string; note?: string; can_decide?: boolean; action?: string }
 interface Msg { id: string; role: string; type: string; content: Record<string, unknown> }
 interface Run { text: string; files: string[]; asked: number; stopping?: boolean }
@@ -420,7 +420,7 @@ export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: 
             <div className={thread.id === current ? "chat-row active" : "chat-row"} key={thread.id}>
               <button className="chat-open" type="button" onClick={() => selectThread(thread)}>
                 <strong>{thread.title || t("newChat")}</strong>
-                <time>{age(thread.updated_at)}</time>
+                <time>{thread.channel === "slack" ? `${t("fromSlack")} · ` : ""}{age(thread.updated_at)}</time>
               </button>
               <button className="chat-delete" type="button" aria-label={t("deleteChat")} onClick={() => removeThread(thread.id)}>×</button>
             </div>

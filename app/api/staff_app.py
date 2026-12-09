@@ -423,6 +423,7 @@ async def staff_conversations(
                 "title": item.title or "",
                 "status": item.status,
                 "handled_by": item.handled_by,
+                "channel": item.channel,
                 "updated_at": item.updated_at.isoformat() if item.updated_at else "",
             }
         )

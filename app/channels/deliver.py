@@ -23,6 +23,10 @@ async def push_external(conversation: Conversation, text: str, *, session: Async
     elif channel == "telegram":
         own = settings.model_copy(update={"telegram_bot_token": settings.company_telegram_bot_token})
         await send_telegram(own, address, body)
+    elif channel == "slack":
+        from app.channels.slack_chat import send_to_thread  # imports the runner, which imports this package
+
+        await send_to_thread(session, settings, conversation, body)
     elif channel == "email":
         await send_email(settings, address, body, {"subject": conversation.title or "Message"})
     else:

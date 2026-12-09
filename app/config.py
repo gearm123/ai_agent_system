@@ -129,6 +129,9 @@ class Settings(BaseSettings):
     meta_app_secret: str = ""
     meta_webhook_verify_token: str = ""
     meta_login_config_id: str = ""  # optional: a Facebook Login for Business configuration, sent instead of the scopes
+    slack_client_id: str = ""  # the platform's own Slack app
+    slack_client_secret: str = ""
+    slack_signing_secret: str = ""
     max_agent_steps: int = 8
     history_message_limit: int = 40
     tool_result_max_chars: int = 12000
@@ -245,6 +248,10 @@ class Settings(BaseSettings):
     @property
     def meta_app_configured(self) -> bool:
         return bool(self.meta_app_id.strip() and self.meta_app_secret.strip() and self.meta_webhook_verify_token.strip())
+
+    @property
+    def slack_configured(self) -> bool:
+        return bool(self.slack_client_id.strip() and self.slack_client_secret.strip() and self.slack_signing_secret.strip())
 
     @property
     def microsoft_oauth_configured(self) -> bool:

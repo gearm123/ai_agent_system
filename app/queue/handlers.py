@@ -23,7 +23,7 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import BACKUP_DATABASE, DELIVER_WEBHOOK, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
+from app.queue.jobs import BACKUP_DATABASE, DELIVER_WEBHOOK, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, SLACK_EVENT, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
 from app.security.crypto import decrypt_text
 
 logger = logging.getLogger(__name__)
@@ -168,6 +168,14 @@ async def handle_telegram_send(session: AsyncSession, payload: dict, ctx: Worker
     from app.channels.telegram_chat import send_reply
 
     await send_reply(session, ctx.settings, payload)
+
+
+async def handle_slack_event(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.slack_chat import answer_event
+
+    await answer_event(
+        session, payload, settings=ctx.settings, registry=ctx.registry, gemini=ctx.gemini, agents=ctx.agents
+    )
 
 
 async def handle_windowed_update(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
@@ -368,6 +376,7 @@ HANDLERS = {
     "resume_run": handle_resume,
     "sync_knowledge": handle_sync,
     TELEGRAM_UPDATE: handle_telegram_update,
+    SLACK_EVENT: handle_slack_event,
     TELEGRAM_SEND: handle_telegram_send,
     WHATSAPP_UPDATE: handle_windowed_update,
     WHATSAPP_SEND: handle_windowed_send,

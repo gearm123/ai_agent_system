@@ -1,4 +1,4 @@
-"""The link a customer opens to connect their own Google, Microsoft, Facebook or MCP server account, without signing in to the staff app.
+"""The link a customer opens to connect their own Google, Microsoft, Facebook, Slack or MCP server account, without signing in to the staff app.
 
 The URL is signed, names one company, expires, and works only while its id is the one stored for that
 company. Making the link, and the platform admin checks around it, keep our own accounts off a customer.
@@ -13,12 +13,14 @@ import secrets
 import time
 from datetime import datetime, timezone
 from html import escape
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.channels import slack
 from app.companies import seal_token
 from app.connectors import mcp_client, mcp_oauth
 from app.db.models import Customer, CustomerConfig, McpServer, User, utcnow
@@ -41,12 +43,13 @@ from app.staff.sessions import SESSION_COOKIE, session_from_token
 router = APIRouter()
 LINK_DAYS = 7
 FACEBOOK = "facebook"  # its consent and Page choice are in app/oauth/facebook.py and app/api/facebook_connect.py
-LINKED = (*PLATFORMS, FACEBOOK)
+SLACK = "slack"  # the platform's Slack app; Slack comes back to app/api/slack.py
+LINKED = (*PLATFORMS, FACEBOOK, SLACK)
 MCP = "mcp_"  # followed by an McpServer id: one link per server
 MCP_STATE = "mcp"
 MCP_APPS = ("the {server} tools", "לכלים של {server}")
 
-PROVIDER = {GOOGLE: "Google", MICROSOFT: "Microsoft", FACEBOOK: "Facebook"}
+PROVIDER = {GOOGLE: "Google", MICROSOFT: "Microsoft", FACEBOOK: "Facebook", SLACK: "Slack"}
 APPS = {
     GOOGLE: ("Drive and Gmail", "ל-Drive ול-Gmail"),
     MICROSOFT: (
@@ -54,6 +57,7 @@ APPS = {
         "לדואר וליומן של Outlook, ול-OneDrive ולקובצי Excel",
     ),
     FACEBOOK: ("Messenger and Instagram messages", "להודעות במסנג׳ר ובאינסטגרם"),
+    SLACK: ("the assistant in Slack", "לעוזר ב-Slack"),
 }
 TEXT = {
     "title": ("Connect your {provider} account", "חיבור חשבון {provider}"),
@@ -70,6 +74,10 @@ TEXT = {
         "לא נמצא דף פייסבוק. פתחו שוב את הקישור ואשרו גישה לדף.",
     ),
     "taken": ("This Page is already connected to another company.", "הדף הזה כבר מחובר לחברה אחרת."),
+    "slack_taken": (
+        "This Slack workspace is already connected to another company.",
+        "סביבת העבודה הזו ב-Slack כבר מחוברת לחברה אחרת.",
+    ),
     "done": ("Connected, thank you", "החיבור בוצע, תודה"),
     "close": ("You can close this page.", "אפשר לסגור את הדף."),
     "invalid": (
@@ -246,6 +254,17 @@ async def start_consent(platform: str, token: str, request: Request, session: As
         if not settings.meta_app_configured:
             return _page(request, "failed", status=400, platform=platform)
         return RedirectResponse(facebook_consent_url(settings, found[0], token), status_code=302)
+    if platform == SLACK:
+        if not settings.slack_configured:
+            return _page(request, "failed", status=400, platform=platform)
+        base = (settings.public_base_url or "http://127.0.0.1:8000").rstrip("/")
+        query = {
+            "client_id": settings.slack_client_id.strip(),
+            "scope": ",".join(slack.SCOPES),
+            "redirect_uri": f"{base}/slack/oauth/callback",
+            "state": sign_state(settings.api_key, customer_id=found[0], platform=SLACK, sources=[], link=token),
+        }
+        return RedirectResponse(f"{slack.AUTHORIZE_URL}?{urlencode(query)}", status_code=302)
     sources = list(PLATFORM_SOURCES[platform])
     state = sign_state(settings.api_key, customer_id=found[0], platform=platform, sources=sources, link=token)
     try:

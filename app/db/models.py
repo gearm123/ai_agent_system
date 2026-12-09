@@ -345,6 +345,21 @@ class TelegramChat(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class SlackWorkspace(Base):
+    """The Slack workspace a company installed the platform's app in. One company per workspace."""
+
+    __tablename__ = "slack_workspaces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), unique=True)
+    team_id: Mapped[str] = mapped_column(String(32), unique=True)
+    team_name: Mapped[str] = mapped_column(String(200), default="")
+    bot_user_id: Mapped[str] = mapped_column(String(32), default="")
+    bot_token_enc: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class WhatsAppNumber(Base):
     """A company's WhatsApp Cloud API number. The widget gives its agent and handoff rules."""
 
