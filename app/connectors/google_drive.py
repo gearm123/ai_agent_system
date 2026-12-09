@@ -36,6 +36,7 @@ class GoogleDriveClient:
         self.settings = settings
         self._service = None
         self.max_download_bytes = MAX_DOWNLOAD_BYTES
+        self.incomplete = False  # set when Google could not search every shared drive
 
     def close(self) -> None:
         if self._service is not None:
@@ -92,7 +93,8 @@ class GoogleDriveClient:
         kwargs: dict[str, Any] = {
             "q": query,
             "pageSize": max(1, min(page_size, 100)),
-            "fields": "nextPageToken, files(id,name,mimeType,size,modifiedTime,parents,owners(displayName,emailAddress))",
+            "fields": "nextPageToken, incompleteSearch, files(id,name,mimeType,size,modifiedTime,parents,owners(displayName,emailAddress))",
+            "corpora": "allDrives",
             "supportsAllDrives": True,
             "includeItemsFromAllDrives": True,
         }
@@ -101,6 +103,8 @@ class GoogleDriveClient:
         if order_by:
             kwargs["orderBy"] = order_by
         response = self._api().files().list(**kwargs).execute()
+        if response.get("incompleteSearch"):
+            self.incomplete = True
         return list(response.get("files") or []), response.get("nextPageToken")
 
     def metadata(self, file_id: str) -> dict[str, Any]:
@@ -180,6 +184,7 @@ class GoogleDriveClient:
                 q=query,
                 pageSize=max(1, min(max_results, 50)),
                 fields="files(id,name,mimeType,modifiedTime,parents)",
+                corpora="allDrives",
                 supportsAllDrives=True,
                 includeItemsFromAllDrives=True,
             )

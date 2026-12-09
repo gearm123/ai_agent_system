@@ -690,7 +690,8 @@ def _list_files(client: GoogleDriveClient, query: str, limit: int) -> tuple[list
         files.extend(page)
         # Drive may return an empty page that still has a next one.
         if not token:
-            return files, False
+            # A partial answer counts as truncated, so files it left out are not removed.
+            return files, getattr(client, "incomplete", False)
     return files[:limit], True
 
 
