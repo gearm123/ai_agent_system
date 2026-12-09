@@ -30,7 +30,7 @@ from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
 from app.connectors import api_import, get_company_api, sql_db
-from app.connectors.api_connections import API_TOOL, PRIMARY, PRIMARY_NAME, connection_settings, load_connections, slug_for
+from app.connectors.api_connections import API_TOOL, PRIMARY, PRIMARY_NAME, ApiConnection, connection_settings, load_connections, slug_for
 from app.connectors.mock_realty import REALTY_DATASET
 from app.connectors.templates import TEMPLATES
 from app.llm.gemini_client import GeminiNotConfigured
@@ -181,6 +181,7 @@ class SwitchIn(BaseModel):
 
 class LeadConfigIn(BaseModel):
     enabled: bool = False
+    auto: bool = False
     connection: str = Field(default="", max_length=40)
     method: str = Field(default="", max_length=10)
     path: str = Field(default="", max_length=300)
@@ -1880,7 +1881,11 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
             for item in await load_connections(session, request.app.state.settings, actor.customer_id)
         ],
         "extra_instructions": (config.extra_instructions if config else "") or "",
-        "lead_config": {"enabled": False, "connection": "", "method": "", "path": "", "body": "", **dict((config.lead_config if config else None) or {})},
+        "lead_connections": [
+            {"id": item.id, "name": item.name, "kind": item.kind, "template": item.template}
+            for item in await _lead_connections(session, request.app.state.settings, actor.customer_id, config)
+        ],
+        "lead_config": {"enabled": False, "auto": False, "connection": "", "method": "", "path": "", "body": "", **dict((config.lead_config if config else None) or {})},
         "lead_presets": LEAD_PRESETS,
         "company_api_token_set": bool(
             config and config.secrets_enc and decrypt_secrets(request.app.state.settings, config.secrets_enc).get("company_api_token")
@@ -1948,7 +1953,10 @@ async def staff_settings_save(
         values["write_policy"] = body.write_policy.model_dump()
     if body.lead_config is not None:
         lead = body.lead_config.model_dump()
-        problem = check_lead_config(lead, await load_connections(session, request.app.state.settings, actor.customer_id))
+        problem = check_lead_config(
+            lead,
+            await _lead_connections(session, request.app.state.settings, actor.customer_id, await session.get(CustomerConfig, actor.customer_id)),
+        )
         if problem:
             raise HTTPException(status_code=400, detail=problem)
         values["lead_config"] = {**lead, "method": lead["method"].strip().upper(), "path": lead["path"].strip(), "body": lead["body"].strip()}
@@ -1975,6 +1983,14 @@ def _api_auth(value: str) -> str:
     if auth not in {"bearer", "basic", "none"} and not auth.startswith(("header:", "query:")):
         raise HTTPException(status_code=400, detail="Auth must be bearer, header:<Name>, query:<param>, basic or none.")
     return auth
+
+
+async def _lead_connections(session, settings, customer_id: str, config: CustomerConfig | None) -> list[ApiConnection]:
+    """What a lead can be pushed to: the primary Company API when it has an address, then the additional ones."""
+    first = []
+    if config is not None and (config.company_api_base_url or "").strip():
+        first = [ApiConnection(id=PRIMARY, slug="", name=config.company_api_name or PRIMARY_NAME, template=config.company_api_template or "")]
+    return [*first, *await load_connections(session, settings, customer_id)]
 
 
 def _has_first_api(config: CustomerConfig | None) -> bool:

@@ -198,3 +198,89 @@ def test_ready_made_mappings_follow_the_connection_template_and_the_checks():
     assert check_config({"enabled": True, "connection": "c", "path": "/x", "method": "POST", "body": "{nope"}, [Connection()])
     assert check_config({"enabled": True, "connection": "c", "method": "DELETE"}, [Connection()])
     assert check_config({"enabled": False, "connection": "x"}, []) == ""
+
+
+async def _primary(session, *, auto=False):
+    hubspot = next(item for item in TEMPLATES if item["key"] == "hubspot")
+    config = await session.get(CustomerConfig, "acme_test")
+    config.company_api_mode, config.company_api_base_url = "live", hubspot["base_url"]
+    config.company_api_template, config.company_api_paths = "hubspot", hubspot["allowed_paths"]
+    config.company_api_write_paths, config.write_policy = hubspot["write_paths"], hubspot["write_policy"]
+    config.lead_config = {"enabled": True, "auto": auto, "connection": "primary", "method": "", "path": "", "body": ""}
+    await session.commit()
+    return make_settings(company_api_mode="live", company_api_base_url=hubspot["base_url"], company_api_paths=hubspot["allowed_paths"])
+
+
+@pytest.mark.asyncio
+async def test_the_primary_api_can_be_the_target_with_its_templates_preset(session):
+    conversation = await _chat(session, mode="team")
+    settings = await _primary(session)
+    await capture_lead(_ctx(session, conversation, settings), **GOOD)
+    approval = (await session.scalars(select(Approval))).one()
+    assert approval.action == "company_api_request" and approval.status == "pending"
+    assert approval.payload["args"]["path"] == "/crm/v3/objects/contacts"
+    assert approval.payload["args"]["body"]["properties"]["firstname"] == "Dana Visitor"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["primary", "additional"])
+async def test_pushing_without_approval_runs_it_with_a_revertable_change_record(session, target):
+    conversation = await _chat(session, mode="team")
+    if target == "primary":
+        settings = await _primary(session, auto=True)
+    else:
+        await _crm(session)
+        settings = make_settings()
+        config = await session.get(CustomerConfig, "acme_test")
+        config.lead_config = {**config.lead_config, "auto": True}
+        await session.commit()
+    with respx.mock:
+        route = respx.post("https://api.hubapi.com/crm/v3/objects/contacts").mock(
+            return_value=httpx.Response(201, json={"id": "77", "properties": {}})
+        )
+        await capture_lead(_ctx(session, conversation, settings), **GOOD)
+    assert route.called and not (await session.scalars(select(Approval))).all()
+    lead = (await _contacts(session))[0]
+    change = (await session.scalars(select(ChangeRecord))).one()
+    assert lead.lead_push["status"] == "applied" and lead.lead_push["change_id"] == change.id
+    assert change.revert_method == "DELETE" and change.revert_path == "/crm/v3/objects/contacts/77"
+
+
+@pytest.mark.asyncio
+async def test_unapproved_push_still_obeys_a_block_rule_and_keeps_the_lead_on_failure(session):
+    conversation = await _chat(session, mode="team")
+    settings = await _primary(session, auto=True)
+    with respx.mock:
+        respx.post("https://api.hubapi.com/crm/v3/objects/contacts").mock(return_value=httpx.Response(500, json={"message": "down"}))
+        await capture_lead(_ctx(session, conversation, settings), **GOOD)
+    lead = (await _contacts(session))[0]
+    assert lead.lead_at is not None and lead.lead_push["status"] == "failed"
+    assert not (await session.scalars(select(ChangeRecord))).all() and not (await session.scalars(select(Approval))).all()
+    other = await _chat_again(session)
+    config = await session.get(CustomerConfig, "acme_test")
+    config.write_policy = {"default": "auto", "rules": [{"match": {"tool": "company_api_request"}, "decision": "block"}]}
+    await session.commit()
+    await capture_lead(_ctx(session, other, settings), **{**GOOD, "email": "b@example.com"})
+    assert "write rules" in (await session.get(Contact, other.contact_id)).lead_push["error"]
+
+
+async def _chat_again(session):
+    from app.db.models import Conversation
+
+    contact = Contact(company_id="acme_test", name="", is_guest=True)
+    session.add(contact)
+    await session.flush()
+    conversation = Conversation(customer_id="acme_test", agent_name="customer-support", trigger="chat", contact_id=contact.id)
+    session.add(conversation)
+    await session.commit()
+    return conversation
+
+
+def test_other_visitor_writes_keep_the_rules_whatever_the_toggle_says():
+    from app.core.write_policy import decide_write
+
+    class Company:
+        write_policy = {"default": "auto"}
+        lead_config = {"enabled": True, "auto": True}
+
+    assert decide_write(Company(), "company_api_request", {"method": "POST", "path": "/x"}, "visitor") == "approve"
