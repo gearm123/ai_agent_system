@@ -218,4 +218,4 @@ async def test_a_handoff_queues_its_event_for_a_subscriber(session):
 
 
 def test_the_event_list_is_the_documented_one():
-    assert EVENTS == ("handoff.requested", "approval.requested", "approval.decided", "change.applied", "change.reverted", "conversation.closed")
+    assert EVENTS == ("handoff.requested", "approval.requested", "approval.decided", "change.applied", "change.reverted", "conversation.closed", "lead.created")

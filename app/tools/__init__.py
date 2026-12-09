@@ -12,6 +12,7 @@ from app.tools import (
     excel,
     extraction,
     handoff,
+    leads,
     memory_tools,
     google_write,
     outlook_write,
@@ -40,3 +41,4 @@ def register_all(registry: Registry) -> None:
     delegation.register(registry)
     reminders.register(registry)
     handoff.register(registry)
+    leads.register(registry)

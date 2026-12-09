@@ -26,7 +26,7 @@ MANAGER_ROLE = "manager"
 STAFF_ROLES = {SUPPORT_ROLE, MANAGER_ROLE, "admin"}
 
 LEAD_TEMPLATE = "widget_handoff"
-STAFF_EMAIL_TEMPLATES = {"escalation", "handoff_message", "escalation_unclaimed", "escalation_managers", LEAD_TEMPLATE}
+STAFF_EMAIL_TEMPLATES = {"escalation", "handoff_message", "escalation_unclaimed", "escalation_managers", LEAD_TEMPLATE, "lead_captured"}
 
 UNCLAIMED_SUPPORT_AFTER = timedelta(minutes=15)
 UNCLAIMED_MANAGER_AFTER = timedelta(minutes=30)

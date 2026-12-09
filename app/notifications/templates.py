@@ -11,6 +11,7 @@ TEMPLATES = {
     "agent_reply": "{text}",
     "plain": "{text}",
     "escalation": "A customer needs a person. {reason} {summary}\n{contact}",
+    "lead_captured": "New lead. {contact}\nInterest: {interest}\n{summary}\nConversation: {link}",
     "handoff_message": "New message while the team has this conversation: {text}",
     "escalation_unclaimed": "Still waiting for a person ({waiting}). {reason} {summary}\n{contact}",
     "escalation_managers": "Unclaimed for 30 minutes. {reason} {summary}\n{contact}",

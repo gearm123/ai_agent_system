@@ -133,6 +133,7 @@ class CustomerConfig(Base):
     dating_playbook: Mapped[str] = mapped_column(Text, default="", server_default="")
     extra_instructions: Mapped[str] = mapped_column(Text, default="", server_default="")
     onboarding: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # the wizard's progress
+    lead_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # Leads: CRM push on/off and its request mapping
 
 
 class Widget(Base):
@@ -179,6 +180,13 @@ class Contact(Base):
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     buyer_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     is_guest: Mapped[bool] = mapped_column(Boolean, default=True)
+    # A lead: set once the visitor agreed to be contacted. lead_at is the marker; lead_push is the CRM push result.
+    phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    lead_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lead_interest: Mapped[str] = mapped_column(Text, default="", server_default="")
+    lead_summary: Mapped[str] = mapped_column(Text, default="", server_default="")
+    lead_conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lead_push: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

@@ -37,6 +37,8 @@ from app.llm.gemini_client import GeminiNotConfigured
 from app.core.permissions import path_allowed
 from app.core.write_paths import WritePath, unclear_path
 from app.connectors import mcp_client
+from app.connectors.templates import LEAD_PRESETS
+from app.core.leads import check_config as check_lead_config
 from app.core.write_policy import WritePolicy, parse_policy
 from app.db.models import (
     AgentRun,
@@ -177,6 +179,14 @@ class SwitchIn(BaseModel):
     company_id: str  # empty: back to the platform view, with no company selected
 
 
+class LeadConfigIn(BaseModel):
+    enabled: bool = False
+    connection: str = Field(default="", max_length=40)
+    method: str = Field(default="", max_length=10)
+    path: str = Field(default="", max_length=300)
+    body: str = Field(default="", max_length=4000)
+
+
 class SettingsIn(BaseModel):
     name: str | None = None
     description: str | None = None
@@ -200,6 +210,7 @@ class SettingsIn(BaseModel):
     company_api_name: str | None = Field(default=None, max_length=100)
     company_api_template: str | None = Field(default=None, max_length=40)
     extra_instructions: str | None = Field(default=None, max_length=4000)
+    lead_config: LeadConfigIn | None = None
 
 
 class ConnectIn(BaseModel):
@@ -1869,6 +1880,8 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
             for item in await load_connections(session, request.app.state.settings, actor.customer_id)
         ],
         "extra_instructions": (config.extra_instructions if config else "") or "",
+        "lead_config": {"enabled": False, "connection": "", "method": "", "path": "", "body": "", **dict((config.lead_config if config else None) or {})},
+        "lead_presets": LEAD_PRESETS,
         "company_api_token_set": bool(
             config and config.secrets_enc and decrypt_secrets(request.app.state.settings, config.secrets_enc).get("company_api_token")
         ),
@@ -1933,6 +1946,12 @@ async def staff_settings_save(
         values["company_api_paths"] = [item.strip() for item in body.company_api_paths if item.strip()]
     if body.write_policy is not None:
         values["write_policy"] = body.write_policy.model_dump()
+    if body.lead_config is not None:
+        lead = body.lead_config.model_dump()
+        problem = check_lead_config(lead, await load_connections(session, request.app.state.settings, actor.customer_id))
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+        values["lead_config"] = {**lead, "method": lead["method"].strip().upper(), "path": lead["path"].strip(), "body": lead["body"].strip()}
     if body.company_api_write_paths is not None:
         values["company_api_write_paths"] = [item.model_dump(exclude_none=True) for item in body.company_api_write_paths]
     stored = await session.get(CustomerConfig, actor.customer_id)

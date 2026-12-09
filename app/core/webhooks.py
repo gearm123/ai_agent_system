@@ -32,6 +32,7 @@ EVENTS = (
     "change.applied",
     "change.reverted",
     "conversation.closed",
+    "lead.created",
 )
 TIMEOUT_SECONDS = 10
 BACKOFF = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=6))

@@ -323,6 +323,7 @@ Hebrew example: "הזמנה ORD-2401 בסטטוס נשלח. הסכום בהזמ�
         "get_open_invoices",
         "search_notes",
         "escalate_to_human",
+        "capture_lead",
     ],
 }
 
@@ -372,7 +373,7 @@ Output:
 - The direct answer, based on what the website says.
 - No internal tool names and no staff notes.
 """,
-    "tools": ["escalate_to_human"],
+    "tools": ["escalate_to_human", "capture_lead"],
     "data_sources": ["website"],
 }
 

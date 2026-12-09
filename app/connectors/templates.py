@@ -104,3 +104,19 @@ TEMPLATES: list[dict] = [
         },
     },
 ]
+
+
+# Lead push mappings, used when the chosen connection was made from this template and the Leads section has no
+# mapping of its own. Placeholders: {name} {email} {phone} {interest} {summary}. A value left empty is dropped.
+LEAD_PRESETS: dict[str, dict] = {
+    "hubspot": {
+        "method": "POST",
+        "path": "/crm/v3/objects/contacts",
+        "body": '{"properties": {"firstname": "{name}", "email": "{email}", "phone": "{phone}", "message": "{interest}: {summary}"}}',
+    },
+    "pipedrive": {
+        "method": "POST",
+        "path": "/api/v2/persons",
+        "body": '{"name": "{name}", "emails": [{"value": "{email}", "primary": true}], "phones": [{"value": "{phone}", "primary": true}]}',
+    },
+}
