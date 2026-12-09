@@ -4,6 +4,7 @@ import { api, Me } from "../api";
 import { useI18n } from "../i18n";
 import { STARTERS } from "./onboardingStarters";
 import { McpSection } from "./McpSection";
+import { WebhooksSection } from "./WebhooksSection";
 import { Handover } from "./SetupHandover";
 import { TelegramSection } from "./TelegramSection";
 import { WhatsAppSection } from "./WhatsAppSection";
@@ -81,7 +82,7 @@ export function Setup({ me }: { me: Me }) {
         {panel("overview", () => <PurposeCards company={company!} status={status} busy={purposes.busy} toggle={toggle} search={search} error={purposes.error} />)}
         {panel("company", () => <Basics key={id} company={company} check={check} onSaved={(row) => { setCompany(row); saved(); }} />)}
         {panel("website", () => <WebsiteSection {...section} websiteUrl={company!.website_url} />)}
-        {panel("admin", () => <><AdminSection {...section} /><McpSection {...section} /></>)}
+        {panel("admin", () => <><AdminSection {...section} /><McpSection {...section} /><WebhooksSection {...section} /></>)}
         {panel("internal", () => <InternalSection {...section} />)}
         {panel("telegram", () => <Group><TelegramSection key={version} {...section} /></Group>)}
         {panel("whatsapp", () => <Group><WhatsAppSection key={version} {...section} chooser /></Group>)}

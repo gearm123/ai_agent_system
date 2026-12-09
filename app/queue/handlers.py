@@ -23,7 +23,7 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import BACKUP_DATABASE, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
+from app.queue.jobs import BACKUP_DATABASE, DELIVER_WEBHOOK, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
 from app.security.crypto import decrypt_text
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,12 @@ class WorkerContext:
 async def handle_backup(session: AsyncSession, _payload: dict, ctx: WorkerContext) -> None:
     if not await run_backup(session, ctx.settings):
         raise RuntimeError("Database backup did not run.")
+
+
+async def handle_webhook(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.core.webhooks import deliver
+
+    await deliver(session, ctx.settings, payload["delivery_id"])
 
 
 async def handle_signin_email(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
@@ -349,6 +355,7 @@ async def _open_conversation(session: AsyncSession, reminder: Reminder) -> Conve
 
 HANDLERS = {
     BACKUP_DATABASE: handle_backup,
+    DELIVER_WEBHOOK: handle_webhook,
     SIGNIN_EMAIL: handle_signin_email,
     "execute_approval": handle_execute_approval,
     "notify": handle_notify,

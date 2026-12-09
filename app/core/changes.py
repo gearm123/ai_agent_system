@@ -252,11 +252,24 @@ async def record_change(
             async with ctx.session.begin_nested():  # a failure must not undo the rest of the run
                 ctx.session.add(row)
         await ctx.session.commit()
+        await _emit_change(ctx.session, row, "change.applied")
         return row.id
     except Exception:
         logger.error("Could not record a change for tool %s after it ran", tool, exc_info=True)
         await warn_chat(ctx, f"Warning: {tool} ran, but the change could not be recorded in the change history. It may not be possible to review or undo it.")
         return None
+
+
+async def _emit_change(session, row: ChangeRecord, event: str) -> None:
+    from app.core.webhooks import emit
+
+    await emit(session, row.company_id, event, {
+        "change_id": row.id,
+        "tool": row.tool,
+        "status": row.status,
+        "conversation_id": row.conversation_id,
+        "link": "/app/admin/changes",
+    })
 
 
 def _short(value: Any) -> str:
@@ -537,6 +550,8 @@ async def decide_changes(
         outcome, note = ("accepted", "") if accept else await revert_change(settings, company, row)
         row.status = _STATUS.get(outcome, row.status)
         unfinished = unfinished or outcome == "failed"
+        if outcome == "reverted":
+            await _emit_change(session, row, "change.reverted")
         items[change_id].update(outcome=outcome, note=note)
         lines.append(_decision_line(row, outcome, note, company))
         content["items"] = [dict(item) for item in items.values()]  # copies, so the change is saved

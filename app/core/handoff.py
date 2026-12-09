@@ -158,6 +158,14 @@ async def pass_to_team(
         settings,
         conversation,
     )
+    from app.core.webhooks import emit
+
+    await emit(session, conversation.customer_id, "handoff.requested", {
+        "conversation_id": conversation.id,
+        "channel": conversation.channel,
+        "reason": conversation.escalation_reason or "",
+        "link": f"/app/inbox?conversation={conversation.id}",
+    })
 
 
 async def notify_waiting_staff(

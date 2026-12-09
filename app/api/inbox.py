@@ -178,6 +178,13 @@ async def close_conversation(
     _settle(conversation)
     conversation.handled_by = "closed"
     await record_event(session, conversation, "Closed by the team.")
+    from app.core.webhooks import emit
+
+    await emit(session, conversation.customer_id, "conversation.closed", {
+        "conversation_id": conversation.id,
+        "channel": conversation.channel,
+        "link": f"/app/inbox?conversation={conversation.id}",
+    })
     await session.refresh(conversation)
     return ConversationOut.model_validate(conversation, from_attributes=True)
 

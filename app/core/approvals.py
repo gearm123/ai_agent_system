@@ -135,7 +135,22 @@ async def queue_approval(
         customer_id=customer_id,
         conversation_id=user_conversation_id(approval),
     )
+    await _emit_approval(session, approval, "approval.requested")
     return approval
+
+
+async def _emit_approval(session: AsyncSession, approval: Approval, event: str) -> None:
+    from app.core.webhooks import emit
+
+    data = {
+        "approval_id": approval.id,
+        "action": approval.action,
+        "summary": approval.summary,
+        "status": approval.status,
+        "conversation_id": user_conversation_id(approval),
+        "link": f"/app/approvals/{approval.id}",
+    }
+    await emit(session, approval.customer_id, event, data)
 
 
 def approval_line(approval: Approval) -> dict[str, str]:
@@ -333,6 +348,7 @@ async def execute_approval(
             approval.result = {"error": str(exc)}
             await session.commit()
             await session.refresh(approval)
+            await _emit_approval(session, approval, "approval.decided")
             return approval
         args = with_static_body(plan, args)
     try:
@@ -357,6 +373,7 @@ async def execute_approval(
                 session, run_id=approval.run_id or "", conversation_id=user_conversation_id(approval), only=[change]
             )
     await session.refresh(approval)
+    await _emit_approval(session, approval, "approval.decided")
     return approval
 
 
@@ -382,4 +399,5 @@ async def reject_approval(
     await enqueue_follow_up(session, approval)
     await session.commit()
     await session.refresh(approval)
+    await _emit_approval(session, approval, "approval.decided")
     return approval
