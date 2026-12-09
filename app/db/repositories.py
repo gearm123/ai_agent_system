@@ -152,9 +152,9 @@ async def save_customer(
     customer = await session.get(Customer, customer_id)
     if customer is None:
         from app.config import get_settings
-        from app.core.usage_limit import default_limit
+        from app.core.usage_limit import default_limit, default_model
 
-        customer = Customer(id=customer_id, name=name.strip(), monthly_limit_ils=default_limit(get_settings()))
+        customer = Customer(id=customer_id, name=name.strip(), monthly_limit_ils=default_limit(get_settings()), ai_model=default_model(get_settings()))
         session.add(customer)
         await session.flush()
     else:

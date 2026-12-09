@@ -81,6 +81,14 @@ def clean_limit(value: float | None) -> float | None:
     return None if value is None or value <= 0 else round(float(value), 2)
 
 
+def default_model(settings: Settings) -> str:
+    """The model a new company starts with. An unpriced one in the env falls back to the standard."""
+    from app.core.run_log import DEFAULT_MODEL, SELECTABLE_MODELS
+
+    name = (settings.default_company_model or "").strip()
+    return name if name in SELECTABLE_MODELS else DEFAULT_MODEL
+
+
 def default_limit(settings: Settings) -> float | None:
     return clean_limit(settings.default_monthly_limit_ils)
 

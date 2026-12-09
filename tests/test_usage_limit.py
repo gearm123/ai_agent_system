@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.core import usage_limit
-from app.core.run_log import PRICE_SCHEDULE, call_cost, price_for, scheduled_price
+from app.core.run_log import PRICE_SCHEDULE, SELECTABLE_MODELS, call_cost, price_for, scheduled_price
 from app.core.runner import run_agent
 from app.db.models import AgentRun, Conversation, Customer, GeminiCall, Notification, User
 from app.db.repositories import create_conversation, create_run, save_customer
@@ -78,7 +78,7 @@ async def test_a_new_company_gets_the_default_and_the_env_override_works(session
     get_settings.cache_clear()
     try:
         first = await save_customer(session, customer_id="one", name="One", agents=[], sources=[])
-        assert first.monthly_limit_ils == 25
+        assert first.monthly_limit_ils == 30
         monkeypatch.setenv("DEFAULT_MONTHLY_LIMIT_ILS", "125")
         get_settings.cache_clear()
         second = await save_customer(session, customer_id="two", name="Two", agents=[], sources=[])
@@ -88,7 +88,7 @@ async def test_a_new_company_gets_the_default_and_the_env_override_works(session
         third = await save_customer(session, customer_id="three", name="Three", agents=[], sources=[])
         assert third.monthly_limit_ils is None
         await save_customer(session, customer_id="one", name="One renamed", agents=[], sources=[])
-        assert (await session.get(Customer, "one")).monthly_limit_ils == 25  # saving again keeps the company's own value
+        assert (await session.get(Customer, "one")).monthly_limit_ils == 30  # saving again keeps the company's own value
     finally:
         get_settings.cache_clear()
 
@@ -253,3 +253,94 @@ async def test_prices_change_on_new_year_and_can_be_overridden(session, monkeypa
     finally:
         monkeypatch.delenv("MODEL_PRICES_JSON")
         get_settings.cache_clear()
+
+
+async def test_the_30_shekel_default_and_the_default_model_for_a_new_company(session, monkeypatch):
+    monkeypatch.delenv("DEFAULT_MONTHLY_LIMIT_ILS", raising=False)
+    monkeypatch.delenv("DEFAULT_COMPANY_MODEL", raising=False)
+    get_settings.cache_clear()
+    try:
+        row = await save_customer(session, customer_id="fresh", name="Fresh", agents=[], sources=[])
+        assert row.monthly_limit_ils == 30 and row.ai_model == "gemini-2.5-flash"
+        monkeypatch.setenv("DEFAULT_COMPANY_MODEL", "gemini-3.8-flash")
+        get_settings.cache_clear()
+        assert (await save_customer(session, customer_id="b", name="B", agents=[], sources=[])).ai_model == "gemini-3.8-flash"
+        monkeypatch.setenv("DEFAULT_COMPANY_MODEL", "made-up-model")  # no price, so never used
+        get_settings.cache_clear()
+        assert (await save_customer(session, customer_id="c", name="C", agents=[], sources=[])).ai_model == "gemini-2.5-flash"
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_only_priced_models_are_selectable():
+    assert SELECTABLE_MODELS == ("gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-carbon", "gemini-3.1-pro-preview")
+    assert all(scheduled_price(name) is not None for name in SELECTABLE_MODELS)
+    assert scheduled_price("gemini-3.1-pro-preview") == (2.00, 0.20, 12.00)
+    assert scheduled_price("gemini-4-carbon") == (4.00, 0.20, 20.00)
+
+
+async def test_the_price_of_gemini_3_8_flash_changes_on_new_year():
+    assert scheduled_price("gemini-3.8-flash", datetime(2026, 12, 31, 21, 59, tzinfo=timezone.utc)) == (0.75, 0.075, 3.75)
+    assert scheduled_price("gemini-3.8-flash", datetime(2026, 12, 31, 22, 0, tzinfo=timezone.utc)) == (1.50, 0.15, 7.50)
+
+
+async def run_model(session, agent, user_id="dana"):
+    gemini = FakeGemini([text_response("ok")])
+    from app.core.registry import Registry
+
+    result = await run_agent(
+        session=session, agent=agent, settings=SETTINGS, registry=Registry(), gemini=gemini, agents={},
+        conversation_id=None, customer_id="acme", user_id=user_id, message="hi", task=None, context=None, trigger="chat",
+    )
+    return gemini.calls[0]["model"], result
+
+
+async def test_a_company_model_applies_to_every_agent_from_the_next_run(session):
+    from dataclasses import replace
+
+    row = await company(session, limit=None)
+    assert row.ai_model == "gemini-2.5-flash"  # an existing company runs as before
+    assert (await run_model(session, replace(agent_with(), model="gemini-3.1-pro-preview")))[0] == "gemini-2.5-flash"
+    row.ai_model = "gemini-3.8-flash"
+    await session.commit()
+    for name in ("office-assistant", "website-assistant", "admin-assistant"):
+        assert (await run_model(session, replace(agent_with(), name=name, model="gemini-2.5-flash")))[0] == "gemini-3.8-flash"
+    row.ai_model = "not-a-priced-model"  # never reaches a run
+    await session.commit()
+    assert (await run_model(session, replace(agent_with(), model="gemini-2.5-flash")))[0] == "gemini-2.5-flash"
+
+
+async def test_dating_coach_keeps_its_own_model(session):
+    from dataclasses import replace
+
+    row = await company(session, limit=None)
+    row.ai_model = "gemini-3.8-flash"
+    await session.commit()
+    coach = replace(agent_with(), name="dating-coach", model="gemini-4-carbon")
+    assert (await run_model(session, coach))[0] == SETTINGS.dating_coach_model
+
+
+async def test_helper_calls_keep_their_models():
+    settings = make_settings()
+    assert (settings.gemini_expansion_model, settings.gemini_summary_model, settings.gemini_folder_model) == ("gemini-3.5-flash-lite",) * 3
+    assert settings.gemini_extract_model == settings.gemini_file_model == "gemini-2.5-flash"
+    assert settings.gemini_embedding_model == "gemini-embedding-001"
+
+
+async def test_usage_uses_the_price_of_the_model_the_run_used(session):
+    from dataclasses import replace
+
+    row = await company(session, limit=100)
+    costs = {}
+    for model in ("gemini-2.5-flash", "gemini-4-carbon"):
+        row.ai_model = model
+        await session.commit()
+        _, result = await run_model(session, agent_with())
+        call = (await session.execute(select(GeminiCall).where(GeminiCall.run_id == result.run_id))).scalars().one()
+        assert call.model == model
+        costs[model] = call.cost
+    assert costs["gemini-2.5-flash"] == pytest.approx((5 * 0.30 + 3 * 2.50) / 1e6)
+    assert costs["gemini-4-carbon"] == pytest.approx((5 * 4.00 + 3 * 20.00) / 1e6)
+    assert costs["gemini-4-carbon"] > costs["gemini-2.5-flash"]
+    usage = await usage_limit.current_usage(session, SETTINGS, row)
+    assert usage.usage_usd == pytest.approx(sum(costs.values()))

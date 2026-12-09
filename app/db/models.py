@@ -58,6 +58,7 @@ class Customer(Base):
     monthly_limit_ils: Mapped[float | None] = mapped_column(Float, nullable=True)  # null: no AI usage limit
     topup_ils: Mapped[float | None] = mapped_column(Float, nullable=True)  # added to the limit in topup_month only
     topup_month: Mapped[str | None] = mapped_column(String(7), nullable=True)  # "2027-01"
+    ai_model: Mapped[str] = mapped_column(String(80), default="gemini-2.5-flash", server_default="gemini-2.5-flash")
     usage_alerts: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"month": "2027-01", "levels": [60, 90]}
 
 

@@ -33,11 +33,19 @@ from app.db.models import (
 # A call is priced by the date it started, so a later change leaves earlier costs as they were.
 PRICE_SCHEDULE: dict[str, list[tuple[str, float, float, float]]] = {
     "gemini-2.5-flash": [("2000-01-01", 0.30, 0.03, 2.50)],
+    "gemini-3.8-flash": [
+        ("2000-01-01", 0.75, 0.075, 3.75),
+        ("2027-01-01", 1.50, 0.15, 7.50),
+    ],
+    "gemini-3.1-pro-preview": [("2000-01-01", 2.00, 0.20, 12.00)],  # prompts up to 200K tokens
     "gemini-2.5-flash-lite": [("2000-01-01", 0.10, 0.01, 0.40)],
     "gemini-3.5-flash-lite": [("2000-01-01", 0.30, 0.03, 2.50)],
     "gemini-4-carbon": [("2000-01-01", 4.00, 0.20, 20.00)],
     "gemini-embedding-001": [("2000-01-01", 0.15, 0.015, 0.0)],
 }
+# The only models a company can choose for its agents. Each must have a price above.
+SELECTABLE_MODELS = ("gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-carbon", "gemini-3.1-pro-preview")
+DEFAULT_MODEL = "gemini-2.5-flash"
 PRICE_ZONE = ZoneInfo("Asia/Jerusalem")
 
 
@@ -59,6 +67,15 @@ def _override(model: str) -> tuple[float, float, float] | None:
         return incoming, float(row.get("cached", incoming / 10)), float(row["output"])
     except (ValueError, KeyError, TypeError):
         return None
+
+
+def model_choices() -> list[dict]:
+    """The selectable models with today's price per million tokens."""
+    rows = []
+    for name in SELECTABLE_MODELS:
+        incoming, cached, outgoing = scheduled_price(name) or (0.0, 0.0, 0.0)
+        rows.append({"id": name, "input": incoming, "cached": cached, "output": outgoing})
+    return rows
 
 
 def scheduled_price(model: str, at: datetime | None = None) -> tuple[float, float, float] | None:

@@ -68,8 +68,8 @@ async def test_a_run_records_each_call_the_tool_and_the_extra_call(session):
     assert [call.call_number for call in calls] == [1, 2, 3]
     assert all(call.compacted_history == "" for call in calls)
     assert calls[0].response_kind == "text"
-    assert calls[0].model == "gemini-2.5-flash-lite"
-    assert costs_by_model(calls)[0]["model"] == "gemini-2.5-flash-lite"
+    assert calls[0].model == "gemini-2.5-flash"  # the company's model, not the agent's
+    assert costs_by_model(calls)[0]["model"] == "gemini-2.5-flash"
     assert costs_by_model(calls)[0]["cost"] is not None
     assert calls[1].trigger == "announced_action"
     assert calls[1].system_note == "You said you would do search the Drive again. Do it now, or give your final answer."

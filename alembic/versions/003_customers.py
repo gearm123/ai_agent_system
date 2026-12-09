@@ -13,12 +13,15 @@ from alembic import op
 from sqlalchemy import insert
 
 from app.agents.loader import agent_table_rows
-from app.db.models import Customer, CustomerAgent
+from app.db.models import CustomerAgent
 
 revision: str = "003_customers"
 down_revision: Union[str, None] = "002_agents"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
+
+# The table as this migration made it, so columns added by later migrations are not inserted.
+_CUSTOMERS = sa.table("customers", sa.column("id"), sa.column("name"), sa.column("created_at"))
 
 _OWNED = ("conversations", "agent_runs", "memory_notes", "approvals", "reminders")
 
@@ -40,7 +43,7 @@ def upgrade() -> None:
     )
     bind = op.get_bind()
     bind.execute(
-        insert(Customer.__table__).values(id="local", name="Local", created_at=datetime.now(timezone.utc))
+        insert(_CUSTOMERS).values(id="local", name="Local", created_at=datetime.now(timezone.utc))
     )
     bind.execute(
         insert(CustomerAgent.__table__),

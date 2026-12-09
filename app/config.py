@@ -54,7 +54,8 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 768
     semantic_search_enabled: bool = True
     dating_coach_model: str = "gemini-4-carbon"
-    default_monthly_limit_ils: float = 25  # the AI usage limit a new company starts with; 0 or less means none
+    default_company_model: str = "gemini-2.5-flash"  # the model a new company's agents use
+    default_monthly_limit_ils: float = 30  # the AI usage limit a new company starts with; 0 or less means none
     ils_per_usd: float = 3.7  # converts the tracked USD cost to shekels
     model_prices_json: str = ""  # optional price overrides: {"model": {"input": 1, "cached": 0.1, "output": 5}} per million tokens
     database_url: str = "sqlite+aiosqlite:///./bot_system.db"
@@ -154,7 +155,7 @@ class Settings(BaseSettings):
     @field_validator("default_monthly_limit_ils", mode="before")
     @classmethod
     def _blank_default_limit(cls, value: object) -> object:
-        return 25 if value is None or str(value).strip() == "" else value
+        return 30 if value is None or str(value).strip() == "" else value
 
     @field_validator("ils_per_usd", mode="before")
     @classmethod

@@ -31,6 +31,7 @@ from app.core.context_builder import (
     section_sizes,
 )
 from app.core.run_log import (
+    SELECTABLE_MODELS,
     logged_tokens,
     next_call_number,
     record_event,
@@ -63,7 +64,7 @@ from app.tools.company_api import connection_spec
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
-from app.db.models import AgentRun, Conversation, CustomerConfig, CustomerSource, User, utcnow
+from app.db.models import AgentRun, Conversation, Customer, CustomerConfig, CustomerSource, User, utcnow
 from app.db.repositories import (
     add_message,
     create_conversation,
@@ -175,6 +176,10 @@ async def run_agent(
         raise ValueError("A message or task is required.")
     if agent.name == "dating-coach" and settings.dating_coach_model.strip():
         agent = replace(agent, model=settings.dating_coach_model.strip())
+    elif agent.name != "dating-coach":  # the company's model, read once here so a change applies from the next run
+        owner = await session.get(Customer, customer_id)
+        if owner is not None and owner.ai_model in SELECTABLE_MODELS:
+            agent = replace(agent, model=owner.ai_model)
     if trigger == "delegation":
         agent = replace(agent, tools=[name for name in agent.tools if name != "delegate_to_agent"])
 

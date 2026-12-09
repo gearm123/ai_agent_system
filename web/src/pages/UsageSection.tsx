@@ -5,6 +5,34 @@ import { block, Company, muted, send, useAction } from "./setupShared";
 
 const num = (text: string) => (text.trim() === "" ? null : Number(text));
 
+/** Platform admins only: the one model all of this company's agents use. */
+export function ModelSection({ company, check, onSaved }: { company: Company; check: () => Promise<void>; onSaved: (row: Company) => void }) {
+  const { t } = useI18n();
+  const [model, setModel] = useState(company.model || "");
+  const action = useAction();
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    action.submit(async () => {
+      await check();
+      onSaved(await send<Company>(`/staff/onboarding/${company.company_id}/model`, "PUT", { model }));
+    });
+  }
+  return (
+    <section className="card">
+      <h4>{t("mdTitle")}</h4>
+      <small style={muted}>{t("mdHelp")}</small>
+      <form onSubmit={submit}>
+        <label style={block}>{t("mdModel")}
+          <select dir="ltr" value={model} onChange={(event) => setModel(event.target.value)}>
+            {(company.models || []).map((item) => <option key={item.id} value={item.id}>{`${item.id} — $${item.input} / $${item.output} ${t("mdPer")}`}</option>)}
+          </select>
+        </label>
+        <Button type="submit" busy={action.busy}>{t("mdSave")}</Button>
+      </form>
+    </section>
+  );
+}
+
 /** Platform admins only: this company's monthly AI usage limit, this month's top-up, and how much is used. */
 export function UsageSection({ company, check, onSaved }: { company: Company; check: () => Promise<void>; onSaved: (row: Company) => void }) {
   const { t } = useI18n();

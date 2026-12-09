@@ -19,6 +19,7 @@ from app.connectors.api_connections import load_connections
 from app.api.connect_link import link_state, set_link
 from app.config import get_settings
 from app.core import usage_limit
+from app.core.run_log import SELECTABLE_MODELS, model_choices
 from app.core.monitoring import company_monitoring, empty
 from app.db.models import (
     Customer,
@@ -168,6 +169,8 @@ async def _state(session: AsyncSession, company_id: str) -> dict:
         "microsoft_connected_at": microsoft.updated_at.isoformat() if microsoft_connected else "",
         "uploads": await count(UploadedItem, UploadedItem.customer_id),
         "users": await count(User, User.customer_id),
+        "model": company.ai_model,
+        "models": model_choices(),
         "usage": (await usage_limit.current_usage(session, get_settings(), company)).as_dict(),
     }
 
@@ -228,6 +231,24 @@ async def save_basics(
     company, config = await _company(session, company_id)
     _named(body)
     _apply_basics(company, config, body)
+    await session.commit()
+    return await _state(session, company_id)
+
+
+class ModelIn(BaseModel):
+    model: str = Field(max_length=80)
+
+
+@router.put("/{company_id}/model")
+async def save_model(
+    company_id: str, body: ModelIn, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """The model all of the company's agents use, from the next run. Only priced, selectable models."""
+    _platform_admin(request)
+    company, _config = await _company(session, company_id)
+    if body.model not in SELECTABLE_MODELS:
+        raise HTTPException(status_code=400, detail="Choose one of the listed models.")
+    company.ai_model = body.model
     await session.commit()
     return await _state(session, company_id)
 
