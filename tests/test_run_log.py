@@ -101,7 +101,7 @@ async def test_a_run_records_each_call_the_tool_and_the_extra_call(session):
     assert any(event.kind == "final_reply" and event.detail["source"] == "gemini" for event in events)
     price = await session.get(ModelPrice, "gemini-2.5-flash")
     assert price is not None
-    assert price.input_per_million == 0.75
+    assert price.input_per_million == 0.30
     lite = await session.get(ModelPrice, "gemini-2.5-flash-lite")
     assert lite is not None and lite.input_per_million == 0.10 and lite.output_per_million == 0.40
     embedding = await session.get(ModelPrice, "gemini-embedding-001")

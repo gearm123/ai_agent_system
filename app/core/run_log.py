@@ -32,10 +32,7 @@ from app.db.models import (
 # Embeddings bill input only. Output is not charged. Cached input is not published, so it follows the tenth-of-input ratio.
 # A call is priced by the date it started, so a later change leaves earlier costs as they were.
 PRICE_SCHEDULE: dict[str, list[tuple[str, float, float, float]]] = {
-    "gemini-2.5-flash": [
-        ("2000-01-01", 0.75, 0.075, 3.75),
-        ("2027-01-01", 1.50, 0.15, 7.50),
-    ],
+    "gemini-2.5-flash": [("2000-01-01", 0.30, 0.03, 2.50)],
     "gemini-2.5-flash-lite": [("2000-01-01", 0.10, 0.01, 0.40)],
     "gemini-3.5-flash-lite": [("2000-01-01", 0.30, 0.03, 2.50)],
     "gemini-4-carbon": [("2000-01-01", 4.00, 0.20, 20.00)],

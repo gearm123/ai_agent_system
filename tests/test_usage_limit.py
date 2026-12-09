@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.core import usage_limit
-from app.core.run_log import call_cost, price_for, scheduled_price
+from app.core.run_log import PRICE_SCHEDULE, call_cost, price_for, scheduled_price
 from app.core.runner import run_agent
 from app.db.models import AgentRun, Conversation, Customer, GeminiCall, Notification, User
 from app.db.repositories import create_conversation, create_run, save_customer
@@ -78,7 +78,7 @@ async def test_a_new_company_gets_the_default_and_the_env_override_works(session
     get_settings.cache_clear()
     try:
         first = await save_customer(session, customer_id="one", name="One", agents=[], sources=[])
-        assert first.monthly_limit_ils == 80
+        assert first.monthly_limit_ils == 25
         monkeypatch.setenv("DEFAULT_MONTHLY_LIMIT_ILS", "125")
         get_settings.cache_clear()
         second = await save_customer(session, customer_id="two", name="Two", agents=[], sources=[])
@@ -88,7 +88,7 @@ async def test_a_new_company_gets_the_default_and_the_env_override_works(session
         third = await save_customer(session, customer_id="three", name="Three", agents=[], sources=[])
         assert third.monthly_limit_ils is None
         await save_customer(session, customer_id="one", name="One renamed", agents=[], sources=[])
-        assert (await session.get(Customer, "one")).monthly_limit_ils == 80  # saving again keeps the company's own value
+        assert (await session.get(Customer, "one")).monthly_limit_ils == 25  # saving again keeps the company's own value
     finally:
         get_settings.cache_clear()
 
@@ -238,11 +238,13 @@ async def test_a_new_month_starts_from_zero_and_warns_again(session):
 async def test_prices_change_on_new_year_and_can_be_overridden(session, monkeypatch):
     before = datetime(2026, 12, 31, 21, 59, tzinfo=timezone.utc)  # 23:59 in Jerusalem
     after = datetime(2026, 12, 31, 22, 0, tzinfo=timezone.utc)  # midnight in Jerusalem
-    assert scheduled_price("gemini-2.5-flash", before) == (0.75, 0.075, 3.75)
-    assert scheduled_price("gemini-2.5-flash", after) == (1.50, 0.15, 7.50)
+    monkeypatch.setitem(PRICE_SCHEDULE, "test-model", [("2000-01-01", 0.75, 0.075, 3.75), ("2027-01-01", 1.50, 0.15, 7.50)])
+    assert scheduled_price("gemini-2.5-flash", before) == scheduled_price("gemini-2.5-flash", after) == (0.30, 0.03, 2.50)
+    assert scheduled_price("test-model", before) == (0.75, 0.075, 3.75)
+    assert scheduled_price("test-model", after) == (1.50, 0.15, 7.50)
     tokens = {"input": 1_000_000, "output": 1_000_000, "thinking": 0, "cached": 0}
-    assert call_cost(tokens, await price_for(session, "gemini-2.5-flash", before)) == pytest.approx(4.50)
-    assert call_cost(tokens, await price_for(session, "gemini-2.5-flash", after)) == pytest.approx(9.00)
+    assert call_cost(tokens, await price_for(session, "test-model", before)) == pytest.approx(4.50)
+    assert call_cost(tokens, await price_for(session, "test-model", after)) == pytest.approx(9.00)
     assert scheduled_price("gemini-2.5-flash-lite", after) == (0.10, 0.01, 0.40)
     monkeypatch.setenv("MODEL_PRICES_JSON", '{"gemini-2.5-flash": {"input": 2, "output": 10}}')
     get_settings.cache_clear()
