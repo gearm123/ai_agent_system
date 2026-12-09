@@ -181,7 +181,7 @@ def _spec(
 ) -> ToolSpec:
     url, headers, real_name = server.url, auth_headers(settings, server), tool["name"]
     oauth = (sessions, settings, server.id) if server.auth_type == "oauth" else None
-    max_chars = max(500, settings.tool_result_max_chars - 300)
+    max_chars = 500_000  # a safety cap only: the result shaper fits it to the model
 
     async def call(ctx: ToolContext, /, **arguments: Any) -> dict[str, Any]:
         sent = dict(headers)

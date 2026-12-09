@@ -30,6 +30,7 @@ from app.core.context_builder import (
     load_notes,
     section_sizes,
 )
+from app.core.result_shaper import shape_result, shaping_kind
 from app.core.run_log import (
     SELECTABLE_MODELS,
     logged_tokens,
@@ -915,6 +916,9 @@ async def run_agent(
                                     "approval_ids": list(result.get("approval_ids") or []),
                                 }
                             )
+                        shown, sent_chars, truncated_for_model = _for_model(
+                            call_name, clean_args, registry.get(call_name), result, settings, sent_chars, truncated_for_model
+                        )
                         remember_ids(seen_ids, result)
                         _remember_read(coverage, call_name, clean_args, result)
                         steps.append(
@@ -933,7 +937,7 @@ async def run_agent(
                             content={
                                 "id": call.content.get("id"),
                                 "name": call.content.get("name"),
-                                "result": result,
+                                "result": shown,
                                 "duration_ms": duration_ms,
                             },
                         )
@@ -1366,13 +1370,36 @@ async def _execute_call(
             await abandon_change(ctx, change_id)
         if plan is not None and "error" not in result:
             await record_change(ctx, name, clean, result, plan, change_id)
-        prepared = _prepare_result(result, ceiling)
+        # A shaped tool is cut when its response is saved for the model, so here it is only redacted.
+        prepared = _redact(result) if shaping_kind(name, clean, spec.external) else _prepare_result(result, ceiling)
         if plan is not None and "error" not in result:
             # The record alone reads like a request that is still open, so say that it ran.
             prepared = {**prepared, "write_status": WRITE_DONE}
         outcome = packed(prepared, None, clean, result)
     await flush_connection_events(ctx.session, ctx.settings)
     return outcome
+
+
+def _for_model(
+    name: str, args: dict, spec: Any, result: dict, settings: Settings, sent_chars: int, truncated: bool
+) -> tuple[dict, int, bool]:
+    """The copy of a tool result that goes into the model's context, with its size and whether it was cut."""
+    kind = shaping_kind(name, args, bool(spec and spec.external))
+    if kind is None:
+        return result, sent_chars, truncated
+    max_chars = settings.tool_result_max_chars
+    if name == "search_items_gmail" or name == "list_items_gmail":
+        if args.get("date_from") or args.get("date_to"):  # a date range is asked for to get everything in it
+            max_chars *= 3
+    shown, cut = shape_result(
+        result,
+        kind=kind,
+        args=args,
+        max_chars=max_chars,
+        max_items=settings.tool_result_max_items,
+        max_string=settings.tool_result_max_string,
+    )
+    return shown, len(json.dumps(shown, ensure_ascii=False, default=str)), truncated or cut
 
 
 _ACTION = re.compile(

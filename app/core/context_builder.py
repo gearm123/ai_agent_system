@@ -25,6 +25,7 @@ def shared_rules(*, knowledge: bool) -> str:
         "- For comparisons, reviews or questions about what a file contains, read the whole file. "
         "Never state that something is absent from a file you haven't fully read. "
         "Zero matches from find_in_item are not a full read.\n"
+        "- Prefer filters, search and narrow queries over listing everything, and page only when needed.\n"
         "- If one search method returns nothing or is unavailable, try another before answering, "
         "including English and Hebrew terms, and say where you looked.\n"
         "- For personal documents or numbers (policies, contracts, IDs), search both Drive and Gmail.\n"

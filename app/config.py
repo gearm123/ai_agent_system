@@ -130,7 +130,9 @@ class Settings(BaseSettings):
     meta_login_config_id: str = ""  # optional: a Facebook Login for Business configuration, sent instead of the scopes
     max_agent_steps: int = 8
     history_message_limit: int = 40
-    tool_result_max_chars: int = 15000
+    tool_result_max_chars: int = 12000
+    tool_result_max_items: int = 50  # the longest list the model is shown from a company, connected or source tool
+    tool_result_max_string: int = 1000  # the longest single text value in those results
     full_read_max_chars: int = 80000
     input_token_budget: int = 150000
     memory_note_limit: int = 30

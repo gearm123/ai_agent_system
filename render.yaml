@@ -78,7 +78,11 @@ envVarGroups:
       - key: HISTORY_MESSAGE_LIMIT
         value: "40"
       - key: TOOL_RESULT_MAX_CHARS
-        value: "15000"
+        value: "12000"
+      - key: TOOL_RESULT_MAX_ITEMS
+        value: "50"
+      - key: TOOL_RESULT_MAX_STRING
+        value: "1000"
 
 services:
   - type: web
