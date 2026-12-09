@@ -8,13 +8,13 @@ import asyncio
 import json
 from types import SimpleNamespace
 from urllib.parse import parse_qs
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -620,6 +620,57 @@ async def _may_decide(session: AsyncSession, actor, user: User, conversation_id:
     await _readable(session, actor, conversation_id)
 
 
+_CLAIM_MINUTES = 10  # a decision older than this was cut off, and may be taken again
+
+
+async def decide_message(
+    session: AsyncSession, settings, actor, user: User, message_id: str, *, accept: bool, pane=None
+) -> dict:
+    """Accept or reject one changes message, from the staff app or Slack."""
+    async with _changes_lock:  # one decision at a time, so nothing is reverted twice
+        message = await session.get(Message, message_id, populate_existing=True)
+        if message is None or message.type != "changes":
+            raise HTTPException(status_code=404, detail="Changes not found.")
+        await _may_decide(session, actor, user, message.conversation_id)
+        # The lock is per process, and Slack decisions run in the worker, so the message is also claimed.
+        claimed = await session.execute(
+            update(Message)
+            .where(
+                Message.id == message_id,
+                or_(Message.deciding_at.is_(None), Message.deciding_at < utcnow() - timedelta(minutes=_CLAIM_MINUTES)),
+            )
+            .values(deciding_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        await session.commit()
+        if claimed.rowcount != 1:
+            raise HTTPException(status_code=409, detail="These changes were already decided.")
+        try:
+            message = await session.get(Message, message_id, populate_existing=True)
+            if (message.content or {}).get("decision"):
+                raise HTTPException(status_code=409, detail="These changes were already decided.")
+            company = await load_company(session, settings, actor.customer_id)
+            bound = overlay(settings, company)
+            token = current_company.set(company)
+            pane_ctx = SimpleNamespace(session=session, conversation_id=message.conversation_id, run_id="", pane=pane)
+            try:
+                return await decide_changes(
+                    session, message=message, company=company, settings=bound,
+                    accept=accept, user_id=actor.user_id, pane_ctx=pane_ctx,
+                )
+            finally:
+                current_company.reset(token)
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.execute(
+                update(Message).where(Message.id == message_id).values(deciding_at=None)
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+
+
 @router.post("/staff/changes/{message_id}/{verdict}")
 async def staff_decide_changes(
     message_id: str,
@@ -631,25 +682,10 @@ async def staff_decide_changes(
     actor, user = await _ready(request, session, "chat")
     if request.state.staff_session is None:
         raise HTTPException(status_code=403, detail="Sign in to the staff app to do this.")
-    async with _changes_lock:  # one decision at a time, so nothing is reverted twice
-        message = await session.get(Message, message_id, populate_existing=True)
-        if message is None or message.type != "changes":
-            raise HTTPException(status_code=404, detail="Changes not found.")
-        await _may_decide(session, actor, user, message.conversation_id)
-        if (message.content or {}).get("decision"):
-            raise HTTPException(status_code=409, detail="These changes were already decided.")
-        company = await load_company(session, request.app.state.settings, actor.customer_id)
-        bound = overlay(request.app.state.settings, company)
-        token = current_company.set(company)
-        pane = client_actions.pane_from(request, body.client if body else None)
-        pane_ctx = SimpleNamespace(session=session, conversation_id=message.conversation_id, run_id="", pane=pane)
-        try:
-            content = await decide_changes(
-                session, message=message, company=company, settings=bound,
-                accept=verdict == "accept", user_id=actor.user_id, pane_ctx=pane_ctx,
-            )
-        finally:
-            current_company.reset(token)
+    pane = client_actions.pane_from(request, body.client if body else None)
+    content = await decide_message(
+        session, request.app.state.settings, actor, user, message_id, accept=verdict == "accept", pane=pane
+    )
     return {"id": message_id, "content": content}
 
 
@@ -770,7 +806,7 @@ async def staff_approval(
     return _approval_out(row)
 
 
-async def _pending(session: AsyncSession, actor, approval_id: str) -> Approval:
+async def pending_approval(session: AsyncSession, actor, approval_id: str) -> Approval:
     row = await session.get(Approval, approval_id)
     if row is None or row.customer_id != actor.customer_id:
         raise HTTPException(status_code=404, detail="Approval not found.")
@@ -779,18 +815,25 @@ async def _pending(session: AsyncSession, actor, approval_id: str) -> Approval:
     return row
 
 
-@router.post("/staff/approvals/{approval_id}/approve")
-async def staff_approve(
-    approval_id: str,
-    body: ApprovalEdit,
-    request: Request,
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    actor, _user = await _ready(request, session, "approvals")
-    row = await _pending(session, actor, approval_id)
+async def _claim(session: AsyncSession, row: Approval, status: str) -> None:
+    """Take a pending approval, so two decisions at the same moment cannot both act. The caller commits."""
+    taken = await session.execute(
+        update(Approval)
+        .where(Approval.id == row.id, Approval.status == "pending")
+        .values(status=status)
+        .execution_options(synchronize_session=False)
+    )
+    if taken.rowcount != 1:
+        await session.rollback()
+        await session.refresh(row)
+        raise HTTPException(status_code=409, detail=f"Approval is already {row.status}.")
+
+
+async def approve_pending(session: AsyncSession, actor, row: Approval, edits: dict | None = None) -> None:
+    """Approve and queue the action, from the staff app or Slack."""
     await authorize_approval(session, actor, row)
-    payload = apply_edits(row.payload, body.edits)
-    row.payload = payload
+    await _claim(session, row, "approved")
+    row.payload = apply_edits(row.payload, edits)
     flag_modified(row, "payload")
     row.status = "approved"
     row.decided_by = actor.user_id
@@ -811,6 +854,37 @@ async def staff_approve(
         customer_id=row.customer_id,
         max_attempts=1,
     )
+
+
+async def reject_pending(session: AsyncSession, actor, row: Approval, reason: str | None) -> Approval:
+    """Reject and resume the run, from the staff app or Slack."""
+    await authorize_reject(session, actor, row)
+    await _claim(session, row, "rejected")
+    updated = await reject_approval(session, row, decided_by=actor.user_id, reason=reason)
+    text = f"Rejected: {updated.summary} {reason or ''}".strip()
+    requester = str((updated.payload or {}).get("_user_id") or "")
+    await publish_approval_event(
+        session,
+        updated,
+        text=text,
+        template="approval_rejected",
+        data={"summary": updated.summary, "reason": reason or ""},
+        user_id=requester or actor.user_id,
+    )
+    await session.commit()
+    return updated
+
+
+@router.post("/staff/approvals/{approval_id}/approve")
+async def staff_approve(
+    approval_id: str,
+    body: ApprovalEdit,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor, _user = await _ready(request, session, "approvals")
+    row = await pending_approval(session, actor, approval_id)
+    await approve_pending(session, actor, row, body.edits)
     return _approval_out(row)
 
 
@@ -822,21 +896,8 @@ async def staff_reject(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     actor, _user = await _ready(request, session, "approvals")
-    row = await _pending(session, actor, approval_id)
-    await authorize_reject(session, actor, row)
-    updated = await reject_approval(session, row, decided_by=actor.user_id, reason=body.reason)
-    text = f"Rejected: {updated.summary} {body.reason or ''}".strip()
-    requester = str((updated.payload or {}).get("_user_id") or "")
-    await publish_approval_event(
-        session,
-        updated,
-        text=text,
-        template="approval_rejected",
-        data={"summary": updated.summary, "reason": body.reason or ""},
-        user_id=requester or actor.user_id,
-    )
-    await session.commit()
-    return _approval_out(updated)
+    row = await pending_approval(session, actor, approval_id)
+    return _approval_out(await reject_pending(session, actor, row, body.reason))
 
 
 @router.post("/staff/approvals/{approval_id}/retry")

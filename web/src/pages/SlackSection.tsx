@@ -5,7 +5,7 @@ import { ActionButton } from "../ui";
 import { Group } from "./sectionLayout";
 import { muted, Problem, useAction } from "./setupShared";
 
-interface Status { configured: boolean; connected: boolean; team_name: string; link: { url: string; expires_at: string } }
+interface Status { configured: boolean; connected: boolean; team_name: string; interactivity_url: string; link: { url: string; expires_at: string } }
 
 /** Install the platform's Slack app for the company, through a link its Slack admin opens. */
 export function SlackSection({ id, check }: { id: string; check: () => Promise<void> }) {
@@ -49,6 +49,7 @@ export function SlackSection({ id, check }: { id: string; check: () => Promise<v
   return (
     <Group>
       <p className="intro">{t("slEmails")}</p>
+      {status ? <p className="intro">{t("slInteractivity")} <bdi dir="ltr" style={{ wordBreak: "break-all" }}>{status.interactivity_url}</bdi></p> : null}
       {!status ? null : (
         <>
           {status.connected ? (

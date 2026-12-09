@@ -39,7 +39,13 @@ async def send_to_conversation(
     """Write the text where this conversation lives, and keep a copy in the thread."""
     channel = (conversation.channel or "web").strip() or "web"
     body = text.strip()
-    await push_external(conversation, body, session=session, settings=settings)
+    carded = False
+    if channel == "slack" and approval:
+        from app.channels.slack_cards import card_for
+
+        carded = await card_for(session, str(approval.get("id") or "")) is not None  # the card shows it
+    if not carded:
+        await push_external(conversation, body, session=session, settings=settings)
     await add_message(
         session,
         conversation_id=conversation.id,

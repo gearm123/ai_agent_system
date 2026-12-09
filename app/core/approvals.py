@@ -198,8 +198,10 @@ async def publish_approval_event(
     user_id: str | None = None,
 ) -> None:
     """Record a decision or execution in the child thread and, for a delegation, the parent thread."""
+    from app.channels.slack_cards import queue_refresh
     from app.queue.jobs import DELIVER_MESSAGE, enqueue
 
+    await queue_refresh(session, approval.id)
     for conversation_id in approval_conversation_ids(approval):
         await enqueue(
             session,

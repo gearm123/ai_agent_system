@@ -589,6 +589,10 @@ async def decide_changes(
         content.update(decision="accepted" if accept else "rejected", decided_by=user_id)
         message.content = dict(content)
         await session.commit()
+    from app.channels.slack_cards import queue_refresh
+
+    await queue_refresh(session, message.id)
+    await session.commit()
     if lines:
         verb = "accepted" if accept else "rejected"
         await add_message(

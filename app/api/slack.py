@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from urllib.parse import urlencode
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +21,7 @@ from app.db.models import SlackWorkspace, utcnow
 from app.deps import get_session, identify
 from app.knowledge.sanitize import clean_text
 from app.oauth.flow import read_state
-from app.queue.jobs import SLACK_EVENT
+from app.queue.jobs import SLACK_ACTION, SLACK_EVENT
 from app.security.crypto import decrypt_text, encrypt_text
 
 logger = logging.getLogger(__name__)
@@ -44,6 +44,7 @@ async def _status(request: Request, session: AsyncSession, company_id: str) -> d
         "connected": workspace is not None,
         "team_name": workspace.team_name if workspace else "",
         "link": link_state(settings, config, SLACK),
+        "interactivity_url": f"{(settings.public_base_url or 'http://127.0.0.1:8000').rstrip('/')}/public/slack/interactions",
     }
 
 
@@ -213,3 +214,40 @@ async def events(
             {"user": user, "channel": channel, "thread_ts": thread_ts, "text": text},
         )
     return {"ok": True}
+
+
+_ACTIONS = ("approve", "reject", "accept", "revert")
+
+
+@public_router.post("/public/slack/interactions")
+async def interactions(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    x_slack_signature: str | None = Header(default=None),
+    x_slack_request_timestamp: str | None = Header(default=None),
+) -> Response:
+    """A pressed button. Signed like an event, and decided by the worker."""
+    raw = await request.body()
+    secret = request.app.state.settings.slack_signing_secret.strip()
+    if not slack.signed(secret, x_slack_request_timestamp, raw, x_slack_signature):
+        raise HTTPException(status_code=401, detail="Unknown webhook.")
+    try:
+        data = json.loads(parse_qs(raw.decode())["payload"][0])
+        if data["type"] != "block_actions":
+            return Response()
+        team_id = str(data["team"]["id"])
+        pressed = data["actions"][0]
+        action, ref_id = str(pressed["action_id"]), str(pressed["value"])
+        user, channel = str(data["user"]["id"]), str(data["channel"]["id"])
+        ts = str(data["message"]["ts"])
+        thread_ts = str(data["message"].get("thread_ts") or ts)
+        press = f"{channel}:{ts}:{user}:{pressed['action_ts']}"
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return Response()
+    workspace = await session.scalar(select(SlackWorkspace).where(SlackWorkspace.team_id == team_id))
+    if workspace is not None and action in _ACTIONS:
+        await queue_inbound(
+            session, SLACK_ACTION, "slack", workspace, press, f"action:{channel}:{thread_ts}",
+            {"action": action, "ref_id": ref_id, "user": user, "channel": channel, "thread_ts": thread_ts},
+        )
+    return Response()  # Slack expects an empty answer

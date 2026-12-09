@@ -44,7 +44,7 @@ def signed(secret: str, timestamp: str | None, body: bytes, signature: str | Non
     return hmac.compare_digest(expected.encode(), signature.encode())
 
 
-def _escape(text: str) -> str:
+def escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
@@ -61,7 +61,7 @@ def _inline(text: str) -> str:
 
 def mrkdwn(text: str) -> str:
     """Markdown as Slack writes it. Code is left as it is."""
-    parts = _CODE.split(_escape(text))
+    parts = _CODE.split(escape(text))
     for index, part in enumerate(parts):
         if index % 2 == 0:
             parts[index] = _inline(part)

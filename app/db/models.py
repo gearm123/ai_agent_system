@@ -360,6 +360,22 @@ class SlackWorkspace(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class SlackCard(Base):
+    """A Slack message with buttons for one approval or one changes message, so a decision can update it."""
+
+    __tablename__ = "slack_cards"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    conversation_id: Mapped[str] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(10))  # approval, changes
+    ref_id: Mapped[str] = mapped_column(String(36), unique=True)
+    channel: Mapped[str] = mapped_column(String(32))
+    ts: Mapped[str] = mapped_column(String(32))
+    hebrew: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class WhatsAppNumber(Base):
     """A company's WhatsApp Cloud API number. The widget gives its agent and handoff rules."""
 
@@ -515,6 +531,7 @@ class Message(Base):
     content: Mapped[dict] = mapped_column(JSON)
     author_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    deciding_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # a changes decision is running
 
 
 class Draft(Base):

@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import logging
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels import slack
+from app.channels.slack_cards import card_for, post_cards, refresh_card
 from app.config import Settings
 from app.core.runner import run_agent
 from app.db.models import Conversation, SlackWorkspace, User
 from app.db.repositories import create_conversation, customer_agent_names
+from app.deps import Actor
 from app.security.crypto import decrypt_text
-from app.staff.access import PLATFORM_ROLE
+from app.staff.access import PLATFORM_ROLE, require_section, sections_for
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +26,8 @@ UNLINKED = (
     "לא מצאתי עבורכם חשבון צוות. כתובת האימייל בפרופיל ה-Slack חייבת להיות זהה לכתובת של חשבון הצוות.",
 )
 NO_AGENT = ("No assistant is available for your account.", "אין עוזר זמין לחשבון שלכם.")
-APPROVAL = (
-    "This needs approval before it happens. Open the conversation: {url}",
-    "הפעולה דורשת אישור לפני ביצוע. לפתיחת השיחה: {url}",
-)
+CANT_DECIDE = ("You can't decide this.", "אין לכם הרשאה להחליט על כך.")
+DECIDED = ("This was already decided.", "כבר התקבלה החלטה על כך.")
 
 
 def _say(pair: tuple[str, str], asked: str) -> str:
@@ -137,7 +138,48 @@ async def answer_event(session: AsyncSession, payload: dict, *, settings: Settin
         await session.commit()
     if result.reply.strip():
         await _post(token, channel, thread_ts, slack.mrkdwn(result.reply.strip()))
-    if result.pending_approvals:
-        base = (settings.public_base_url or "http://127.0.0.1:8000").rstrip("/")
-        url = f"{base}/app/chat?conversation={result.conversation_id}"
-        await _post(token, channel, thread_ts, _say(APPROVAL, text).format(url=url))
+    await post_cards(session, settings, result.conversation_id, result.run_id)
+
+
+async def decide(session: AsyncSession, payload: dict, *, settings: Settings) -> None:
+    """A pressed button, decided by the same code and checks as in the staff app."""
+    from app.api.staff_app import approve_pending, decide_message, pending_approval, reject_pending
+
+    workspace = await session.get(SlackWorkspace, payload.get("bot_id"))
+    if workspace is None:
+        return
+    token = decrypt_text(settings, workspace.bot_token_enc)
+    company_id = workspace.company_id
+    action, ref_id, presser = str(payload["action"]), str(payload["ref_id"]), str(payload["user"])
+    card = await card_for(session, ref_id)
+    if card is None or card.company_id != company_id:
+        return
+    card_id, in_hebrew = card.id, card.hebrew
+
+    async def whisper(pair: tuple[str, str]) -> None:
+        await slack.call(
+            "chat.postEphemeral",
+            token,
+            {"channel": payload["channel"], "user": presser, "thread_ts": payload["thread_ts"], "text": pair[in_hebrew]},
+        )
+
+    user = await _staff_user(session, token, company_id, presser)
+    if user is None:
+        await whisper(CANT_DECIDE)
+        return
+    actor = Actor(customer_id=company_id, user_id=user.id, via="slack")
+    try:
+        if action in ("approve", "reject"):
+            require_section(await sections_for(session, user, company_id), "approvals")
+            row = await pending_approval(session, actor, ref_id)
+            if action == "approve":
+                await approve_pending(session, actor, row)
+            else:
+                await reject_pending(session, actor, row, None)
+        else:
+            await decide_message(session, settings, actor, user, ref_id, accept=action == "accept")
+    except HTTPException as exc:
+        await session.rollback()
+        await whisper(DECIDED if exc.status_code == 409 else CANT_DECIDE)
+        if exc.status_code == 409:  # in case the message still shows buttons
+            await refresh_card(session, settings, card_id)
