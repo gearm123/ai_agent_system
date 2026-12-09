@@ -1,5 +1,5 @@
 import { ActionButton, notify } from "../ui";
-import { DragEvent, FormEvent, KeyboardEvent,useEffect, useRef, useState } from "react";
+import { DragEvent, FormEvent, KeyboardEvent,ReactNode, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
@@ -27,7 +27,13 @@ const ATTACH_TEXT = {
   he: { drop: "שחררו קבצים כדי לצרף", remove: "הסרה", tooBig: "גדול מ-20MB ולא צורף.", tooMany: "לא צורף. אפשר לצרף עד 5 קבצים." },
 };
 
-export function Chat({ embedded = false }: { embedded?: boolean }) {
+/** Set when the chat is in a side panel (the Office task pane), which has no window.confirm and decides approvals in the staff app. */
+export interface PanelOptions {
+  confirm: (text: string) => Promise<boolean>;
+  approvalLink: (id: string) => ReactNode;
+}
+
+export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: PanelOptions }) {
   const { t, lang } = useI18n();
   const attachText = ATTACH_TEXT[lang];
   const [files, setFiles] = useState<File[]>([]);
@@ -49,7 +55,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   const [switching, setSwitching] = useState(false);
   const [creating, setCreating] = useState(false);
   const [draftName, setDraftName] = useState("");
-  const [pane, setPane] = useState<"list" | "thread">(() => (!embedded && window.matchMedia("(max-width: 800px)").matches ? "list" : "thread"));
+  const [pane, setPane] = useState<"list" | "thread">(() => (!embedded && !panel && window.matchMedia("(max-width: 800px)").matches ? "list" : "thread"));
   const bottom = useRef<HTMLDivElement>(null);
 
   const agentRef = useRef("");
@@ -363,7 +369,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   }
 
   async function removeThread(id: string) {
-    if (!window.confirm(t("confirmDelete"))) return;
+    if (!(panel ? await panel.confirm(t("confirmDelete")) : window.confirm(t("confirmDelete")))) return;
     setError("");
     try {
       await api(`/staff/conversations/${id}`, { method: "DELETE" });
@@ -381,7 +387,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   }
 
   async function clearChats() {
-    if (!threads.length || !window.confirm(t("confirmClear"))) return;
+    if (!threads.length || !(panel ? await panel.confirm(t("confirmClear")) : window.confirm(t("confirmClear")))) return;
     setError("");
     try {
       await api("/staff/conversations", { method: "DELETE" });
@@ -393,7 +399,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
   }
 
   return (
-    <div className={"chat-app pane-" + pane + (embedded ? " embedded" : "")}>
+    <div className={"chat-app pane-" + pane + (embedded ? " embedded" : "") + (panel ? " narrow" : "")}>
       {(
         <aside className="chat-history">
           <button className="chat-new" type="button" onClick={startChat} disabled={creating}>
@@ -465,7 +471,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
           <div className="messages">
             {(open?.messages || []).filter((message) => !message.content.internal && (message.type === "text" || message.type === "event" || message.type === "notice" || message.type === "changes")).map((message) => (
               message.type === "changes" ? <ChangesCard key={message.id} message={message} onDecided={(content) => setOpen((thread) => thread && { ...thread, messages: thread.messages.map((item) => (item.id === message.id ? { ...item, content } : item)) })} /> :
-              message.content.approval ? <ApprovalNote key={message.id} item={message.content.approval as ApprovalLine} /> :
+              message.content.approval ? <ApprovalNote key={message.id} item={message.content.approval as ApprovalLine} link={panel?.approvalLink((message.content.approval as ApprovalLine).id)} /> :
               <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">
                 {message.role === "staff" ? <small>{speaker(message.role)}</small> : null}
                 <div className="md">{message.role === "user" || message.role === "staff" || message.type !== "text" ? String(message.content.text || "") : <Markdown text={String(message.content.text || "")} />}</div>
@@ -482,7 +488,7 @@ export function Chat({ embedded = false }: { embedded?: boolean }) {
             {(open?.approvals || []).filter((item) => !(open?.messages || []).some((message) => {
               const shown = message.content.approval as ApprovalLine | undefined;
               return shown?.id === item.id && shown.status === item.status;
-            })).map((item) => <ApprovalNote key={item.id} item={item} onDecided={item.can_decide ? (status) => setOpen((thread) => thread && { ...thread, approvals: thread.approvals.map((row) => (row.id === item.id ? { ...row, status, can_decide: false } : row)) }) : undefined} />)}
+            })).map((item) => <ApprovalNote key={item.id} item={item} link={panel?.approvalLink(item.id)} onDecided={item.can_decide && !panel ? (status) => setOpen((thread) => thread && { ...thread, approvals: thread.approvals.map((row) => (row.id === item.id ? { ...row, status, can_decide: false } : row)) }) : undefined} />)}
             <div ref={bottom} />
           </div>
           {error || failures[viewKey] ? <p className="error">{error || failures[viewKey]}</p> : null}
@@ -580,7 +586,7 @@ export function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (
 const APPROVAL_STATES = { pending: "lineWaiting", approved: "lineApproved", executed: "lineDone", rejected: "lineRejected", failed: "lineFailed" } as const;
 
 /** `onDecided` is given only when the server says this user may approve the pending item. */
-function ApprovalNote({ item, onDecided }: { item: ApprovalLine; onDecided?: (status: string) => void }) {
+function ApprovalNote({ item, onDecided, link }: { item: ApprovalLine; onDecided?: (status: string) => void; link?: ReactNode }) {
   const { t } = useI18n();
   const decide = async (path: "approve" | "reject", body: object) => {
     const done = await api<{ status: string }>(`/staff/approvals/${item.id}/${path}`, { method: "POST", body: JSON.stringify(body) });
@@ -595,6 +601,7 @@ function ApprovalNote({ item, onDecided }: { item: ApprovalLine; onDecided?: (st
         <div dir="ltr">{[item.method, item.path, item.status].filter(Boolean).join(" · ")}</div>
         {item.note ? <div dir="auto">{item.note}</div> : null}
       </details>
+      {link}
       {onDecided && item.status === "pending" ? (
         <div className="changes-actions">
           <ActionButton success={t("approvedDone")} action={() => decide("approve", { edits: {} })}>{t("approve")}</ActionButton>

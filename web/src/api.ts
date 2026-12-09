@@ -14,6 +14,14 @@ export class ApiError extends Error {
 }
 
 let staffSession = "";
+let credentials: RequestCredentials = "include";
+let onSignedOut: (() => void) | null = null;
+
+/** The Office task pane signs requests with its session header only, never with the browser's cookie. */
+export function headerSessionOnly(signedOut: () => void) {
+  credentials = "omit";
+  onSignedOut = signedOut;
+}
 
 /** The staff app's language, so the server's messages come back in it. */
 const staffLang = () => localStorage.getItem("staff-lang") || "en";
@@ -33,7 +41,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) headers.set("X-CSRF-Token", csrfToken());
   if (staffSession) headers.set("X-Staff-Session", staffSession);
   headers.set("X-Staff-Lang", staffLang());
-  const response = await fetch(base + path, { ...options, headers, credentials: "include" });
+  const response = await fetch(base + path, { ...options, headers, credentials });
+  if (response.status === 401 && staffSession) onSignedOut?.();
   if (response.status === 204) return undefined as T;
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {

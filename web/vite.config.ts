@@ -7,5 +7,6 @@ export default defineConfig({
   build: {
     outDir: "../static/app",
     emptyOutDir: true,
+    rollupOptions: { input: ["index.html", "addin.html"] },
   },
 });

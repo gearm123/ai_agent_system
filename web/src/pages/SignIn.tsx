@@ -21,7 +21,8 @@ function consume(token: string): Promise<Consumed> {
   return result;
 }
 
-export function SignIn() {
+/** `next` brings a Google or Microsoft sign-in back to another page than the staff app. */
+export function SignIn({ next = "" }: { next?: string }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -87,8 +88,8 @@ export function SignIn() {
         <>
           <input type="email" placeholder={t("email")} value={email} onChange={(event) => setEmail(event.target.value)} required />
           <button type="submit">{t("sendLink")}</button>
-          {options.google ? <a href="/auth/google/start">{t("google")}</a> : null}
-          {options.microsoft ? <a href="/auth/microsoft/start">{t("microsoft")}</a> : null}
+          {options.google ? <a href={"/auth/google/start" + (next ? "?next=" + next : "")}>{t("google")}</a> : null}
+          {options.microsoft ? <a href={"/auth/microsoft/start" + (next ? "?next=" + next : "")}>{t("microsoft")}</a> : null}
         </>
       )}
       {message ? <p className="error">{message}</p> : null}

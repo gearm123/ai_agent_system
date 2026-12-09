@@ -351,14 +351,15 @@ async def public_branding(
     return payload
 
 
-def _oauth_start(request: Request, provider: str) -> RedirectResponse:
+def _oauth_start(request: Request, provider: str, next_page: str = "") -> RedirectResponse:
     settings = request.app.state.settings
     if provider == "google" and not settings.google_oauth_configured:
         raise HTTPException(status_code=400, detail="Google sign-in is not configured.")
     if provider == "microsoft" and not settings.microsoft_oauth_configured:
         raise HTTPException(status_code=400, detail="Microsoft sign-in is not configured.")
     redirect_uri = _origin(request) + f"/auth/{provider}/callback"
-    state = _sign_state(settings.api_key, {"provider": provider, "origin": _origin(request)})
+    extra = {"next": "addin"} if next_page == "addin" else {}  # back to the Office add-in's sign-in dialog
+    state = _sign_state(settings.api_key, {"provider": provider, "origin": _origin(request), **extra})
     if provider == "google":
         query = urlencode(
             {
@@ -424,13 +425,13 @@ async def _oauth_email(settings, provider: str, code: str, redirect_uri: str) ->
 
 
 @router.get("/auth/google/start")
-async def google_start(request: Request) -> RedirectResponse:
-    return _oauth_start(request, "google")
+async def google_start(request: Request, next: str = "") -> RedirectResponse:
+    return _oauth_start(request, "google", next)
 
 
 @router.get("/auth/microsoft/start")
-async def microsoft_start(request: Request) -> RedirectResponse:
-    return _oauth_start(request, "microsoft")
+async def microsoft_start(request: Request, next: str = "") -> RedirectResponse:
+    return _oauth_start(request, "microsoft", next)
 
 
 async def _oauth_callback(provider: str, request: Request, session: AsyncSession, code: str | None, state: str | None, error: str | None):
@@ -443,6 +444,8 @@ async def _oauth_callback(provider: str, request: Request, session: AsyncSession
         return RedirectResponse(origin + "/app/sign-in?error=denied", status_code=302)
     if payload.get("provider") != provider:
         return RedirectResponse(origin + "/app/sign-in?error=denied", status_code=302)
+    addin = payload.get("next") == "addin"
+    sign_in = origin + ("/addin/login" if addin else "/app/sign-in")
     email = await _oauth_email(request.app.state.settings, provider, code, origin + f"/auth/{provider}/callback")
     found = await company_for_host(session, request.url.netloc)
     if found is not None:
@@ -454,19 +457,19 @@ async def _oauth_callback(provider: str, request: Request, session: AsyncSession
         )
         connection = result.scalars().first()
         if connection is None or connection.status != "active":
-            return RedirectResponse(origin + "/app/sign-in?error=not_connected", status_code=302)
+            return RedirectResponse(sign_in + "?error=not_connected", status_code=302)
     users = await accounts_for_login(session, email)
     if found is not None:
         users = [user for user in users if user.customer_id == found[0].id or user.role == PLATFORM_ROLE]
     if not users:
-        return RedirectResponse(origin + "/app/sign-in?error=unknown", status_code=302)
+        return RedirectResponse(sign_in + "?error=unknown", status_code=302)
     if len(users) == 1:
         raw, _customer = await _open_for_user(session, users[0])
-        response = RedirectResponse(origin + "/app/", status_code=302)
+        response = RedirectResponse(sign_in + "?signed_in=1" if addin else origin + "/app/", status_code=302)
         set_session_cookies(response, request, raw, new_csrf_token())
         return response
     choice = await issue_token(session, purpose="choice", email=email, minutes=CHOICE_MINUTES)
-    return RedirectResponse(origin + "/app/sign-in?choice=" + choice, status_code=302)
+    return RedirectResponse(sign_in + "?choice=" + choice, status_code=302)
 
 
 @router.get("/auth/google/callback")

@@ -94,6 +94,7 @@ EXACT = {
     "Set API_KEY before opening a consent screen.": "הגדירו API_KEY לפני פתיחת מסך ההסכמה.",
     "Set either an agent or a job kind.": "הגדירו עוזר או סוג משימה.",
     "Sign in again.": "היכנסו מחדש.",
+    "This sign-in code is not valid. Sign in again.": "קוד ההתחברות אינו תקף. התחברו מחדש.",
     "Sign in to the staff app to do this.": "כדי לעשות זאת היכנסו לאפליקציית הצוות.",
     "Someone else already claimed this conversation.": "מישהו אחר כבר לקח את השיחה.",
     "Status must be open or closed.": "המצב חייב להיות פתוח או סגור.",

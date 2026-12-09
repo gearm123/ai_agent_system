@@ -117,6 +117,7 @@ class Settings(BaseSettings):
     microsoft_client_secret: str = ""
     microsoft_user: str = ""
     public_base_url: str = "http://127.0.0.1:8000"
+    office_addin_id: str = "e437bcf9-cec0-4751-91b7-e4981da9af25"  # keep it: Office knows the add-in by this id
     platform_admin_emails: str = ""
     app_origins: str = ""
     google_oauth_client_id: str = ""
