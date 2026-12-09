@@ -85,6 +85,10 @@ def summarize_action(action: str, args: dict[str, Any]) -> str:
         return f"Create draft document '{args.get('title')}' in folder {args.get('folder')}."
     if is_api_tool(action):
         title = " ".join(str(args.get("summary") or "").split())
+        if "query" in args and "method" not in args:  # a GraphQL mutation
+            from app.connectors.graphql import mutation_fields
+
+            return title or f"Run GraphQL mutation {', '.join(mutation_fields(args.get('query')))} on the company API."
         return title or f"{args.get('method', 'POST')} {args.get('path')} on the company API."
     preview = json.dumps(args, ensure_ascii=False, default=str)
     if len(preview) > 300:

@@ -35,6 +35,9 @@ class ApiConnection:
     write_paths: list[dict] = field(default_factory=list)
     catalogs: list[dict] = field(default_factory=list)
     template: str = ""
+    kind: str = "rest"  # rest, or graphql: one endpoint, with allow-lists of root fields instead of paths
+    query_fields: list[str] = field(default_factory=list)
+    mutation_fields: list[str] = field(default_factory=list)
 
     @property
     def tool(self) -> str:
@@ -95,6 +98,9 @@ async def load_connections(session: AsyncSession, settings: Any, customer_id: st
             write_paths=list(row.write_paths or []),
             catalogs=list(row.catalogs or []),
             template=row.template,
+            kind=row.kind or "rest",
+            query_fields=[str(item) for item in row.query_fields or []],
+            mutation_fields=[str(item) for item in row.mutation_fields or []],
         )
         for row in (await session.execute(query)).scalars()
     ]

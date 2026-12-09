@@ -229,8 +229,52 @@ _REQUEST_PARAMETERS = {
 }
 
 
+_GRAPHQL_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "description": "One GraphQL query or mutation."},
+        "variables": {"type": "object", "description": "Values for the operation's $variables."},
+        "summary": {"type": "string", "description": "Short plain description of a mutation, for example 'Mark deal 5 as won'."},
+    },
+    "required": ["query"],
+}
+
+
+def _graphql_spec(connection: ApiConnection) -> ToolSpec:
+    tool = connection.tool
+
+    async def request(ctx: ToolContext, query: str, variables: dict | None = None, summary: str | None = None) -> dict:
+        from app.connectors import graphql
+
+        company = current_company.get()
+        if company is None or company.customer_id != ctx.customer_id:
+            company = await load_company(ctx.session, ctx.settings, ctx.customer_id)
+        found = find_connection(company, tool)  # read again: it may have been edited or removed since
+        if found is None:
+            return {"error": "This API connection was removed."}
+        try:
+            graphql.check(found, query)
+        except graphql.Refused as exc:
+            return {"error": str(exc)}
+        return await graphql.execute(connection_settings(ctx.settings, found), query, variables)
+
+    return ToolSpec(
+        name=tool,
+        description=(
+            f"Run a GraphQL query or mutation on the {connection.name} API. Only allow-listed root fields work; "
+            "subscriptions are refused. A query runs immediately. A mutation follows the company's write rules: it "
+            "waits for human approval or is refused, and it cannot be undone automatically. The result says which. "
+            "GraphQL errors come back as an error."
+        ),
+        parameters=_GRAPHQL_PARAMETERS,
+        implementation=request,
+    )
+
+
 def connection_spec(connection: ApiConnection) -> ToolSpec:
     """The request tool of an additional API connection."""
+    if connection.kind == "graphql":
+        return _graphql_spec(connection)
     tool = connection.tool
 
     async def request(

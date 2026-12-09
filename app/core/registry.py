@@ -25,6 +25,10 @@ class ToolSpec:
 
     def effects(self, args: dict[str, Any]) -> bool:
         if is_api_tool(self.name):
+            if "query" in args and "method" not in args:  # a GraphQL connection: only a mutation writes
+                from app.connectors.graphql import is_mutation
+
+                return is_mutation(args.get("query"))
             method = str(args.get("method") or "GET").upper()
             return method != "GET"
         return self.side_effect

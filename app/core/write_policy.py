@@ -96,7 +96,23 @@ def record_count(tool: str, args: dict[str, Any]) -> int:
     return max(1, _longest_list(args))
 
 
+def _decide_graphql(company: Any, tool: str, args: dict[str, Any], caller: Caller, fields: list[str]) -> Decision:
+    """A mutation is matched by tool and root field; the strictest field wins. It cannot be undone, so it never
+    runs before a person approves it, whatever the rules say."""
+    order = {"auto": 0, "approve": 1, "block": 2}
+    found = [
+        decide_write(company, tool, {"method": "POST", "path": f"/{name}", "body": args.get("variables")}, caller)
+        for name in fields or [""]
+    ]
+    worst = max(found, key=order.__getitem__)
+    return "approve" if worst == "auto" else worst
+
+
 def decide_write(company: Any, tool: str, args: dict[str, Any], caller: Caller) -> Decision:
+    if is_api_tool(tool) and "query" in args and "method" not in args:
+        from app.connectors.graphql import mutation_fields
+
+        return _decide_graphql(company, tool, args, caller, mutation_fields(args.get("query")))
     if caller == "visitor":
         return "approve"  # a visitor's write always waits for a person
     policy = parse_policy(getattr(company, "write_policy", None))

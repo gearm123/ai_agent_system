@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import re
 import asyncio
 import json
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -1862,6 +1863,7 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
                 "id": item.id, "name": item.name, "tool": item.tool, "base_url": item.base_url, "auth": item.auth,
                 "token_set": bool(item.token), "guide": item.guide, "paths": item.paths,
                 "write_paths": item.write_paths, "catalogs": item.catalogs, "template": item.template,
+                "kind": item.kind, "query_fields": item.query_fields, "mutation_fields": item.mutation_fields,
             }
             for item in await load_connections(session, request.app.state.settings, actor.customer_id)
         ],
@@ -1975,6 +1977,9 @@ class ConnectionIn(BaseModel):
     write_paths: list[WritePath] = Field(default_factory=list)
     catalogs: list[Catalog] = Field(default_factory=list, max_length=20)
     template: str = Field(default="", max_length=40)
+    kind: Literal["rest", "graphql"] = "rest"
+    query_fields: list[str] = Field(default_factory=list, max_length=200)
+    mutation_fields: list[str] = Field(default_factory=list, max_length=200)
 
 
 def _connection_values(body: ConnectionIn) -> dict:
@@ -1984,6 +1989,15 @@ def _connection_values(body: ConnectionIn) -> dict:
     paths = [item.strip() for item in body.paths if item.strip()]
     if not all(records.allowed(item.path, paths) for item in body.catalogs):
         raise HTTPException(status_code=400, detail="Every catalog must be under one of the allowed API paths.")
+    if body.kind == "graphql":  # root-field allow-lists instead of paths, mappings and catalogs
+        names = [[item.strip() for item in raw if item.strip()] for raw in (body.query_fields, body.mutation_fields)]
+        if not all(re.fullmatch(r"[_A-Za-z][_0-9A-Za-z]*", item) for group in names for item in group):
+            raise HTTPException(status_code=400, detail="A GraphQL field name has letters, digits and underscores only.")
+        return {
+            "name": name, "base_url": base, "auth": _api_auth(body.auth), "guide": body.guide, "paths": [],
+            "write_paths": [], "catalogs": [], "template": "", "kind": "graphql",
+            "query_fields": names[0], "mutation_fields": names[1],
+        }
     return {
         "name": name, "base_url": base, "auth": _api_auth(body.auth), "guide": body.guide, "paths": paths,
         "write_paths": [item.model_dump(exclude_none=True) for item in body.write_paths],
@@ -2014,7 +2028,7 @@ async def staff_api_connection_add(body: ConnectionIn, request: Request, session
     values = _connection_values(body)
     await _unused_name(session, actor.customer_id, values["name"])
     settings, token = request.app.state.settings, body.token.strip()
-    if not _has_first_api(await session.get(CustomerConfig, actor.customer_id)):
+    if values.get("kind") != "graphql" and not _has_first_api(await session.get(CustomerConfig, actor.customer_id)):
         first = {f"company_api_{key}": value for key, value in values.items()}
         first.update(company_api_mode="live", company_api_dataset="")
         await save_company_config(session, settings, actor.customer_id, first, {"company_api_token": token})
@@ -2150,7 +2164,8 @@ async def staff_company_api_import(
 
 
 class ApiTestIn(BaseModel):
-    path: str = Field(min_length=1, max_length=500)
+    path: str = Field(default="", max_length=500)  # for a GraphQL connection, query is used instead
+    query: str = Field(default="", max_length=20000)
     connection: str = Field(default="", max_length=36)  # an additional connection's id; empty is the first
 
 
@@ -2196,6 +2211,8 @@ async def staff_company_api_test(
         if found is None:
             raise HTTPException(status_code=404, detail="Connection not found.")
         bound = connection_settings(request.app.state.settings, found)
+    if body.connection and body.connection != PRIMARY and found.kind == "graphql":
+        return await _test_graphql(request, found, bound, body.query)
     path, _, query = body.path.strip().partition("?")
     scope = SimpleNamespace(permissions=SimpleNamespace(company_api_paths=[]), settings=bound)
     if not path.startswith("/") or "#" in query or unclear_path(path) or not path_allowed(scope, path):
@@ -2243,3 +2260,23 @@ def _hosts(values: list[str]) -> list[str]:
         if host and host not in cleaned:
             cleaned.append(host)
     return cleaned
+
+
+async def _test_graphql(request: Request, found: Any, bound: Any, query: str) -> dict:
+    """One allow-listed query with the saved settings. A mutation is never run from here."""
+    from app.connectors import graphql
+
+    try:
+        operation = graphql.check(found, query)
+        if operation.kind != "query":
+            raise graphql.Refused("Only a query can be tried here.")
+    except graphql.Refused as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    try:
+        answer = await asyncio.wait_for(graphql.execute(bound, query, None), timeout=bound.tool_timeout_seconds)
+    except Exception as exc:
+        unreached = f"The company API could not be reached ({type(exc).__name__})."
+        return {"ok": False, "mode": "live", "detail": localized(request, unreached)}
+    failed = "error" in answer
+    detail = _test_failure(answer, bound.company_api_token) if failed else ""
+    return {"ok": not failed, "mode": "live", "detail": localized(request, detail)}

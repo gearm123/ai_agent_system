@@ -22,6 +22,7 @@ python-pptx>=1.0.2
 pandas>=2.2.3
 trafilatura>=2.0.0
 PyYAML>=6.0.2
+graphql-core>=3.2.0
 boto3>=1.36.0
 croniter>=5.0.1
 pytest>=8.3.4

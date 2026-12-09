@@ -47,6 +47,11 @@ def with_static_body(plan: ChangePlan | None, args: dict[str, Any]) -> dict[str,
 async def refusal(ctx: ToolContext, tool: str, args: dict[str, Any]) -> str | None:
     """Why an Excel or Word write could not run now, so that no approval is asked for it. Nothing is changed."""
     try:
+        if is_api_tool(tool) and "query" in args and "method" not in args:  # a GraphQL connection
+            from app.companies import current_company
+            from app.connectors.graphql import refusal_for
+
+            return refusal_for(current_company.get(), tool, args)
         if tool in EXCEL_WRITE_TOOLS:
             from app.core import excel_changes
 
@@ -136,8 +141,16 @@ NOT_SAVED = (
 )
 
 
+def _graphql_call(tool: str, args: dict[str, Any]) -> bool:
+    return is_api_tool(tool) and "query" in args and "method" not in args
+
+
 def _target(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) -> str:
-    if is_api_tool(tool):
+    if _graphql_call(tool, args):
+        from app.connectors.graphql import mutation_fields
+
+        target = ", ".join(mutation_fields(args.get("query")))
+    elif is_api_tool(tool):
         target = args.get("path")
     else:
         target = args.get("to") or args.get("file_id") or args.get("name") or args.get("title") or args.get("event_id") or args.get("subject") or args.get("message_id")
@@ -166,11 +179,12 @@ def _row_fields(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan
         from app.core import word_changes
 
         undo_method, undo_path = word_changes.undo(plan, response)
+    graphql = _graphql_call(tool, args)  # never undone automatically: it has no mapping
     return dict(
         tool=tool,
-        method=str(args.get("method") or "").upper() if api else None,
+        method=("MUTATION" if graphql else str(args.get("method") or "").upper()) if api else None,
         path=_target(tool, args, response, plan),
-        request_body=args.get("body") if api else args,
+        request_body=({"query": args.get("query"), "variables": args.get("variables")} if graphql else args.get("body")) if api else args,
         before=plan.before,
         after=response,
         reversible=undo_path is not None,
@@ -377,6 +391,8 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
 
 def _api_summary(row: ChangeRecord, company: Any) -> str:
     sent = row.request_body if isinstance(row.request_body, dict) else {}
+    if row.method == "MUTATION":  # GraphQL
+        return f"mutation {row.path} (cannot be undone automatically)"
     if row.revert_method == "DELETE" and row.revert_path:
         return f"{_subject(row.revert_path)}: created"
     subject = _subject(row.path)

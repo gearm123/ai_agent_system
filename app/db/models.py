@@ -973,5 +973,8 @@ class CompanyApiConnection(Base):
     write_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
     catalogs: Mapped[list | None] = mapped_column(JSON, nullable=True)
     template: Mapped[str] = mapped_column(String(40), default="")
+    kind: Mapped[str] = mapped_column(String(10), default="rest", server_default="rest")  # rest or graphql
+    query_fields: Mapped[list | None] = mapped_column(JSON, nullable=True)  # GraphQL: allowed query root fields
+    mutation_fields: Mapped[list | None] = mapped_column(JSON, nullable=True)
     removed: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
