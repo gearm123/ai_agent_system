@@ -15,6 +15,7 @@ from sqlalchemy import or_, select
 
 from app.connectors import get_company_api
 from app.connectors.api_connections import API_TOOL, connection_settings, find_connection, is_api_tool, load_connections
+from app.core.client_actions import PANE_EDIT_TOOLS
 from app.core.permissions import path_allowed
 from app.core.types import ToolContext
 from app.core.write_paths import EXCEL_WRITE_TOOLS, GOOGLE_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS, PathMatch, WritePath, clean_path, fill, match_write, read_path, sent_fields, wrap_body
@@ -158,6 +159,11 @@ def _target(tool: str, args: dict[str, Any], response: Any, plan: ChangePlan) ->
         from app.core import excel_changes
 
         target = excel_changes.target(args, response, plan.before)
+    if tool in PANE_EDIT_TOOLS:
+        from app.tools import word_pane
+
+        title = (response or {}).get("title") or args.get("_title") or "Word document"
+        target = f"{str(title)[:200]} · {word_pane.where(tool, args)}"
     if tool in WORD_WRITE_TOOLS:
         from app.core import word_changes
 
@@ -378,6 +384,10 @@ def summarize_change(row: ChangeRecord, company: Any = None) -> str:
     sent = row.request_body if isinstance(row.request_body, dict) else {}
     if row.tool == "email_send":
         return _short(f"email sent to {sent.get('to')}: {sent.get('subject')}")
+    if row.tool in PANE_EDIT_TOOLS:
+        from app.tools import word_pane
+
+        return f"{_short(row.path)} — {word_pane.REVIEW_NOTE}"
     if row.tool in WORD_WRITE_TOOLS:
         from app.core import word_changes
 

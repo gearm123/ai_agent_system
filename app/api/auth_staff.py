@@ -6,21 +6,25 @@ import hashlib
 import hmac
 import json
 import logging
+import secrets
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from datetime import timedelta
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.security.client_ip import client_ip
 from app.companies import load_company, overlay
-from app.db.models import Customer, CustomerConnection, User, new_id
+from app.companies.keys import hash_key
+from app.db.models import Customer, CustomerConnection, StaffLoginToken, User, new_id, utcnow
 from app.deps import get_session
 from app.queue.jobs import enqueue_signin_email
+from app.staff.hebrew import wants_hebrew
 from app.staff.access import (
     PLATFORM_ROLE,
     accounts_for_login,
@@ -61,10 +65,19 @@ UNREGISTERED_ANSWER = {"status": "unregistered"}
 TOO_MANY = "Too many attempts, try again in a few minutes."
 LINKS_PER_EMAIL = 3  # in 15 minutes
 LINKS_PER_IP = 10  # in an hour
+CODE_VALID_MINUTES = 10
+CODE_TRIES_PER_EMAIL = 5  # in 10 minutes
+CODE_TRIES_PER_IP = 30  # in an hour
+BAD_SIGNIN_CODE = "This code is not valid or has expired. Ask for a new email."
 
 
 class EmailIn(BaseModel):
     email: str = Field(min_length=3)
+
+
+class CodeSignInIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    code: str = Field(min_length=6, max_length=12)
 
 
 class TokenIn(BaseModel):
@@ -232,15 +245,50 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
     # Issued only once it can be sent, because issuing retires the older links.
     raw = await issue_token(session, purpose="magic", email=email, minutes=MAGIC_MINUTES)
     url = _origin(request) + "/app/sign-in?token=" + raw
+    code = await _issue_code(session, email)
+    if wants_hebrew(request):
+        code_line = f"או הזינו את הקוד הזה בחלון ההתחברות של Word או Excel (בתוקף ל-{CODE_VALID_MINUTES} דקות): {code}"
+    else:
+        code_line = f"Or enter this code in the Word or Excel sign-in window (valid {CODE_VALID_MINUTES} minutes): {code}"
     await enqueue_signin_email(
         session,
         bound,
         to=email,
         subject="Your sign-in link",
-        body=f"Sign in:\n{url}\n\nThis link expires in 15 minutes and works once.",
+        body=f"Sign in:\n{url}\n\nThis link expires in 15 minutes and works once.\n\n{code_line}",
         company_id=sender_id,
     )
     return LINK_ANSWER
+
+
+def _code_key(email: str, code: str) -> str:
+    return f"signin-code:{email}:{code}"
+
+
+async def _issue_code(session: AsyncSession, email: str) -> str:
+    """A 6-digit code beside the link. Only the newest one for an email works."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    await session.execute(delete(StaffLoginToken).where(StaffLoginToken.purpose == "code", StaffLoginToken.email == email))
+    session.add(StaffLoginToken(
+        id=new_id(), token_hash=hash_key(_code_key(email, code)), purpose="code", email=email,
+        expires_at=utcnow() + timedelta(minutes=CODE_VALID_MINUTES),
+    ))
+    await session.commit()
+    return code
+
+
+@router.post("/auth/code")
+async def code_sign_in(body: CodeSignInIn, request: Request, session: AsyncSession = Depends(get_session)):
+    email = body.email.strip().lower()
+    limiter = _limiter(request)
+    if not limiter.allow("staff-code-ip:" + client_ip(request), CODE_TRIES_PER_IP, 3600):
+        raise HTTPException(status_code=429, detail=TOO_MANY)
+    if not limiter.allow("staff-code:" + email, CODE_TRIES_PER_EMAIL, 10 * 60):
+        raise HTTPException(status_code=429, detail=TOO_MANY)
+    row = await take_token(session, _code_key(email, "".join(body.code.split())), "code")
+    if row is None:
+        raise HTTPException(status_code=401, detail=BAD_SIGNIN_CODE)
+    return await begin_login(session, request, row.email)
 
 
 @router.post("/auth/consume")

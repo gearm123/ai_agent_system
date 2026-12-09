@@ -13,15 +13,22 @@ from xml.sax.saxutils import quoteattr
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.companies import current_company, load_company
 from app.config import Settings
-from app.db.models import User
+from app.core import client_actions
+from app.core.approvals import enqueue_follow_up, publish_approval_event
+from app.core.changes import ChangePlan, post_changes, record_change
+from app.core.types import AgentPermissions, ToolContext
+from app.db.models import Approval, ClientAction, User, utcnow
 from app.deps import Actor, get_session, identify, require_actor
 from app.security.client_ip import client_ip
 from app.staff.access import PLATFORM_ROLE, user_email
 from app.staff.login import issue_token, take_token
 from app.staff.sessions import SESSION_HEADER, open_staff_session, revoke_token
+from app.tools import word_pane
 from app.widgets.limits import RateLimiter
 
 router = APIRouter()
@@ -46,6 +53,14 @@ OFFICE_FRAMES = (
 
 class CodeIn(BaseModel):
     code: str = Field(min_length=8, max_length=200)
+
+
+class ResultIn(BaseModel):
+    result: dict
+
+
+class StartIn(BaseModel):
+    document: str = Field(default="", max_length=2000)
 
 
 def frame_headers(request: Request, response: Response) -> None:
@@ -217,3 +232,98 @@ async def exchange_code(body: CodeIn, request: Request, session: AsyncSession = 
 async def sign_out(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     await revoke_token(session, request.headers.get(SESSION_HEADER))
     return {"status": "signed_out"}
+
+
+def _pane(request: Request):
+    staff = client_actions.pane_session(request)
+    if staff is None:
+        raise HTTPException(status_code=403, detail="Use the task pane.")
+    return staff
+
+
+@router.post("/addin/actions/{action_id}/result")
+async def action_result(
+    action_id: str,
+    body: ResultIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    actor: Actor = Depends(identify),
+) -> dict:
+    """What the pane did. A waiting run picks it up; an approved edit is finished here."""
+    row, result = await client_actions.answer(session, action_id, _pane(request).id, body.result)
+    if row.approval_id:
+        await _finish_approved(session, request, row, result)
+    return {"status": "received"}
+
+
+@router.post("/addin/approvals/{approval_id}/start")
+async def start_approved(
+    approval_id: str,
+    body: StartIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    actor: Actor = Depends(identify),
+) -> dict:
+    """Hand an approved edit to the pane of the person who asked for it, once."""
+    staff = _pane(request)
+    approval = await session.get(Approval, approval_id)
+    if (
+        approval is None
+        or approval.customer_id != actor.customer_id
+        or approval.action not in client_actions.PANE_EDIT_TOOLS
+        or (approval.payload or {}).get("_user_id") != actor.user_id
+    ):
+        raise HTTPException(status_code=404, detail="Approval not found.")
+    args = dict((approval.payload or {}).get("args") or {})
+    if args.get("_document", "") != body.document[:500]:
+        raise HTTPException(status_code=409, detail="Open the document this edit was asked for.")
+    claimed = await session.execute(
+        update(Approval).where(Approval.id == approval_id, Approval.status == "approved").values(status="applying")
+    )
+    if claimed.rowcount != 1:
+        raise HTTPException(status_code=409, detail="This edit was already applied.")
+    send = {key: value for key, value in args.items() if not key.startswith("_")}
+    send["_expect"] = args.get("_expect", "")
+    if approval.action != "word_comment":
+        send["track_changes"] = True
+    row = ClientAction(
+        run_id=approval.run_id, conversation_id=approval.conversation_id, session_id=staff.id,
+        approval_id=approval.id, tool=approval.action, args=send,
+    )
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "tool": row.tool, "args": send}
+
+
+async def _finish_approved(session: AsyncSession, request: Request, row: ClientAction, result: dict) -> None:
+    approval = await session.get(Approval, row.approval_id)
+    await session.refresh(approval)
+    failed = "error" in result
+    approval.status = "failed" if failed else "executed"
+    approval.result = result
+    approval.decided_at = approval.decided_at or utcnow()
+    row.args = {}
+    await session.commit()
+    company = await load_company(session, request.app.state.settings, approval.customer_id)
+    token = current_company.set(company)
+    try:
+        if not failed:
+            ctx = ToolContext(
+                agent_name=approval.agent_name, customer_id=approval.customer_id, user_id=None,
+                conversation_id=approval.conversation_id, run_id=approval.run_id or "",
+                settings=request.app.state.settings, session=session, permissions=AgentPermissions(),
+                context={}, delegation_depth=0, gemini=None, registry=None, agents={},
+            )
+            args = (approval.payload or {}).get("args") or {}
+            change = await record_change(ctx, approval.action, args, {**result, "note": word_pane.REVIEW_NOTE}, ChangePlan())
+            if change:
+                await post_changes(session, run_id=approval.run_id or "", conversation_id=approval.conversation_id, only=[change])
+        text = f"{approval.summary} Status: {approval.status}. {result.get('error') or word_pane.REVIEW_NOTE}"
+        await publish_approval_event(
+            session, approval, text=text, template="approval_finished",
+            data={"summary": approval.summary, "status": approval.status},
+        )
+        await enqueue_follow_up(session, approval)
+        await session.commit()
+    finally:
+        current_company.reset(token)

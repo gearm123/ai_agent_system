@@ -88,6 +88,10 @@ async def handle_execute_approval(session: AsyncSession, payload: dict, ctx: Wor
         raise RuntimeError("Approval not found.")
     if approval.status in {"executed", "rejected", "failed"}:
         return
+    from app.core.client_actions import PANE_EDIT_TOOLS
+
+    if approval.action in PANE_EDIT_TOOLS:
+        return  # the Word pane applies it when it is open on that document
     company = await load_company(session, ctx.settings, approval.customer_id)
     bound = overlay(ctx.settings, company)
     token = current_company.set(company)

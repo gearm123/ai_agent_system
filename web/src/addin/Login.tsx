@@ -33,33 +33,36 @@ export function Login() {
   return (
     <MemoryRouter initialEntries={["/sign-in" + window.location.search]}>
       <Routes>
-        <Route path="/sign-in" element={<><SignIn next="addin" /><PasteLink /></>} />
+        <Route path="/sign-in" element={<SignIn next="addin" extra={(email) => <CodeForm email={email} />} />} />
         <Route path="/chat" element={<Finish />} />
       </Routes>
     </MemoryRouter>
   );
 }
 
-/** The emailed link opens in the normal browser, so it can be pasted here instead. */
-function PasteLink() {
+/** The sign-in email also has a 6-digit code, so the link need not be copied out of the mail app. */
+function CodeForm({ email }: { email: string }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const [link, setLink] = useState("");
+  const [code, setCode] = useState("");
   const [problem, setProblem] = useState("");
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    let text = link.trim();
-    try { text = decodeURIComponent(text); } catch { /* keep it as typed */ } // mail scanners wrap links
-    const token = text.match(/[?&]token=(sl_[A-Za-z0-9_-]+)/)?.[1];
-    setProblem(token ? "" : t("adBadLink"));
-    if (token) navigate("/sign-in?token=" + token);
+    if (!email.trim()) {
+      setProblem(t("adCodeNeedsEmail"));
+      return;
+    }
+    setProblem("");
+    api<{ status: string; choice_token?: string }>("/auth/code", { method: "POST", body: JSON.stringify({ email, code }) })
+      .then((result) => navigate(result.status === "choose" ? "/sign-in?choice=" + result.choice_token : "/chat"))
+      .catch((reason: Error) => setProblem(reason.message));
   }
 
   return (
     <form className="signin" onSubmit={submit}>
-      <p className="intro">{t("adPaste")}</p>
-      <input aria-label={t("adPasteLink")} placeholder={t("adPasteLink")} value={link} onChange={(event) => setLink(event.target.value)} dir="ltr" />
+      <p className="intro">{t("adCodeHelp")}</p>
+      <input aria-label={t("adCode")} placeholder={t("adCode")} value={code} onChange={(event) => setCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={12} dir="ltr" required />
       <button type="submit">{t("signIn")}</button>
       {problem ? <p className="error">{problem}</p> : null}
     </form>

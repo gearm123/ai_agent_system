@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useI18n } from "../i18n";
@@ -22,7 +22,7 @@ function consume(token: string): Promise<Consumed> {
 }
 
 /** `next` brings a Google or Microsoft sign-in back to another page than the staff app. */
-export function SignIn({ next = "" }: { next?: string }) {
+export function SignIn({ next = "", extra }: { next?: string; extra?: (email: string) => ReactNode }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -72,6 +72,7 @@ export function SignIn({ next = "" }: { next?: string }) {
   }
 
   return (
+    <>
     <form className="signin" onSubmit={submit}>
       {options.logo ? <img src={options.logo} alt="" style={{ width: 48, height: 48 }} /> : null}
       <h1>{options.name || t("signIn")}</h1>
@@ -95,5 +96,7 @@ export function SignIn({ next = "" }: { next?: string }) {
       {message ? <p className="error">{message}</p> : null}
       {params.get("error") ? <p className="error">{params.get("error")}</p> : null}
     </form>
+    {!choices.length && extra ? extra(email) : null}
+    </>
   );
 }

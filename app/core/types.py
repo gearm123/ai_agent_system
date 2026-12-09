@@ -53,6 +53,7 @@ class ToolContext:
     parent_conversation_id: str | None = None
     parent_run_id: str | None = None
     caller: str = "automation"  # staff, visitor or automation; see app/core/write_policy.py
+    pane: Any = None  # the Office task pane the run came from, for client tools
 
 
 @dataclass

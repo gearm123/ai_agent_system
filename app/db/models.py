@@ -1023,3 +1023,20 @@ class CompanyApiConnection(Base):
     row_limit: Mapped[int] = mapped_column(Integer, default=200, server_default="200")  # SQL: rows per query
     removed: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ClientAction(Base):
+    """One thing a run asked the Office task pane to do. No foreign keys: it never blocks deleting a chat."""
+
+    __tablename__ = "client_actions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    conversation_id: Mapped[str] = mapped_column(String(36), index=True)
+    session_id: Mapped[str] = mapped_column(String(36))  # the pane session that may answer
+    approval_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # an edit applied after approval
+    tool: Mapped[str] = mapped_column(String(100))
+    args: Mapped[dict] = mapped_column(JSON, default=dict)  # emptied once used: it can hold document text
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending, answered, expired
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

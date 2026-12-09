@@ -199,6 +199,7 @@ tr:last-child td { border-bottom: 0; }
 .chat-app.narrow .chat-history { width: 100%; border: 0; }
 .chat-app.narrow .chat-column { padding: 0 10px; min-width: 0; }
 .chat-app.narrow .chat-toolbar { flex-wrap: wrap; }
+.chat-app.narrow .banner { white-space: pre-wrap; overflow-wrap: anywhere; }
 .addin { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
 .addin-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .addin-bar .addin-host { margin-inline-end: auto; color: var(--muted); }

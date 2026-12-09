@@ -5,6 +5,7 @@ import { useI18n } from "../i18n";
 import { Chat, PanelOptions } from "../pages/Chat";
 import { CompanyPicker } from "../shell";
 import { officeHost } from "./office";
+import { Action, clientInfo, runWordAction } from "./word";
 
 const SESSION_KEY = "addin-session";
 
@@ -16,6 +17,8 @@ export function Taskpane() {
   const [error, setError] = useState("");
   const [asking, setAsking] = useState<{ text: string; answer: (yes: boolean) => void } | null>(null);
   const dialog = useRef<any>(null);
+  const taken = useRef(new Set<string>());
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
 
   function forget() {
     localStorage.removeItem(SESSION_KEY);
@@ -76,7 +79,33 @@ export function Taskpane() {
     api("/addin/sign-out", { method: "POST" }).catch(() => undefined).finally(forget);
   }
 
+  /** Does one action in the document and reports what happened. */
+  async function perform(action: Action) {
+    const result = await runWordAction(action.tool, action.args);
+    await api(`/addin/actions/${action.id}/result`, { method: "POST", body: JSON.stringify({ result }) });
+  }
+
+  /** Each action is taken once, and they run one at a time. */
+  function take(key: string, job: () => Promise<void>) {
+    if (taken.current.has(key)) return;
+    taken.current.add(key);
+    queue.current = queue.current.then(job).catch((reason: Error) => setError(reason.message));
+  }
+
+  function onThread(data: { client_actions?: Action[]; ready_edits?: string[] }) {
+    for (const action of data.client_actions || []) take(action.id, () => perform(action));
+    for (const id of data.ready_edits || []) {
+      take("approval:" + id, async () => {
+        const body = JSON.stringify({ document: clientInfo(host || "").document });
+        await perform(await api<Action>(`/addin/approvals/${id}/start`, { method: "POST", body }));
+      });
+    }
+  }
+
   const panel: PanelOptions = {
+    client: () => clientInfo(host || ""),
+    onThread,
+    decidesHere: (action) => host === "Word" && action.startsWith("word_"),
     confirm: (text) => new Promise((resolve) => setAsking({ text, answer: (yes) => { setAsking(null); resolve(yes); } })),
     approvalLink: (id) => <a href={`${window.location.origin}/app/approvals/${id}`} target="_blank" rel="noreferrer">{t("adOpenApproval")}</a>,
   };

@@ -18,6 +18,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core import client_actions
 from app.api.widgets import DisplayMode, HandoffMode, _branding, _origins, _public, _require_agent
 from app.api.onboarding import new_company_id, website_url
 from app.companies import current_company, load_company, overlay, save_company_config, seal_token
@@ -119,6 +120,7 @@ class ChatIn(BaseModel):
     conversation_id: str | None = None
     documents: list[InputDocument] = Field(default_factory=list)
     context: dict | None = None
+    client: dict | None = None  # the Office task pane: its host and what it can do
 
 
 class ApprovalEdit(BaseModel):
@@ -528,6 +530,7 @@ async def staff_messages(
         )
     ).all()
     return {
+        **await client_actions.for_pane(session, request, actor.user_id, conversation.id),
         "id": conversation.id,
         "title": conversation.title or "",
         "agent_name": conversation.agent_name,
@@ -682,6 +685,7 @@ async def staff_send(
             documents=[item.model_dump() for item in body.documents],
             context=context,
             trigger="chat",
+            pane=client_actions.pane_from(request, body.client),
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Conversation not found.") from exc

@@ -7,7 +7,7 @@ import { Markdown } from "../Markdown";
 
 interface Agent { name: string; title: string; description: string }
 interface Thread { id: string; agent_name: string; title: string; handled_by: string; updated_at: string }
-interface ApprovalLine { id: string; status: string; summary: string; method?: string; path?: string; note?: string; can_decide?: boolean }
+interface ApprovalLine { id: string; status: string; summary: string; method?: string; path?: string; note?: string; can_decide?: boolean; action?: string }
 interface Msg { id: string; role: string; type: string; content: Record<string, unknown> }
 interface Run { text: string; files: string[]; asked: number; stopping?: boolean }
 interface OpenThread {
@@ -31,6 +31,12 @@ const ATTACH_TEXT = {
 export interface PanelOptions {
   confirm: (text: string) => Promise<boolean>;
   approvalLink: (id: string) => ReactNode;
+  /** What this host can do, sent with each message so the server offers its client tools. */
+  client: () => object;
+  /** Every poll of the open chat: the pane picks up the actions waiting for it. */
+  onThread: (data: object) => void;
+  /** Whether Approve and Reject are offered in the pane for this action. */
+  decidesHere: (action: string) => boolean;
 }
 
 export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: PanelOptions }) {
@@ -160,6 +166,7 @@ export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: 
       api<OpenThread>(`/staff/conversations/${current}/messages`).then((data) => {
         if (stop) return;
         setOpen(data);
+        panel?.onThread(data);
         if (sending) setActivity(actionLabel(data.messages, t, agents));
       }).catch(() => undefined);
     };
@@ -245,7 +252,7 @@ export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: 
       const documents = await Promise.all(attached.map(readFile));
       await api(`/staff/conversations/${id}/messages`, {
         method: "POST",
-        body: JSON.stringify({ agent_name: speaking, message: value, documents }),
+        body: JSON.stringify({ agent_name: speaking, message: value, documents, ...(panel ? { client: panel.client() } : {}) }),
       });
       loadThreads(speaking);
       const done = await api<OpenThread>(`/staff/conversations/${id}/messages`);
@@ -488,7 +495,7 @@ export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: 
             {(open?.approvals || []).filter((item) => !(open?.messages || []).some((message) => {
               const shown = message.content.approval as ApprovalLine | undefined;
               return shown?.id === item.id && shown.status === item.status;
-            })).map((item) => <ApprovalNote key={item.id} item={item} link={panel?.approvalLink(item.id)} onDecided={item.can_decide && !panel ? (status) => setOpen((thread) => thread && { ...thread, approvals: thread.approvals.map((row) => (row.id === item.id ? { ...row, status, can_decide: false } : row)) }) : undefined} />)}
+            })).map((item) => <ApprovalNote key={item.id} item={item} link={panel?.approvalLink(item.id)} onDecided={item.can_decide && (!panel || panel.decidesHere(item.action || "")) ? (status) => setOpen((thread) => thread && { ...thread, approvals: thread.approvals.map((row) => (row.id === item.id ? { ...row, status, can_decide: false } : row)) }) : undefined} />)}
             <div ref={bottom} />
           </div>
           {error || failures[viewKey] ? <p className="error">{error || failures[viewKey]}</p> : null}
@@ -583,7 +590,7 @@ export function ChangesCard({ message, onDecided }: { message: Msg; onDecided: (
   );
 }
 
-const APPROVAL_STATES = { pending: "lineWaiting", approved: "lineApproved", executed: "lineDone", rejected: "lineRejected", failed: "lineFailed" } as const;
+const APPROVAL_STATES = { pending: "lineWaiting", approved: "lineApproved", applying: "lineApproved", executed: "lineDone", rejected: "lineRejected", failed: "lineFailed" } as const;
 
 /** `onDecided` is given only when the server says this user may approve the pending item. */
 function ApprovalNote({ item, onDecided, link }: { item: ApprovalLine; onDecided?: (status: string) => void; link?: ReactNode }) {

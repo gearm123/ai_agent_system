@@ -41,7 +41,7 @@ from app.tools import register_all
 logger = logging.getLogger(__name__)
 UI_FILE = Path(__file__).resolve().parents[1] / "static" / "ui" / "index.html"
 APP_DIR = Path(__file__).resolve().parents[1] / "static" / "app"
-CSRF_EXEMPT = ("/auth/email", "/auth/consume", "/auth/choose", "/auth/embed", "/public/")
+CSRF_EXEMPT = ("/auth/email", "/auth/code", "/auth/consume", "/auth/choose", "/auth/embed", "/public/")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

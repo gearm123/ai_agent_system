@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connectors.api_connections import API_TOOL, find_connection, is_api_tool
 from app.connectors import mcp_client
+from app.core.client_actions import PANE_EDIT_TOOLS
 from app.core.registry import Registry
 from app.core.types import AgentConfig, ToolContext
 from app.core.write_paths import GOOGLE_WRITE_TOOLS, OUTLOOK_WRITE_TOOLS, WORD_WRITE_TOOLS
@@ -73,6 +74,10 @@ def word_summary(action: str, args: dict[str, Any]) -> str:
 def summarize_action(action: str, args: dict[str, Any]) -> str:
     if action == "email_send":
         return f"Send email to {args.get('to')} with subject '{args.get('subject')}'."
+    if action in PANE_EDIT_TOOLS:
+        from app.tools import word_pane
+
+        return word_pane.summary(action, args)
     if action in WORD_WRITE_TOOLS:
         return word_summary(action, args)
     if action in OUTLOOK_WRITE_TOOLS or action in GOOGLE_WRITE_TOOLS:
@@ -274,6 +279,9 @@ async def execute_approval(
     approval.decided_at = utcnow()
     approval.status = "approved"
     await session.commit()
+    if approval.action in PANE_EDIT_TOOLS:  # applied by the task pane that has the document, not here
+        await session.refresh(approval)
+        return approval
 
     spec = registry.get(approval.action)
     payload = approval.payload or {}
