@@ -107,7 +107,7 @@ interface ApiSettings {
   company_api_catalogs: Catalog[]; company_api_name: string; company_api_template: string; company_api_present: boolean;
   company_api_connections: Connection[];
 }
-interface Connection { id: string; name: string; base_url: string; auth: string; token_set: boolean; guide: string; paths: string[]; write_paths: object[]; catalogs: Catalog[]; template: string; kind?: string; query_fields?: string[]; mutation_fields?: string[] }
+interface Connection { id: string; name: string; base_url: string; auth: string; token_set: boolean; guide: string; paths: string[]; write_paths: object[]; catalogs: Catalog[]; template: string; kind?: string; query_fields?: string[]; mutation_fields?: string[]; row_limit?: number }
 interface Policy { default: string; rules: object[] }
 interface Template { key: string; name: string; base_url: string; auth: string; guide: string; allowed_paths: string[]; write_paths: object[]; write_policy: Policy }
 
@@ -128,7 +128,7 @@ const home = (row: ApiSettings) => (row.company_api_present || !row.company_api_
 export function AdminSection({ check, saved }: Props) {
   const { t } = useI18n();
   const [selected, setSelected] = useState("primary");
-  const [form, setForm] = useState({ type: "rest", queryFields: "", mutationFields: "", name: "", base: "", kind: "bearer", param: "", secret: "", guide: "", paths: "", writes: "approve", origins: "", mappings: "[]", rules: "[]" });
+  const [form, setForm] = useState({ rowLimit: "200", type: "rest", queryFields: "", mutationFields: "", name: "", base: "", kind: "bearer", param: "", secret: "", guide: "", paths: "", writes: "approve", origins: "", mappings: "[]", rules: "[]" });
   const [templates, setTemplates] = useState<Template[]>([]);
   const [picked, setPicked] = useState<Template | null>(null);
   const [stored, setStored] = useState<ApiSettings | null>(null);
@@ -151,7 +151,7 @@ export function AdminSection({ check, saved }: Props) {
     setStored(row);
     setPath(one.paths[0] || "");
     setCatalogs(one.catalogs);
-    setForm({ type: one.kind || "rest", queryFields: (one.query_fields || []).join("\n"), mutationFields: (one.mutation_fields || []).join("\n"), name: one.name, base: one.base_url, ...split(one.auth), secret: "", guide: one.guide, paths: one.paths.join("\n"), writes: row.write_policy.default, origins: row.embed_origins.join(", "), mappings: pretty(one.write_paths), rules: pretty(row.write_policy.rules) });
+    setForm({ rowLimit: String(one.row_limit || 200), type: one.kind || "rest", queryFields: (one.query_fields || []).join("\n"), mutationFields: (one.mutation_fields || []).join("\n"), name: one.name, base: one.base_url, ...split(one.auth), secret: "", guide: one.guide, paths: one.paths.join("\n"), writes: row.write_policy.default, origins: row.embed_origins.join(", "), mappings: pretty(one.write_paths), rules: pretty(row.write_policy.rules) });
   }
 
   useEffect(() => {
@@ -182,7 +182,7 @@ export function AdminSection({ check, saved }: Props) {
 
   /** Save the selected connection, then show it. `company` holds the settings shared by all connections. */
   async function store(row: ApiSettings, values: Omit<Connection, "id" | "token_set">, token: string, company: object) {
-    const graphql = values.kind === "graphql";
+    const graphql = values.kind === "graphql" || values.kind === "sql"; // never the first connection's slot
     const first = selected === "primary" && !graphql;
     if (first) {
       return show(await send<ApiSettings>("/staff/settings", "PUT", {
@@ -227,7 +227,7 @@ export function AdminSection({ check, saved }: Props) {
       await check();
       await store(stored, {
         name: form.name.trim(),
-        base_url: form.base,
+        base_url: form.type === "sql" ? "sql" : form.base,
         auth: form.kind === "header" || form.kind === "query" ? `${form.kind}:${form.param.trim()}` : form.kind,
         guide: form.guide,
         paths: list(form.paths, "\n"),
@@ -235,6 +235,7 @@ export function AdminSection({ check, saved }: Props) {
         catalogs: catalogs.filter((item) => item.path.trim()),
         template: picked?.key || chosen(stored, selected).template,
         kind: form.type,
+        row_limit: Math.min(1000, Math.max(1, Number(form.rowLimit) || 200)),
         query_fields: list(form.queryFields, "\n"),
         mutation_fields: list(form.mutationFields, "\n"),
       }, form.secret, {
@@ -278,7 +279,7 @@ export function AdminSection({ check, saved }: Props) {
     setResult("");
     test.submit(async () => {
       await check();
-      const done = await send<{ ok: boolean; mode: string; detail: string }>("/staff/company-api/test", "POST", { ...(form.type === "graphql" ? { query: path } : { path }), connection: selected === "primary" ? "" : selected });
+      const done = await send<{ ok: boolean; mode: string; detail: string }>("/staff/company-api/test", "POST", { ...(form.type === "graphql" || form.type === "sql" ? { query: path } : { path }), connection: selected === "primary" ? "" : selected });
       if (!done.ok) throw new Error(done.detail);
       setResult(t(done.mode === "live" ? "suTestOk" : "suTestMock"));
     }, t("done"));
@@ -311,7 +312,7 @@ export function AdminSection({ check, saved }: Props) {
         {connections.length ? <button type="button" className="ghost" onClick={() => stored && show(stored, "new")}>{t("suAddApi")}</button> : null}
         {selected === "new" ? <p role="status">{t("suNewApi")}</p> : null}
       </section>
-      {form.type === "graphql" ? null : <ImportApi
+      {form.type !== "rest" ? null : <ImportApi
         key={selected}
         current={current}
         ready={Boolean(stored)}
@@ -340,41 +341,47 @@ export function AdminSection({ check, saved }: Props) {
               <select value={form.type} onChange={(event) => { setForm({ ...form, type: event.target.value }); setPath(""); }}>
                 <option value="rest">{t("suTypeRest")}</option>
                 <option value="graphql">{t("suTypeGraphql")}</option>
+                <option value="sql">{t("suTypeSql")}</option>
               </select>
             </label>
           )}
           <label style={block}>{t("suApiName")}<input dir="auto" maxLength={100} required={selected !== "primary"} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-          <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" required={selected !== "primary"} value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>
-          <label style={block}>{t("suAuth")}
+          {form.type === "sql" ? null : <label style={block}>{t("suBaseUrl")}<input type="url" dir="ltr" required={selected !== "primary"} value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })} /></label>}
+          {form.type === "sql" ? null : <label style={block}>{t("suAuth")}
             <select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value })}>
               {["bearer", "header", "query", "basic", "none"].map((kind) => <option key={kind}>{kind}</option>)}
             </select>
-          </label>
-          {form.kind === "header" || form.kind === "query" ? <label style={block}>{t("suAuthName")}<input dir="ltr" required value={form.param} onChange={(event) => setForm({ ...form, param: event.target.value })} /></label> : null}
-          <label style={block}>{t("suSecret")}<input type="password" autoComplete="new-password" dir="ltr" placeholder={t(one?.token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
+          </label>}
+          {form.type !== "sql" && (form.kind === "header" || form.kind === "query") ? <label style={block}>{t("suAuthName")}<input dir="ltr" required value={form.param} onChange={(event) => setForm({ ...form, param: event.target.value })} /></label> : null}
+          <label style={block}>{t(form.type === "sql" ? "suSqlUrl" : "suSecret")}{form.type === "sql" ? <small style={muted}>{t("suSqlHint")}</small> : null}<input type="password" autoComplete="new-password" dir="ltr" required={form.type === "sql" && !one?.token_set} placeholder={form.type === "sql" ? "postgresql://user:password@host:5432/database" : t(one?.token_set ? "suSecretSet" : "suSecretNone")} value={form.secret} onChange={(event) => setForm({ ...form, secret: event.target.value })} /></label>
         </Step>
         <Step number={4} title={t("stTest")} help={t("suTestHelp")}>
           <div className="row">
-            {form.type === "graphql" ? (
-              <textarea dir="ltr" rows={3} spellCheck={false} style={mono} aria-label={t("suTryQuery")} placeholder="query { … }" value={path} onChange={(event) => setPath(event.target.value)} />
+            {form.type === "graphql" || form.type === "sql" ? (
+              <textarea dir="ltr" rows={3} spellCheck={false} style={mono} aria-label={t("suTryQuery")} placeholder={form.type === "sql" ? "SELECT … FROM …" : "query { … }"} value={path} onChange={(event) => setPath(event.target.value)} />
             ) : (
               <input dir="ltr" list="allowed-paths" aria-label={t("suPaths")} value={path} onChange={(event) => setPath(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (path && !test.busy && selected !== "new") tryPath(); } }} />
             )}
             <datalist id="allowed-paths">{one?.paths.map((item) => <option key={item} value={item} />)}</datalist>
-            <Button busy={test.busy} busyText={t("inProgress")} disabled={!path || selected === "new"} onClick={tryPath}>{t(form.type === "graphql" ? "suTryQuery" : "suTest")}</Button>
+            <Button busy={test.busy} busyText={t("inProgress")} disabled={!path || selected === "new"} onClick={tryPath}>{t(form.type === "graphql" || form.type === "sql" ? "suTryQuery" : "suTest")}</Button>
           </div>
           {result ? <p role="status" style={{ color: "#1a7f37" }}>{result}</p> : null}
           <Problem text={test.error} />
         </Step>
-        <Step number={5} title={t("stSafety")} help={t("stSafetyHelp")}>
+        {form.type === "sql" ? null : <Step number={5} title={t("stSafety")} help={t("stSafetyHelp")}>
           <label style={block}>{t("suWrites")}
             <select value={form.writes} onChange={(event) => setForm({ ...form, writes: event.target.value })}><option value="approve">{t("suApprove")}</option><option value="auto">{t("suAuto")}</option></select>
             <small style={muted}>{t("helpPolicy")}</small>
           </label>
-        </Step>
+        </Step>}
         <Advanced>
           <label style={block}>{t("suGuide")}<textarea dir="auto" rows={6} value={form.guide} onChange={(event) => setForm({ ...form, guide: event.target.value })} /></label>
-          {form.type === "graphql" ? (
+          {form.type === "sql" ? (
+            <>
+              <label style={block}>{t("suTables")}<textarea dir="ltr" rows={3} spellCheck={false} style={mono} value={form.queryFields} onChange={(event) => setForm({ ...form, queryFields: event.target.value })} /><small style={muted}>{t("suTablesHelp")}</small></label>
+              <label style={block}>{t("suRowLimit")}<input type="number" min={1} max={1000} dir="ltr" value={form.rowLimit} onChange={(event) => setForm({ ...form, rowLimit: event.target.value })} /></label>
+            </>
+          ) : form.type === "graphql" ? (
             <>
               <label style={block}>{t("suQueryFields")}<textarea dir="ltr" rows={3} spellCheck={false} style={mono} value={form.queryFields} onChange={(event) => setForm({ ...form, queryFields: event.target.value })} /><small style={muted}>{t("helpGraphqlFields")}</small></label>
               <label style={block}>{t("suMutationFields")}<textarea dir="ltr" rows={3} spellCheck={false} style={mono} value={form.mutationFields} onChange={(event) => setForm({ ...form, mutationFields: event.target.value })} /><small style={muted}>{t("helpMutationFields")}</small></label>
@@ -382,8 +389,8 @@ export function AdminSection({ check, saved }: Props) {
           ) : (
             <label style={block}>{t("suPaths")}<textarea dir="ltr" rows={3} value={form.paths} onChange={(event) => setForm({ ...form, paths: event.target.value })} /><small style={muted}>{t("helpPaths")}</small></label>
           )}
-          {form.type === "graphql" ? null : <ApiCatalogs rows={catalogs} change={setCatalogs} />}
-          {form.type === "graphql" ? null : <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={mono} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /><small style={muted}>{t("wpPathsHelp")}</small></label>}
+          {form.type !== "rest" ? null : <ApiCatalogs rows={catalogs} change={setCatalogs} />}
+          {form.type !== "rest" ? null : <label style={block}>{t("wpPaths")}<textarea dir="ltr" rows={6} spellCheck={false} style={mono} value={form.mappings} onChange={(event) => setForm({ ...form, mappings: event.target.value })} /><small style={muted}>{t("wpPathsHelp")}</small></label>}
           <label style={block}>{t("suRules")}<textarea dir="ltr" rows={3} spellCheck={false} style={mono} value={form.rules} onChange={(event) => setForm({ ...form, rules: event.target.value })} /><small style={muted}>{t("helpRules")}</small></label>
           <label style={block}>{t("suEmbedOrigins")}<input dir="ltr" placeholder="https://admin.example.com" value={form.origins} onChange={(event) => setForm({ ...form, origins: event.target.value })} /><small style={muted}>{t("helpOrigins")}</small></label>
         </Advanced>

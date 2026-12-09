@@ -29,7 +29,7 @@ from app.core.change_history import change_history
 from app.core.changes import decide_changes
 from app.core.runner import active_runs, run_agent
 from app.core.run_log import costs_by_model
-from app.connectors import api_import, get_company_api
+from app.connectors import api_import, get_company_api, sql_db
 from app.connectors.api_connections import API_TOOL, PRIMARY, PRIMARY_NAME, connection_settings, load_connections, slug_for
 from app.connectors.mock_realty import REALTY_DATASET
 from app.connectors.templates import TEMPLATES
@@ -1864,6 +1864,7 @@ async def staff_settings(request: Request, session: AsyncSession = Depends(get_s
                 "token_set": bool(item.token), "guide": item.guide, "paths": item.paths,
                 "write_paths": item.write_paths, "catalogs": item.catalogs, "template": item.template,
                 "kind": item.kind, "query_fields": item.query_fields, "mutation_fields": item.mutation_fields,
+                "row_limit": item.row_limit,
             }
             for item in await load_connections(session, request.app.state.settings, actor.customer_id)
         ],
@@ -1977,9 +1978,24 @@ class ConnectionIn(BaseModel):
     write_paths: list[WritePath] = Field(default_factory=list)
     catalogs: list[Catalog] = Field(default_factory=list, max_length=20)
     template: str = Field(default="", max_length=40)
-    kind: Literal["rest", "graphql"] = "rest"
+    kind: Literal["rest", "graphql", "sql"] = "rest"
+    row_limit: int = Field(default=200, ge=1, le=1000)
     query_fields: list[str] = Field(default_factory=list, max_length=200)
     mutation_fields: list[str] = Field(default_factory=list, max_length=200)
+
+
+def _sql_url(body: ConnectionIn, values: dict, *, required: bool) -> None:
+    """A SQL connection's URL is its secret. It must be PostgreSQL or MySQL; the address shown is only the kind."""
+    if values.get("kind") != "sql":
+        return
+    url = body.token.strip()
+    if not url and required:
+        raise HTTPException(status_code=400, detail="A SQL connection needs its connection URL.")
+    if url:
+        try:
+            values["base_url"] = sql_db.parse_url(url)[0]
+        except sql_db.Refused as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 def _connection_values(body: ConnectionIn) -> dict:
@@ -1989,6 +2005,15 @@ def _connection_values(body: ConnectionIn) -> dict:
     paths = [item.strip() for item in body.paths if item.strip()]
     if not all(records.allowed(item.path, paths) for item in body.catalogs):
         raise HTTPException(status_code=400, detail="Every catalog must be under one of the allowed API paths.")
+    if body.kind == "sql":  # allowed tables and a row limit; the URL is the secret, checked where it is saved
+        tables = [item.strip() for item in body.query_fields if item.strip()]
+        if not tables or not all(sql_db.valid_table(item) for item in tables):
+            raise HTTPException(status_code=400, detail="Give the allowed tables, as table or schema.table, one per line.")
+        return {
+            "name": name, "base_url": "sql", "auth": "none", "guide": body.guide, "paths": [], "write_paths": [],
+            "catalogs": [], "template": "", "kind": "sql", "query_fields": tables, "mutation_fields": [],
+            "row_limit": body.row_limit,
+        }
     if body.kind == "graphql":  # root-field allow-lists instead of paths, mappings and catalogs
         names = [[item.strip() for item in raw if item.strip()] for raw in (body.query_fields, body.mutation_fields)]
         if not all(re.fullmatch(r"[_A-Za-z][_0-9A-Za-z]*", item) for group in names for item in group):
@@ -2028,7 +2053,8 @@ async def staff_api_connection_add(body: ConnectionIn, request: Request, session
     values = _connection_values(body)
     await _unused_name(session, actor.customer_id, values["name"])
     settings, token = request.app.state.settings, body.token.strip()
-    if values.get("kind") != "graphql" and not _has_first_api(await session.get(CustomerConfig, actor.customer_id)):
+    _sql_url(body, values, required=True)
+    if values.get("kind") not in ("graphql", "sql") and not _has_first_api(await session.get(CustomerConfig, actor.customer_id)):
         first = {f"company_api_{key}": value for key, value in values.items()}
         first.update(company_api_mode="live", company_api_dataset="")
         await save_company_config(session, settings, actor.customer_id, first, {"company_api_token": token})
@@ -2059,6 +2085,7 @@ async def staff_api_connection_save(
     actor, _user = await _ready(request, session, "admin")
     row = await _own_connection(session, actor.customer_id, connection_id)
     values = _connection_values(body)
+    _sql_url(body, values, required=False)
     await _unused_name(session, actor.customer_id, values["name"], row.id)
     changed = values["catalogs"] != list(row.catalogs or [])
     for key, value in values.items():
@@ -2211,6 +2238,8 @@ async def staff_company_api_test(
         if found is None:
             raise HTTPException(status_code=404, detail="Connection not found.")
         bound = connection_settings(request.app.state.settings, found)
+    if body.connection and body.connection != PRIMARY and found.kind == "sql":
+        return await _test_sql(request, found, body.query)
     if body.connection and body.connection != PRIMARY and found.kind == "graphql":
         return await _test_graphql(request, found, bound, body.query)
     path, _, query = body.path.strip().partition("?")
@@ -2280,3 +2309,10 @@ async def _test_graphql(request: Request, found: Any, bound: Any, query: str) ->
     failed = "error" in answer
     detail = _test_failure(answer, bound.company_api_token) if failed else ""
     return {"ok": not failed, "mode": "live", "detail": localized(request, detail)}
+
+
+async def _test_sql(request: Request, found: Any, sql: str) -> dict:
+    """One allowed SELECT with the saved URL. Only whether it worked comes back."""
+    answer = await sql_db.run(found, sql)
+    detail = str(answer.get("error") or "")
+    return {"ok": not detail, "mode": "live", "detail": localized(request, detail)}

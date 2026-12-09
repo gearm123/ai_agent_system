@@ -396,6 +396,10 @@ def connection_guides_section(company, tool_names: list[str]) -> str:
     for item in getattr(company, "company_api_connections", None) or []:
         if item.tool not in tool_names:
             continue
+        if item.kind == "sql":
+            tables = ", ".join(item.query_fields) or "none"
+            parts.append(f"{item.name} read-only SQL database guide (use {item.tool} with one SELECT in sql; at most {item.row_limit} rows):\nAllowed tables: {tables}.\n{item.guide.strip()[:6000]}")
+            continue
         if item.kind == "graphql":
             lists = f"Allowed query fields: {', '.join(item.query_fields) or 'none'}. Allowed mutation fields: {', '.join(item.mutation_fields) or 'none'}."
             parts.append(f"{item.name} GraphQL API guide (use {item.tool} with query, variables and summary; mutations wait for approval):\n{lists}\n{item.guide.strip()[:6000]}")

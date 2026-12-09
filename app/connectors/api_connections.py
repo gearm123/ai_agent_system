@@ -38,6 +38,7 @@ class ApiConnection:
     kind: str = "rest"  # rest, or graphql: one endpoint, with allow-lists of root fields instead of paths
     query_fields: list[str] = field(default_factory=list)
     mutation_fields: list[str] = field(default_factory=list)
+    row_limit: int = 200  # sql: most rows one query returns (its allowed tables are in query_fields, its URL is the token)
 
     @property
     def tool(self) -> str:
@@ -101,6 +102,7 @@ async def load_connections(session: AsyncSession, settings: Any, customer_id: st
             kind=row.kind or "rest",
             query_fields=[str(item) for item in row.query_fields or []],
             mutation_fields=[str(item) for item in row.mutation_fields or []],
+            row_limit=row.row_limit or 200,
         )
         for row in (await session.execute(query)).scalars()
     ]

@@ -271,10 +271,47 @@ def _graphql_spec(connection: ApiConnection) -> ToolSpec:
     )
 
 
+_SQL_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "sql": {"type": "string", "description": "One SELECT query over the allowed tables."},
+        "summary": {"type": "string", "description": "Short plain description of what the query looks up."},
+    },
+    "required": ["sql"],
+}
+
+
+def _sql_spec(connection: ApiConnection) -> ToolSpec:
+    tool = connection.tool
+
+    async def request(ctx: ToolContext, sql: str, summary: str | None = None) -> dict:
+        from app.connectors import sql_db
+
+        company = current_company.get()
+        if company is None or company.customer_id != ctx.customer_id:
+            company = await load_company(ctx.session, ctx.settings, ctx.customer_id)
+        found = find_connection(company, tool)  # read again: it may have been edited or removed since
+        if found is None or found.kind != "sql":
+            return {"error": "This API connection was removed."}
+        return await sql_db.run(found, sql)
+
+    return ToolSpec(
+        name=tool,
+        description=(
+            f"Run one read-only SELECT query on the {connection.name} database. Only the allowed tables can be read, "
+            "the result is limited to a number of rows, and nothing can be changed. Database errors come back as an error."
+        ),
+        parameters=_SQL_PARAMETERS,
+        implementation=request,
+    )
+
+
 def connection_spec(connection: ApiConnection) -> ToolSpec:
     """The request tool of an additional API connection."""
     if connection.kind == "graphql":
         return _graphql_spec(connection)
+    if connection.kind == "sql":
+        return _sql_spec(connection)
     tool = connection.tool
 
     async def request(
