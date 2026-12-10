@@ -14,7 +14,7 @@ from app.db.models import (
     CompanyApiConnection, CompanyRecord, AgentRun, Approval, ApprovalPolicy, ChangeRecord, CompanyKey, Contact, ContactSession, Conversation, Customer,
     CustomerAgent, CustomerConfig, CustomerConnection, CustomerSource, Draft, EmailLoginCode, GeminiCall, IndexedItem,
     Job, KnowledgeChunk, McpServer, MemoryNote, Message, Notification, Reminder, RunEvent, Schedule, SourceItem, SourceMap,
-    SkippedChat, SlackCard, SlackWorkspace, TeamsCard, TeamsTenant, SourceSync, SyncCost, StaffLoginToken, StaffSession, SmsChat, SmsOptOut, LineChat, LineConnection, TelegramBot, TelegramChat, ToolCallRecord, TwilioConnection, UploadedItem, User, UserSource, VoiceCall, WhatsAppChat, WhatsAppNumber, MetaChat, MetaPage, Widget,
+    SkippedChat, SlackCard, SlackWorkspace, TeamsCard, TeamsTenant, SourceSync, SyncCost, StaffLoginToken, StaffSession, SmsChat, SmsOptOut, LineChat, LineConnection, TelegramBot, TelegramChat, ToolCallRecord, TwilioConnection, UploadedItem, User, UserSource, VoiceCall, WhatsAppChat, WhatsAppContact, WhatsAppNumber, MetaChat, MetaPage, Widget,
 )
 from app.staff.access import PLATFORM_ROLE
 
@@ -67,6 +67,7 @@ async def export_company(session: AsyncSession, company_id: str) -> bytes:
             ("telegram_chats", TelegramChat, TelegramChat.company_id),
             ("whatsapp_numbers", WhatsAppNumber, WhatsAppNumber.company_id),
             ("whatsapp_chats", WhatsAppChat, WhatsAppChat.company_id),
+            ("whatsapp_contacts", WhatsAppContact, WhatsAppContact.company_id),
             ("twilio_connections", TwilioConnection, TwilioConnection.company_id),
             ("sms_chats", SmsChat, SmsChat.company_id),
             ("sms_opt_outs", SmsOptOut, SmsOptOut.company_id),
@@ -125,7 +126,7 @@ async def delete_company(session: AsyncSession, company_id: str) -> None:
             await run(delete(model).where(model.customer_id == company_id))
         numbers = select(TwilioConnection.id).where(TwilioConnection.company_id == company_id)
         await session.execute(delete(VoiceCall).where(VoiceCall.connection_id.in_(numbers)))
-        for model in (SlackCard, SlackWorkspace, TeamsCard, TeamsTenant, TelegramChat, TelegramBot, WhatsAppChat, WhatsAppNumber, SmsChat, TwilioConnection, SmsOptOut, LineChat, LineConnection, MetaChat, MetaPage, McpServer):
+        for model in (SlackCard, SlackWorkspace, TeamsCard, TeamsTenant, TelegramChat, TelegramBot, WhatsAppChat, WhatsAppContact, WhatsAppNumber, SmsChat, TwilioConnection, SmsOptOut, LineChat, LineConnection, MetaChat, MetaPage, McpServer):
             await run(delete(model).where(model.company_id == company_id))
         await run(update(AgentRun).where(AgentRun.customer_id == company_id).values(parent_run_id=None))
         await run(delete(AgentRun).where(AgentRun.customer_id == company_id))

@@ -424,6 +424,8 @@ class WhatsAppNumber(Base):
     coexistence: Mapped[bool] = mapped_column(Boolean, default=False)  # the number is also in the WhatsApp Business app
     answers: Mapped[bool] = mapped_column(Boolean, default=True)  # whether the agent answers on this number
     removed: Mapped[bool] = mapped_column(Boolean, default=False)  # the business unlinked us from the phone app
+    rules: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # coexistence: when the agent answers
+    sync: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # coexistence: the history and contacts request
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -443,6 +445,24 @@ class WhatsAppChat(Base):
     conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
     last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WhatsAppContact(Base):
+    """One phone on a number shared with the WhatsApp Business app. No message content from history is kept."""
+
+    __tablename__ = "whatsapp_contacts"
+    __table_args__ = (UniqueConstraint("bot_id", "phone", name="uq_whatsapp_contacts_bot_phone"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("whatsapp_numbers.id"))
+    phone: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(200), default="")  # as saved in the owner's phone, for staff only
+    known: Mapped[bool] = mapped_column(Boolean, default=False)  # from history or the saved contacts
+    marked: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # set by staff, and wins over known
+    agent_off: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    owner_replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class TwilioConnection(Base):

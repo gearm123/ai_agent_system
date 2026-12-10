@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.conversations import _readable
 from app.core.handoff import STAFF_ROLES, record_event, staff_member, waiting_seconds
-from app.db.models import Conversation, Message, User, utcnow
-from app.channels import line_chat, sms_chat, twilio
+from app.db.models import Conversation, Message, User, WhatsAppContact, WhatsAppNumber, utcnow
+from app.channels import line_chat, sms_chat, twilio, whatsapp_coexist
 from app.channels.chat import queue_reply
 from app.channels.windowed import CHANNELS, window_open
 from app.queue.jobs import SEND_KINDS
@@ -92,6 +93,92 @@ async def calls(request: Request, session: AsyncSession = Depends(get_session)) 
         )
         for row in result.scalars()
     ]
+
+
+class ContactIn(BaseModel):
+    known: bool | None = None
+    agent_off: bool | None = None
+
+
+async def _shared_number(session: AsyncSession, company_id: str) -> WhatsAppNumber:
+    number = await session.scalar(
+        select(WhatsAppNumber).where(WhatsAppNumber.company_id == company_id, WhatsAppNumber.coexistence.is_(True))
+    )
+    if number is None:
+        raise HTTPException(status_code=404, detail="This company has no number shared with the WhatsApp Business app.")
+    return number
+
+
+@router.get("/inbox/whatsapp", response_model=list[InboxItem])
+async def whatsapp_chats(request: Request, session: AsyncSession = Depends(get_session)) -> list[InboxItem]:
+    """The latest chats of a number shared with the owner's phone, the agent's and the owner's alike."""
+    actor = require_actor(request.state.actor)
+    await _staff(session, actor)
+    number = await _shared_number(session, actor.customer_id)
+    rows = list((await session.scalars(
+        select(Conversation)
+        .where(Conversation.customer_id == actor.customer_id, Conversation.channel == "whatsapp")
+        .order_by(Conversation.updated_at.desc())
+        .limit(100)
+    )).all())
+    names = {
+        contact.phone: contact.name
+        for contact in await session.scalars(
+            select(WhatsAppContact).where(
+                WhatsAppContact.bot_id == number.id,
+                WhatsAppContact.phone.in_([row.channel_address or "" for row in rows]),
+            )
+        )
+    }
+    return [
+        InboxItem(
+            id=row.id, agent_name=row.agent_name, user_id=None,
+            title=names.get(row.channel_address) or f"+{row.channel_address}", escalation_reason=None,
+            escalation_summary=None, escalated_at=row.updated_at, waiting_seconds=waiting_seconds(row.updated_at),
+            assigned_to=row.assigned_to, handled_by=row.handled_by,
+        )
+        for row in rows
+    ]
+
+
+async def _whatsapp_contact(request: Request, session: AsyncSession, conversation_id: str):
+    actor = require_actor(request.state.actor)
+    await _staff(session, actor)
+    conversation = await _readable(session, actor, conversation_id)
+    number = await _shared_number(session, actor.customer_id)
+    if conversation.channel != "whatsapp" or not conversation.channel_address:
+        raise HTTPException(status_code=404, detail="This is not a WhatsApp chat.")
+    return number, conversation.channel_address
+
+
+def _contact_out(number: WhatsAppNumber, phone: str, contact: WhatsAppContact | None) -> dict:
+    return {
+        "phone": phone,
+        "name": contact.name if contact else "",
+        "known": whatsapp_coexist.is_known(contact),
+        "agent_off": bool(contact and contact.agent_off),
+        "quiet_until": whatsapp_coexist.quiet_until(number, contact),
+    }
+
+
+@router.get("/conversations/{conversation_id}/whatsapp-contact")
+async def read_contact(conversation_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    number, phone = await _whatsapp_contact(request, session, conversation_id)
+    return _contact_out(number, phone, await whatsapp_coexist.contact_of(session, number, phone))
+
+
+@router.put("/conversations/{conversation_id}/whatsapp-contact")
+async def save_contact(
+    conversation_id: str, body: ContactIn, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    number, phone = await _whatsapp_contact(request, session, conversation_id)
+    contact = await whatsapp_coexist.contact_for(session, number, phone)
+    if body.known is not None:
+        contact.marked = body.known
+    if body.agent_off is not None:
+        contact.agent_off = body.agent_off
+    await session.commit()
+    return _contact_out(number, phone, contact)
 
 
 @router.get("/conversations/{conversation_id}/recordings/{recording_sid}")
@@ -202,6 +289,8 @@ async def reply(
         author_id=user.id,
     )
     out = MessageOut.model_validate(message, from_attributes=True)
+    if conversation.channel == "whatsapp":  # delayed messages must not hold this reply back
+        await whatsapp_coexist.release(session, conversation.customer_id, conversation.channel_address or "")
     if conversation.channel in SEND_KINDS:
         await queue_reply(session, conversation, body.text)
     return out

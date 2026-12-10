@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+from datetime import timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import PlainTextResponse
@@ -15,9 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.meta_webhook import handshake, signed_body
 from app.api.public_chat import _limiter
 from app.api.widgets import _admin
-from app.channels import whatsapp
+from app.channels import whatsapp, whatsapp_coexist
+from app.channels.voice_transfer import hours_problem
 from app.channels.windowed import CHANNELS, queue_message
-from app.db.models import Customer, WhatsAppChat, WhatsAppNumber, Widget, new_id, utcnow
+from app.db.models import Customer, WhatsAppChat, WhatsAppContact, WhatsAppNumber, Widget, new_id, utcnow
 from app.deps import get_session, identify
 from app.knowledge.sanitize import clean_text
 from app.security.crypto import decrypt_text, encrypt_text
@@ -44,6 +47,20 @@ class NumberIn(BaseModel):
 
 class AnswersIn(BaseModel):
     answers: bool
+
+
+class OutsideHoursIn(BaseModel):
+    enabled: bool = False
+    days: list[int]
+    from_: str = Field(alias="from")
+    to: str
+
+
+class RulesIn(BaseModel):
+    who: Literal["new", "all"]
+    delay_minutes: int = Field(ge=0, le=720)
+    quiet_hours: int = Field(ge=0, le=720)
+    outside_hours: OutsideHoursIn
 
 
 async def _number(session: AsyncSession, company_id: str) -> WhatsAppNumber | None:
@@ -73,6 +90,8 @@ def _public(request: Request, row: WhatsAppNumber | None) -> dict:
         "answers": row.answers,
         "removed": row.removed,
     }
+    if row.coexistence:  # sync is null for a number connected before history was requested
+        shared = {**shared, "rules": whatsapp_coexist.rules_of(row), "sync": row.sync}
     if not row.app_secret_enc:
         return shared
     return {
@@ -170,6 +189,23 @@ async def set_answers(company_id: str, body: AnswersIn, request: Request, sessio
     return _public(request, row)
 
 
+@router.put("/{company_id}/rules")
+async def set_rules(company_id: str, body: RulesIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _admin(request, session, company_id)
+    row = await _number(session, company_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=NOT_CONNECTED)
+    if not row.coexistence:
+        raise HTTPException(status_code=409, detail="Answer rules are only for a number shared with the phone app.")
+    rules = body.model_dump(by_alias=True)
+    if problem := hours_problem({**rules["outside_hours"], "timezone": whatsapp_coexist.ZONE}):
+        raise HTTPException(status_code=400, detail=problem)
+    row.rules = rules
+    row.updated_at = utcnow()
+    await session.commit()
+    return _public(request, row)
+
+
 @router.delete("/{company_id}")
 async def delete_number(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     await _admin(request, session, company_id)
@@ -177,6 +213,7 @@ async def delete_number(company_id: str, request: Request, session: AsyncSession
     if row is None:
         raise HTTPException(status_code=404, detail=NOT_CONNECTED)
     await session.execute(delete(WhatsAppChat).where(WhatsAppChat.bot_id == row.id))
+    await session.execute(delete(WhatsAppContact).where(WhatsAppContact.bot_id == row.id))
     await session.delete(row)
     await session.commit()
     return {"deleted": True}
@@ -207,21 +244,24 @@ async def receive(request: Request, session: AsyncSession, row: WhatsAppNumber, 
     Not queued means no reply, read mark or handoff: the business answers in its phone app.
     """
     _log_other_fields(raw, row.company_id)
+    if row.coexistence:
+        await whatsapp_coexist.events(session, row, raw)
     if not row.answers:
         return
     for message_id, sender, text, name, at in _messages(raw, row.phone_number_id):
         if _limiter(request).allow(f"whatsapp:{row.id}:{sender}", 20, 60):
-            await queue_message(session, "whatsapp", row, message_id, sender, text, name, at)
+            delay = timedelta(minutes=whatsapp_coexist.rules_of(row)["delay_minutes"]) if row.coexistence else timedelta()
+            await queue_message(session, "whatsapp", row, message_id, sender, text, name, at, delay)
 
 
 def _log_other_fields(raw: bytes, company_id: str) -> None:
-    """Echoes of the phone app, history and contact sync are accepted and not yet used."""
+    """Anything but messages: read only for a number shared with the phone app."""
     try:
         fields = {str(change.get("field")) for entry in json.loads(raw)["entry"] for change in entry["changes"]}
     except (ValueError, KeyError, TypeError, AttributeError):
         return
     if other := sorted(fields - {"messages", "None"}):
-        logger.info("Ignored WhatsApp %s events for company %s", ", ".join(other), company_id)
+        logger.info("WhatsApp %s events for company %s", ", ".join(other), company_id)
 
 
 def _messages(raw: bytes, phone_number_id: str) -> list[tuple[str, str, str, str, int]]:

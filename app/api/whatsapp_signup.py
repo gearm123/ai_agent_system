@@ -16,8 +16,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.connect_link import WHATSAPP, _platform_browser, _stored, read_link, set_link
-from app.channels import meta, whatsapp
-from app.db.models import CustomerConfig, WhatsAppChat, WhatsAppNumber, Widget, new_id, utcnow
+from app.channels import meta, whatsapp, whatsapp_coexist
+from app.db.models import CustomerConfig, WhatsAppChat, WhatsAppContact, WhatsAppNumber, Widget, new_id, utcnow
 from app.deps import get_session
 from app.security.crypto import decrypt_text, encrypt_text
 
@@ -102,6 +102,7 @@ async def finish(body: SignupIn, request: Request, session: AsyncSession = Depen
     session.add(row)
     set_link(config, keep=False, platform=WHATSAPP)  # one connection per link
     await session.commit()
+    await whatsapp_coexist.request_sync(session, row, token)  # Meta allows this only in the first 24 hours
     # Only the page that connected gets this, to undo it. It is encrypted and short-lived.
     ticket = encrypt_text(settings, json.dumps([row.id, int(time.time()) + TICKET_MINUTES * 60]))
     return {"display_number": row.display_number, "ticket": ticket}
@@ -118,6 +119,7 @@ async def disconnect(body: TicketIn, request: Request, session: AsyncSession = D
     except Exception:
         raise _refuse(410, "This page has expired.") from None
     await session.execute(delete(WhatsAppChat).where(WhatsAppChat.bot_id == row_id))
+    await session.execute(delete(WhatsAppContact).where(WhatsAppContact.bot_id == row_id))
     await session.execute(delete(WhatsAppNumber).where(WhatsAppNumber.id == row_id))
     await session.commit()
     return {"deleted": True}

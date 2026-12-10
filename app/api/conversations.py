@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.channels.deliver import shared_with_phone
 from app.core.handoff import staff_may_open, staff_member
 from app.deps import get_session, identify, require_actor
 from app.db.repositories import get_conversation, list_conversations, list_messages
@@ -92,6 +93,10 @@ async def _readable(session, actor, conversation_id: str):
         raise HTTPException(status_code=404, detail="Conversation not found.")
     if getattr(actor, "platform_admin", False) or conversation.user_id == actor.user_id:
         return conversation
-    if await staff_member(session, actor.customer_id, actor.user_id) is not None and staff_may_open(conversation):
-        return conversation
+    if await staff_member(session, actor.customer_id, actor.user_id) is not None:
+        # On a number shared with the owner's phone, the team follows every chat.
+        if staff_may_open(conversation) or (
+            conversation.channel == "whatsapp" and await shared_with_phone(session, actor.customer_id)
+        ):
+            return conversation
     raise HTTPException(status_code=404, detail="Conversation not found.")

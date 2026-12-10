@@ -14,7 +14,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels import chat as shared
-from app.channels import meta, whatsapp
+from app.channels import meta, whatsapp, whatsapp_coexist
 from app.companies import CompanyCredentials, load_company
 from app.config import Settings
 from app.db.models import Conversation, MetaChat, MetaPage, WhatsAppChat, WhatsAppNumber, utcnow
@@ -96,7 +96,8 @@ async def window_open(session: AsyncSession, conversation: Conversation) -> bool
 
 
 async def queue_message(
-    session: AsyncSession, name: str, config, message_id: str, chat_id: str, text: str, sender_name: str, at: int
+    session: AsyncSession, name: str, config, message_id: str, chat_id: str, text: str, sender_name: str, at: int,
+    delay: timedelta = timedelta(),
 ) -> None:
     """Note when the person wrote, then queue. An empty text is a message that is not text."""
     channel = CHANNELS[name]
@@ -109,6 +110,7 @@ async def queue_message(
     await shared.queue_inbound(
         session, channel.update_kind, name, config, message_id, chat_id,
         {"channel": name, "text": text, "name": sender_name, "message_id": message_id, "at": at},
+        utcnow() + delay,
     )
 
 
@@ -133,6 +135,10 @@ async def send_reply(session: AsyncSession, settings: Settings, payload: dict) -
 async def answer_message(session: AsyncSession, payload: dict, *, settings: Settings, registry, gemini, agents: dict) -> None:
     channel = CHANNELS[payload.get("channel") or "whatsapp"]
     config = await session.get(channel.config, payload.get("bot_id"))
+    if payload.get("echo"):  # the owner's own reply: only recorded
+        if config is not None:
+            await whatsapp_coexist.record_echo(session, config, payload)
+        return
     if not getattr(config, "answers", True):  # switched off while the message waited
         return
     found = await shared.widget_agent(session, config, agents)
@@ -140,6 +146,12 @@ async def answer_message(session: AsyncSession, payload: dict, *, settings: Sett
         return
     widget, agent = found
     company = await load_company(session, settings, config.company_id)
+    if getattr(config, "coexistence", False):
+        await whatsapp_coexist.answer(
+            session, config, widget, agent, company, payload,
+            settings=settings, registry=registry, gemini=gemini, agents=agents,
+        )
+        return
     chat_id = str(payload["chat_id"])
     text = str(payload["text"])
     chat = await shared.stored_chat(

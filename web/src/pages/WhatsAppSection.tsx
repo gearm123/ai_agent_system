@@ -12,6 +12,80 @@ const WHATSAPP: MetaKind = {
   paste: "waPaste", needAll: "waNeedAll", needWidget: "waNeedWidget", confirm: "waConfirm", tested: "waTested",
 };
 
+interface Rules {
+  who: "new" | "all"; delay_minutes: number; quiet_hours: number;
+  outside_hours: { enabled: boolean; days: number[]; from: string; to: string };
+}
+interface Sync { contacts?: { state: string }; history?: { state: string; progress?: number } }
+
+const SYNC_STATES: Record<string, "waSyncRequested" | "waSyncReceiving" | "waSyncDone" | "waSyncDeclined" | "waSyncFailed"> = {
+  requested: "waSyncRequested", receiving: "waSyncReceiving", done: "waSyncDone", declined: "waSyncDeclined", failed: "waSyncFailed",
+};
+
+/** What Meta was asked to send after connecting. A number connected before that was asked has no state. */
+function SyncState({ sync }: { sync: Sync | null }) {
+  const { t } = useI18n();
+  if (!sync) return <p role="status">{t("waSyncNever")}</p>;
+  return (
+    <p style={muted}>
+      {([["waSyncContacts", sync.contacts], ["waSyncHistory", sync.history]] as const).map(([label, part]) => part ? (
+        <span key={label} style={{ display: "block" }}>
+          {t(label)}: {t(SYNC_STATES[part.state] || "waSyncRequested")}{part.state === "receiving" && "progress" in part ? ` (${part.progress}%)` : ""}
+        </span>
+      ) : null)}
+    </p>
+  );
+}
+
+function AnswerRules({ id, saved, check }: { id: string; saved: Rules; check?: () => Promise<void> }) {
+  const { t, lang } = useI18n();
+  const [rules, setRules] = useState(saved);
+  const hours = rules.outside_hours;
+  const changeHours = (part: Partial<Rules["outside_hours"]>) => setRules((found) => ({ ...found, outside_hours: { ...found.outside_hours, ...part } }));
+  const dayName = (day: number) => new Date(Date.UTC(2023, 0, 1 + day)).toLocaleDateString(lang, { weekday: "short", timeZone: "UTC" }); // 1 Jan 2023 was a Sunday
+
+  async function save() {
+    await check?.();
+    const found = await send<{ rules: Rules }>(`/whatsapp/${id}/rules`, "PUT", rules);
+    setRules(found.rules);
+  }
+
+  return (
+    <fieldset style={block}>
+      <legend>{t("waRules")}</legend>
+      <label style={block}>{t("waWho")}{" "}
+        <select value={rules.who} onChange={(event) => setRules({ ...rules, who: event.target.value as Rules["who"] })}>
+          <option value="new">{t("waWhoNew")}</option>
+          <option value="all">{t("waWhoAll")}</option>
+        </select>
+      </label>
+      <label style={block}>{t("waDelay")}{" "}
+        <input type="number" min={0} max={720} value={rules.delay_minutes} onChange={(event) => setRules({ ...rules, delay_minutes: Number(event.target.value) })} />
+      </label>
+      <label style={block}>{t("waQuiet")}{" "}
+        <input type="number" min={0} max={720} value={rules.quiet_hours} onChange={(event) => setRules({ ...rules, quiet_hours: Number(event.target.value) })} />
+      </label>
+      <label style={block}>
+        <input type="checkbox" checked={hours.enabled} onChange={(event) => changeHours({ enabled: event.target.checked })} />{" "}{t("waOutside")}
+      </label>
+      {hours.enabled ? (
+        <>
+          <div className="row">
+            {[0, 1, 2, 3, 4, 5, 6].map((day) => (
+              <label key={day}><input type="checkbox" checked={hours.days.includes(day)} onChange={(event) => changeHours({ days: event.target.checked ? [...hours.days, day].sort() : hours.days.filter((found) => found !== day) })} /> {dayName(day)}</label>
+            ))}
+          </div>
+          <div className="row">
+            <label>{t("vcFrom")} <input type="time" value={hours.from} onChange={(event) => changeHours({ from: event.target.value })} /></label>
+            <label>{t("vcTo")} <input type="time" value={hours.to} onChange={(event) => changeHours({ to: event.target.value })} /></label>
+          </div>
+        </>
+      ) : null}
+      <ActionButton action={save} success={t("done")}>{t("waRulesSave")}</ActionButton>
+    </fieldset>
+  );
+}
+
 interface Props { id: string; check?: () => Promise<void>; saved?: () => void; chooser?: boolean }
 
 /** "Connect WhatsApp" (Meta's Embedded Signup, through a link for the customer) next to the manual setup. */
@@ -93,6 +167,8 @@ export function WhatsAppSection({ id, check, saved, chooser }: Props) {
           </p>
           <p style={muted}>{t("waAppNumber")}</p>
           <WidgetUses widget={choice.widget} />
+          <SyncState sync={(number.sync as Sync | null | undefined) || null} />
+          {number.rules ? <AnswerRules key={id} id={id} check={check} saved={number.rules as Rules} /> : null}
         </>
       ) : signup && !manual ? (
         !choice.widgets.length ? <p>{t("waNeedWidget")}</p> : (

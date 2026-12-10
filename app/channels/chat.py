@@ -4,6 +4,7 @@ rules and handoff. Each channel has its own chat table with the same columns."""
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.companies.keys import hash_key
 from app.config import Settings
 from app.core.runner import run_agent
-from app.db.models import Contact, ContactSession, Conversation, Job, Widget
+from app.db.models import Contact, ContactSession, Conversation, Job, Widget, utcnow
 from app.db.repositories import create_conversation, customer_agent_names
 from app.queue.jobs import SEND_KINDS, enqueue
 from app.widgets import guest_contact, open_session
@@ -23,7 +24,9 @@ def chat_key(channel: str, company_id: str, chat_id: str) -> str:
     return f"{company_id}:{chat_id}" if channel == "telegram" else f"{channel}:{company_id}:{chat_id}"
 
 
-async def queue_inbound(session: AsyncSession, kind: str, channel: str, bot, event_id, chat_id: str, payload: dict) -> None:
+async def queue_inbound(
+    session: AsyncSession, kind: str, channel: str, bot, event_id, chat_id: str, payload: dict, run_after: datetime | None = None
+) -> None:
     """Queue one message. The job id comes from the channel's message id, so a repeated delivery adds nothing."""
     job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{channel}:{bot.id}:{event_id}"))
     if await session.get(Job, job_id) is not None:
@@ -35,6 +38,7 @@ async def queue_inbound(session: AsyncSession, kind: str, channel: str, bot, eve
             customer_id=bot.company_id,
             payload={**payload, "bot_id": bot.id, "chat_id": chat_id, "chat": chat_key(channel, bot.company_id, chat_id)},
             max_attempts=1,  # a second run could repeat the agent's actions; sending retries on its own
+            run_after=run_after or utcnow(),
         )
     )
     try:

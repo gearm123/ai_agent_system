@@ -39,6 +39,37 @@ function ContactLine({ visitor }: { visitor?: Visitor | null }) {
   return <div><bdi>{visitor.name}</bdi>{visitor.name && visitor.contact ? " · " : ""}<bdi dir="ltr">{visitor.contact}</bdi></div>;
 }
 
+interface WhatsAppContact { phone: string; name: string; known: boolean; agent_off: boolean; quiet_until: string | null }
+
+/** A chat on a number shared with the owner's phone: whether the person is known, and the agent for them. */
+function ContactSwitches({ conversationId }: { conversationId: string }) {
+  const { t } = useI18n();
+  const path = `/conversations/${conversationId}/whatsapp-contact`;
+  const [contact, setContact] = useState<WhatsAppContact | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let current = true;
+    setContact(null);
+    setError("");
+    api<WhatsAppContact>(path).then((found) => { if (current) setContact(found); }).catch(() => undefined);
+    return () => { current = false; };
+  }, [path]);
+  if (!contact) return null;
+  const save = (change: Partial<WhatsAppContact>) => {
+    setError("");
+    api<WhatsAppContact>(path, { method: "PUT", body: JSON.stringify(change) }).then(setContact).catch((reason: Error) => setError(reason.message));
+  };
+  return (
+    <div className="banner">
+      <bdi>{contact.name}</bdi>{contact.name ? " · " : ""}<bdi dir="ltr">+{contact.phone}</bdi>{" · "}
+      <label><input type="checkbox" checked={contact.known} onChange={(event) => save({ known: event.target.checked })} /> {t("waKnown")}</label>{" "}
+      <label><input type="checkbox" checked={contact.agent_off} onChange={(event) => save({ agent_off: event.target.checked })} /> {t("waAgentOff")}</label>
+      {contact.quiet_until ? <div>{t("waQuietUntil")} {new Date(contact.quiet_until).toLocaleString()}</div> : null}
+      {error ? <div className="error">{error}</div> : null}
+    </div>
+  );
+}
+
 const LABELS = { en: { visitor: "Visitor", internal: "Internal" }, he: { visitor: "מבקר", internal: "פנימי" } };
 
 /** A voicemail in the transcript. It is fetched through the app when asked for. */
@@ -79,9 +110,14 @@ export function Inbox() {
   const [error, setError] = useState("");
   const [params] = useSearchParams();
   const requested = params.get("conversation") || "";
+  const [shared, setShared] = useState(false); // the company's WhatsApp number is also in the owner's phone
+
+  useEffect(() => {
+    api<Item[]>("/inbox/whatsapp").then(() => setShared(true)).catch(() => setShared(false));
+  }, [me.user.id]);
 
   function load() {
-    api<Item[]>(tab === "calls" ? "/inbox/calls" : "/inbox").then((items) => {
+    api<Item[]>(tab === "calls" ? "/inbox/calls" : tab === "whatsapp" ? "/inbox/whatsapp" : "/inbox").then((items) => {
       setRows(items.filter((item) => {
         if (tab === "mine") return item.assigned_to === me.user.id;
         if (tab === "unassigned") return !item.assigned_to;
@@ -170,7 +206,7 @@ export function Inbox() {
   }
 
   const voiceCall = current?.channel === "voice"; // a finished call has no one to answer, only notes
-  const readOnly = voiceCall && current.handled_by !== "human";
+  const readOnly = (voiceCall || (tab === "whatsapp" && current?.channel === "whatsapp")) && current?.handled_by !== "human";
   const lines = (current?.messages || []).filter((message) => (message.type === "text" || message.type === "event" || message.type === "note" || message.type === "changes") && message.content.text);
   const lastLine = lines.length ? lines[lines.length - 1].id : "";
 
@@ -188,8 +224,8 @@ export function Inbox() {
     <div className="panel inbox">
       <aside className="list">
         <div className="tabs">
-          {(["unassigned", "mine", "all", "calls"] as const).map((name) => (
-            <button key={name} type="button" className={tab === name ? "active" : ""} onClick={() => setTab(name)}>{t(name === "calls" ? "callsTab" : name)}</button>
+          {(["unassigned", "mine", "all", "calls", ...(shared ? (["whatsapp"] as const) : [])] as const).map((name) => (
+            <button key={name} type="button" className={tab === name ? "active" : ""} onClick={() => setTab(name)}>{t(name === "calls" ? "callsTab" : name === "whatsapp" ? "suWhatsApp" : name)}</button>
           ))}
         </div>
         {rows.length === 0 ? <p className="empty">{t("emptyInbox")}</p> : null}
@@ -197,7 +233,7 @@ export function Inbox() {
           <button className={current?.id === row.id ? "queue-row active" : "queue-row"} key={row.id} type="button" onClick={() => open(row.id)}>
             <strong>{row.title || row.agent_name}</strong>
             <ContactLine visitor={row.escalation_contact} />
-            <div>{tab === "calls" ? t("fromVoice") : `${t("waiting")} ${Math.round((row.waiting_seconds || 0) / 60)}m`}</div>
+            <div>{tab === "whatsapp" ? null : tab === "calls" ? t("fromVoice") : `${t("waiting")} ${Math.round((row.waiting_seconds || 0) / 60)}m`}</div>
           </button>
         ))}
       </aside>
@@ -214,6 +250,7 @@ export function Inbox() {
                 <ActionButton className="danger" success={t("done")} action={() => press(`/conversations/${current.id}/close`)}>{t("close")}</ActionButton>
               </div>}
             </div>
+            {shared && current.channel === "whatsapp" ? <ContactSwitches conversationId={current.id} /> : null}
             {current.escalation_contact ? <div className="banner"><ContactLine visitor={current.escalation_contact} /></div> : null}
             {current.escalation_summary ? <div className="banner" dir="auto">{current.escalation_summary}</div> : null}
             <div className="messages">

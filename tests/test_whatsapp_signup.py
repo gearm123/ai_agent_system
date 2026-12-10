@@ -133,7 +133,7 @@ async def test_signup_stores_the_connection_and_never_registers(api, graph):
     exchange = graph[0][2]
     assert (graph[0][0], exchange["client_id"], exchange["client_secret"], exchange["code"]) == ("OAUTH", "app-1", SECRET, "the-code")
     assert ("POST", f"{WABA}/subscribed_apps", {}, BUSINESS_TOKEN) in graph
-    assert not [path for _method, path, _payload, _token in graph if "register" in path or "smb_app_data" in path]
+    assert not [path for _method, path, _payload, _token in graph if "register" in path]
 
     shown = await client.get("/whatsapp/acme_test", headers=ADMIN)
     assert (shown.json()["coexistence"], shown.json()["answers"], shown.json()["removed"]) == (True, False, False)
@@ -164,6 +164,8 @@ async def test_nothing_answers_until_switched_on_then_replies_use_the_business_t
 
     on = await client.put("/whatsapp/acme_test/answers", json={"answers": True}, headers=ADMIN)
     assert on.status_code == 200 and on.json()["answers"] is True
+    rules = {**on.json()["rules"], "delay_minutes": 0}
+    assert (await client.put("/whatsapp/acme_test/rules", json=rules, headers=ADMIN)).status_code == 200
     await _event(client, _value("wamid.2"))
     assert await _jobs(application) == 1
     await _drain(application, text_response("We sell chairs"))
