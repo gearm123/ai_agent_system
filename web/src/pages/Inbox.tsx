@@ -1,6 +1,6 @@
 import { ActionButton } from "../ui";
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
-import { api, Me } from "../api";
+import { api, Me, blobUrl } from "../api";
 import { useI18n } from "../i18n";
 import { Markdown } from "../Markdown";
 import { ChangesCard } from "./Chat";
@@ -21,7 +21,7 @@ interface Line {
   role: string;
   type: string;
   author_id?: string | null;
-  content: { text?: string; author_name?: string };
+  content: { text?: string; author_name?: string; recording?: string };
 }
 interface Detail {
   escalation_contact?: Visitor | null;
@@ -41,11 +41,27 @@ function ContactLine({ visitor }: { visitor?: Visitor | null }) {
 
 const LABELS = { en: { visitor: "Visitor", internal: "Internal" }, he: { visitor: "מבקר", internal: "פנימי" } };
 
-/** A voicemail's recording link, inside a transcript line. */
-function linked(text: string) {
-  return text.split(/(https:\/\/\S+)/).map((part, index) => index % 2
-    ? <a key={index} href={part} target="_blank" rel="noopener noreferrer"><bdi dir="ltr">{part}</bdi></a>
-    : part);
+/** A voicemail in the transcript. It is fetched through the app when asked for. */
+function Voicemail({ path }: { path: string }) {
+  const { t } = useI18n();
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  if (url) return <audio controls autoPlay src={url} />;
+  return (
+    <>
+      <button className="ghost" type="button" onClick={() => blobUrl(path).then(setUrl).catch((reason: Error) => setError(reason.message))}>{t("vcPlay")}</button>
+      {error ? <span className="error">{error}</span> : null}
+    </>
+  );
+}
+
+function eventLine(message: Line, conversationId: string) {
+  const text = message.content.text || "";
+  const old = text.match(/: https:\/\/\S+\/Recordings\/(RE\w+)$/); // lines that carry Twilio's address
+  const sid = message.content.recording || old?.[1];
+  if (!sid) return text;
+  return <>{old ? text.slice(0, old.index) : text} <Voicemail path={`/conversations/${conversationId}/recordings/${sid}`} /></>;
 }
 
 export function Inbox() {
@@ -203,7 +219,7 @@ export function Inbox() {
             <div className="messages">
               {lines.map((message) => {
                 if (message.type === "changes") return <ChangesCard key={message.id} message={{ ...message, content: message.content as Record<string, unknown> }} onDecided={() => refresh(current.id)} />;
-                if (message.type === "event") return <div key={message.id} className="inbox-event" dir="auto">{linked(message.content.text || "")}</div>;
+                if (message.type === "event") return <div key={message.id} className="inbox-event" dir="auto">{eventLine(message, current.id)}</div>;
                 const kind = message.type === "note" ? "note" : message.role === "staff" ? "team" : message.role === "model" ? "agent" : "visitor";
                 return (
                   <div key={message.id} className={"inbox-msg " + kind}>

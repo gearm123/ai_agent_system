@@ -104,6 +104,7 @@ async def record_event(
     text: str,
     *,
     run_id: str | None = None,
+    extra: dict | None = None,
 ) -> None:
     await add_message(
         session,
@@ -111,7 +112,7 @@ async def record_event(
         run_id=run_id,
         role="user",
         type="event",
-        content={"text": text},
+        content={"text": text, **(extra or {})},
     )
 
 

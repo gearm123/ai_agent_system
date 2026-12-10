@@ -6,11 +6,13 @@ import base64
 import hashlib
 import hmac
 import re
+from collections.abc import AsyncIterator
 
 import httpx
 
 BASE = "https://api.twilio.com/2010-04-01"
 _PHONE = re.compile(r"\+[1-9]\d{6,14}")
+RECORDING_SID = re.compile(r"RE[0-9A-Za-z]{1,40}")
 
 
 class TwilioError(RuntimeError):
@@ -27,6 +29,31 @@ def signature(token: str, url: str, params: dict[str, str]) -> str:
     """X-Twilio-Signature: HMAC-SHA1 of the URL followed by the form fields in name order."""
     text = url + "".join(f"{key}{params[key]}" for key in sorted(params))
     return base64.b64encode(hmac.new(token.encode(), text.encode(), hashlib.sha1).digest()).decode()
+
+
+async def recording(account_sid: str, token: str, recording_sid: str) -> AsyncIterator[bytes]:
+    """A recording as MP3. Fails here, before anything is sent on, when Twilio does not give it."""
+    client = httpx.AsyncClient(timeout=30, auth=(account_sid, token), follow_redirects=True)
+    try:
+        url = f"{BASE}/Accounts/{account_sid}/Recordings/{recording_sid}.mp3"
+        response = await client.send(client.build_request("GET", url), stream=True)
+    except Exception as exc:
+        await client.aclose()
+        raise TwilioError(f"Twilio request failed: {type(exc).__name__}") from None
+    if response.status_code != 200:
+        await response.aclose()
+        await client.aclose()
+        raise TwilioError(f"Twilio request failed: {response.status_code}")
+
+    async def chunks() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in response.aiter_bytes():
+                yield chunk
+        finally:
+            await response.aclose()
+            await client.aclose()
+
+    return chunks()
 
 
 async def call(account_sid: str, token: str, method: str, path: str, data: dict | None = None) -> dict:

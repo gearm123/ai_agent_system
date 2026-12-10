@@ -27,7 +27,7 @@ from app.db.models import (
     AgentRun, Approval, Contact, Conversation, Customer, CustomerSource, GeminiCall, KnowledgeChunk, Message, Notification,
     SmsOptOut, ToolCallRecord, User, VoiceCall, WebhookDelivery, WebhookEndpoint, Widget, utcnow,
 )
-from app.db.repositories import save_customer, sync_agents
+from app.db.repositories import add_message, save_customer, sync_agents
 from app.staff.sessions import open_staff_session
 from tests.fakes import bag_vector
 
@@ -615,7 +615,7 @@ async def test_no_answer_leads_to_a_voicemail_and_staff_hear_of_it(setup, calls_
             RecordingDuration="12",
         )
         assert done.status_code == 200
-    assert (await _lines(setup)).count(f"Voicemail left (12s): {url}") == 1
+    assert (await _lines(setup)).count("Voicemail left (12s)") == 1
     [conversation] = await _all(setup.factory, Conversation)
     assert (conversation.handled_by, conversation.escalation_summary) == ("human", "Broken valve")
     assert [row.user_id for row in await _all(setup.factory, Notification)] == ["dana"]
@@ -670,3 +670,49 @@ async def test_calls_at_once_are_capped(setup):
         await session.execute(update(VoiceCall).where(VoiceCall.call_sid == "CA0").values(ended_at=utcnow()))
         await session.commit()
     assert "<Stream" in (await _ring(setup, call_sid="CA9")).text
+
+
+async def test_only_the_companys_staff_can_play_a_voicemail(setup, monkeypatch):
+    fetched = []
+
+    async def recording(account_sid, token, recording_sid):
+        fetched.append((account_sid, token, recording_sid))
+
+        async def chunks():
+            yield b"ID3"
+            yield b"audio"
+
+        return chunks()
+
+    monkeypatch.setattr(twilio, "recording", recording)
+    async with setup.factory() as session:
+        await save_customer(session, customer_id="other_test", name="Other", agents=[AGENT], sources=[])
+        session.add(User(id="sam", customer_id="acme_test", name="Sam", role="support", allowed_agents=[]))
+        session.add(User(id="emp", customer_id="acme_test", name="Emp", role="employee", allowed_agents=[]))
+        session.add(User(id="eve", customer_id="other_test", name="Eve", role="admin", allowed_agents=[]))
+        session.add(Conversation(id="v1", customer_id="acme_test", agent_name=AGENT, channel="voice"))
+        await session.commit()
+        for sid, line in (("RE1", {"text": "Voicemail left", "recording": "RE1"}), ("RE2", {
+            "text": "Voicemail left: https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE2",
+        })):
+            await add_message(session, conversation_id="v1", run_id=None, role="user", type="event", content=line)
+
+        async def signed(user: str, company: str) -> dict:
+            token = await open_staff_session(session, user_id=user, customer_id=company, platform_admin=False)
+            return {"X-Staff-Session": token}
+
+        sam, emp, eve = await signed("sam", "acme_test"), await signed("emp", "acme_test"), await signed("eve", "other_test")
+
+    for sid in ("RE1", "RE2"):
+        played = await setup.client.get(f"/conversations/v1/recordings/{sid}", headers=sam)
+        assert (played.status_code, played.content) == (200, b"ID3audio")
+        assert played.headers["content-type"] == "audio/mpeg"
+    assert fetched == [(SID, TOKEN, "RE1"), (SID, TOKEN, "RE2")]
+
+    path = "/conversations/v1/recordings/RE1"
+    assert (await setup.client.get(path)).status_code == 401
+    assert (await setup.client.get(path, headers=emp)).status_code == 403
+    assert (await setup.client.get(path, headers=eve)).status_code == 404
+    assert (await setup.client.get(path, headers=ADMIN)).status_code == 403
+    assert (await setup.client.get("/conversations/v1/recordings/RE9", headers=sam)).status_code == 404
+    assert len(fetched) == 2

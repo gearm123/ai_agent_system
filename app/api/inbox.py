@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.conversations import _readable
 from app.core.handoff import STAFF_ROLES, record_event, staff_member, waiting_seconds
-from app.db.models import Conversation, User, utcnow
-from app.channels import line_chat, sms_chat
+from app.db.models import Conversation, Message, User, utcnow
+from app.channels import line_chat, sms_chat, twilio
 from app.channels.chat import queue_reply
 from app.channels.windowed import CHANNELS, window_open
 from app.queue.jobs import SEND_KINDS
 from app.db.repositories import add_message, list_messages
 from app.deps import get_session, identify, require_actor
+from app.security.crypto import decrypt_text
 from app.schemas import ConversationDetail, ConversationOut, InboxItem, MessageOut, StaffReply
 
 router = APIRouter(dependencies=[Depends(identify)])
@@ -90,6 +92,42 @@ async def calls(request: Request, session: AsyncSession = Depends(get_session)) 
         )
         for row in result.scalars()
     ]
+
+
+@router.get("/conversations/{conversation_id}/recordings/{recording_sid}")
+async def recording(
+    conversation_id: str,
+    recording_sid: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> StreamingResponse:
+    """A voicemail, fetched with the company's Twilio account so staff need no Twilio login."""
+    actor = require_actor(request.state.actor)
+    await _staff(session, actor)
+    conversation = await session.get(Conversation, conversation_id)
+    missing = HTTPException(status_code=404, detail="Recording not found.")
+    if conversation is None or conversation.customer_id != actor.customer_id or conversation.channel != "voice":
+        raise missing
+    if not twilio.RECORDING_SID.fullmatch(recording_sid):
+        raise missing
+    lines = await session.scalars(
+        select(Message.content).where(Message.conversation_id == conversation.id, Message.type == "event")
+    )
+    # Earlier voicemails have only Twilio's address in the line.
+    if not any(
+        line.get("recording") == recording_sid or str(line.get("text", "")).endswith(f"/Recordings/{recording_sid}")
+        for line in lines
+    ):
+        raise missing
+    connection = await sms_chat.connection_for(session, actor.customer_id)
+    if connection is None:
+        raise missing
+    token = decrypt_text(request.app.state.settings, connection.token_enc)
+    try:
+        audio = await twilio.recording(connection.account_sid, token, recording_sid)
+    except twilio.TwilioError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return StreamingResponse(audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/conversations/{conversation_id}", response_model=ConversationDetail)

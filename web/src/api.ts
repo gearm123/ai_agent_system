@@ -55,7 +55,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   return body as T;
 }
 
-export async function download(path: string, filename: string): Promise<void> {
+async function fetchBlob(path: string): Promise<Blob> {
   const headers = new Headers();
   if (staffSession) headers.set("X-Staff-Session", staffSession);
   headers.set("X-Staff-Lang", staffLang());
@@ -64,7 +64,14 @@ export async function download(path: string, filename: string): Promise<void> {
     const body = await response.json().catch(() => ({}));
     throw new ApiError(response.status, typeof body.detail === "string" ? body.detail : failed());
   }
-  const url = URL.createObjectURL(await response.blob());
+  return response.blob();
+}
+
+/** A file that needs the signed-in session, as an address a player can use. */
+export const blobUrl = async (path: string) => URL.createObjectURL(await fetchBlob(path));
+
+export async function download(path: string, filename: string): Promise<void> {
+  const url = await blobUrl(path);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;

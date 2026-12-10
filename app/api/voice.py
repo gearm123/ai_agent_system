@@ -287,11 +287,13 @@ async def _callback(request: Request, session: AsyncSession) -> tuple[VoiceCall,
     return call, row, await _signed(request, session, row)
 
 
-async def _outcome(session: AsyncSession, call: VoiceCall, text: str) -> Conversation | None:
+async def _outcome(
+    session: AsyncSession, call: VoiceCall, text: str, extra: dict | None = None
+) -> Conversation | None:
     """Write what happened into the call's transcript."""
     conversation = await session.get(Conversation, call.conversation_id) if call.conversation_id else None
     if conversation is not None:
-        await handoff.record_event(session, conversation, text)
+        await handoff.record_event(session, conversation, text, extra=extra)
         conversation.updated_at = utcnow()
         await session.commit()
     return conversation
@@ -353,7 +355,10 @@ async def recording_ready(request: Request, session: AsyncSession = Depends(get_
     company_id, caller, summary = row.company_id, call.caller, call.summary
     seconds = params.get("RecordingDuration", "")
     length = f" ({seconds}s)" if seconds.isdigit() else ""
-    conversation = await _outcome(session, call, f"Voicemail left{length}: {url}")
+    # Staff play it through the app, so the line keeps the recording's id and not Twilio's address.
+    sid = url.rsplit("/", 1)[-1]
+    extra = {"recording": sid} if twilio.RECORDING_SID.fullmatch(sid) else None
+    conversation = await _outcome(session, call, f"Voicemail left{length}", extra)
     if conversation is None:
         return _twiml("")
     settings = request.app.state.settings
