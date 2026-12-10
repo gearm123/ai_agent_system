@@ -32,15 +32,17 @@ META_UPDATE = "meta_update"
 META_SEND = "meta_send"
 SMS_UPDATE = "sms_update"
 SMS_SEND = "sms_send"
+LINE_UPDATE = "line_update"
+LINE_SEND = "line_send"
 SLACK_EVENT = "slack_event"
 SLACK_ACTION = "slack_action"
 SLACK_CARD = "slack_card"
 TEAMS_EVENT = "teams_event"
 TEAMS_ACTION = "teams_action"
 TEAMS_CARD = "teams_card"
-SEND_KINDS = {"telegram": TELEGRAM_SEND, "whatsapp": WHATSAPP_SEND, "messenger": META_SEND, "instagram": META_SEND, "sms": SMS_SEND}
+SEND_KINDS = {"telegram": TELEGRAM_SEND, "whatsapp": WHATSAPP_SEND, "messenger": META_SEND, "instagram": META_SEND, "sms": SMS_SEND, "line": LINE_SEND}
 # Claimed only by the chat loop, so a message never waits behind a sync.
-CHAT_KINDS = (TELEGRAM_UPDATE, TELEGRAM_SEND, WHATSAPP_UPDATE, WHATSAPP_SEND, META_UPDATE, META_SEND, SLACK_EVENT, SLACK_ACTION, SLACK_CARD, TEAMS_EVENT, TEAMS_ACTION, TEAMS_CARD, SMS_UPDATE, SMS_SEND)
+CHAT_KINDS = (TELEGRAM_UPDATE, TELEGRAM_SEND, WHATSAPP_UPDATE, WHATSAPP_SEND, META_UPDATE, META_SEND, SLACK_EVENT, SLACK_ACTION, SLACK_CARD, TEAMS_EVENT, TEAMS_ACTION, TEAMS_CARD, SMS_UPDATE, SMS_SEND, LINE_UPDATE, LINE_SEND)
 
 
 def claim_sql(dialect: str, kind: str | None = None) -> str:

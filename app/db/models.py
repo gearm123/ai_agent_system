@@ -485,6 +485,41 @@ class SmsOptOut(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class LineConnection(Base):
+    """A company's LINE Messaging API channel. The widget gives the agent and handoff rules."""
+
+    __tablename__ = "line_connections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), unique=True)
+    widget_id: Mapped[str] = mapped_column(ForeignKey("widgets.id"))
+    channel_id: Mapped[str] = mapped_column(String(20))
+    secret_enc: Mapped[str] = mapped_column(Text)
+    token_enc: Mapped[str] = mapped_column(Text)
+    bot_user_id: Mapped[str] = mapped_column(String(40), unique=True)  # the webhook's "destination"
+    bot_name: Mapped[str] = mapped_column(String(100), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LineChat(Base):
+    """One LINE user's thread with a company's account. bot_id is the connection, named as in telegram_chats."""
+
+    __tablename__ = "line_chats"
+    __table_args__ = (UniqueConstraint("bot_id", "chat_id", name="uq_line_chats_bot_chat"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("line_connections.id"))
+    chat_id: Mapped[str] = mapped_column(String(40))
+    contact_id: Mapped[str] = mapped_column(ForeignKey("contacts.id"))
+    contact_session_id: Mapped[str] = mapped_column(ForeignKey("contact_sessions.id"))
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    language: Mapped[str] = mapped_column(String(2), default="")
+    unfollowed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class MetaPage(Base):
     """A company's Facebook Page, and the Instagram account linked to it. The widget gives agent and handoff."""
 

@@ -23,7 +23,7 @@ from app.db.models import Conversation, Notification, Reminder, utcnow
 from app.db.repositories import add_message
 from app.llm.gemini_client import GeminiClient
 from app.notifications.service import notify
-from app.queue.jobs import BACKUP_DATABASE, DELIVER_WEBHOOK, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, SLACK_ACTION, SLACK_CARD, SLACK_EVENT, SMS_SEND, SMS_UPDATE, TEAMS_ACTION, TEAMS_CARD, TEAMS_EVENT, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
+from app.queue.jobs import BACKUP_DATABASE, DELIVER_WEBHOOK, LINE_SEND, LINE_UPDATE, META_SEND, META_UPDATE, RESUME_RUN, SIGNIN_EMAIL, SLACK_ACTION, SLACK_CARD, SLACK_EVENT, SMS_SEND, SMS_UPDATE, TEAMS_ACTION, TEAMS_CARD, TEAMS_EVENT, TELEGRAM_SEND, TELEGRAM_UPDATE, WHATSAPP_SEND, WHATSAPP_UPDATE, enqueue
 from app.security.crypto import decrypt_text
 
 logger = logging.getLogger(__name__)
@@ -248,6 +248,20 @@ async def handle_sms_send(session: AsyncSession, payload: dict, ctx: WorkerConte
     await send_reply(session, ctx.settings, payload)
 
 
+async def handle_line_update(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.line_chat import answer_event
+
+    await answer_event(
+        session, payload, settings=ctx.settings, registry=ctx.registry, gemini=ctx.gemini, agents=ctx.agents
+    )
+
+
+async def handle_line_send(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
+    from app.channels.line_chat import send_reply
+
+    await send_reply(session, ctx.settings, payload)
+
+
 async def handle_deliver(session: AsyncSession, payload: dict, ctx: WorkerContext) -> None:
     conversation = await session.get(Conversation, payload.get("conversation_id"))
     if conversation is None:
@@ -452,4 +466,6 @@ HANDLERS = {
     META_SEND: handle_windowed_send,
     SMS_UPDATE: handle_sms_update,
     SMS_SEND: handle_sms_send,
+    LINE_UPDATE: handle_line_update,
+    LINE_SEND: handle_line_send,
 }

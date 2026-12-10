@@ -49,7 +49,7 @@ def contact_line(contact: dict | None, who: str = "Visitor") -> str:
     return " · ".join(f"{label}: {value}" for label, value in parts if value)
 
 
-_CHAT_APPS = {"telegram": "Telegram", "whatsapp": "WhatsApp", "messenger": "Messenger", "instagram": "Instagram", "sms": "SMS"}
+_CHAT_APPS = {"telegram": "Telegram", "whatsapp": "WhatsApp", "messenger": "Messenger", "instagram": "Instagram", "sms": "SMS", "line": "LINE"}
 
 
 def visitor_label(conversation: Conversation) -> str:

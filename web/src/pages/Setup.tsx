@@ -10,6 +10,7 @@ import { ModelSection, UsageSection } from "./UsageSection";
 import { Handover } from "./SetupHandover";
 import { TelegramSection } from "./TelegramSection";
 import { SmsSection } from "./SmsSection";
+import { LineSection } from "./LineSection";
 import { OfficeSection } from "./OfficeSection";
 import { SlackSection } from "./SlackSection";
 import { TeamsSection } from "./TeamsSection";
@@ -20,10 +21,10 @@ import { block, Company, openSetup, Problem, PURPOSES, SaveRow, send, useAction 
 import { Group, SectionHead, SectionLayout, useSection } from "./sectionLayout";
 import { PurposeCards, SetupHeader, useSetupStatus } from "./SetupOverview";
 
-const SECTIONS = ["overview", "company", "website", "admin", "internal", "telegram", "whatsapp", "meta", "sms", "slack", "teams", "office", "users", "handover"] as const;
+const SECTIONS = ["overview", "company", "website", "admin", "internal", "telegram", "whatsapp", "meta", "sms", "line", "slack", "teams", "office", "users", "handover"] as const;
 type SectionKey = (typeof SECTIONS)[number];
-const TITLES = { overview: "secOverview", company: "suBasics", website: "suWebsite", admin: "suAdmin", internal: "suInternal", telegram: "suTelegram", whatsapp: "suWhatsApp", meta: "suMeta", sms: "suSms", slack: "suSlack", teams: "suTeams", office: "suOffice", users: "suUsers", handover: "suHandover" } as const;
-const HELP = { overview: "secOverviewHelp", company: "secCompanyHelp", website: "secWebsiteHelp", admin: "secAdminHelp", internal: "secInternalHelp", telegram: "secTelegramHelp", whatsapp: "secWhatsAppHelp", meta: "secMetaHelp", sms: "secSmsHelp", slack: "secSlackHelp", teams: "secTeamsHelp", office: "secOfficeHelp", users: "secUsersHelp", handover: "secHandoverHelp" } as const;
+const TITLES = { overview: "secOverview", company: "suBasics", website: "suWebsite", admin: "suAdmin", internal: "suInternal", telegram: "suTelegram", whatsapp: "suWhatsApp", meta: "suMeta", sms: "suSms", line: "suLine", slack: "suSlack", teams: "suTeams", office: "suOffice", users: "suUsers", handover: "suHandover" } as const;
+const HELP = { overview: "secOverviewHelp", company: "secCompanyHelp", website: "secWebsiteHelp", admin: "secAdminHelp", internal: "secInternalHelp", telegram: "secTelegramHelp", whatsapp: "secWhatsAppHelp", meta: "secMetaHelp", sms: "secSmsHelp", line: "secLineHelp", slack: "secSlackHelp", teams: "secTeamsHelp", office: "secOfficeHelp", users: "secUsersHelp", handover: "secHandoverHelp" } as const;
 
 /** One page that sets up the selected company, or creates a new one. Platform admins only. */
 export function Setup({ me }: { me: Me }) {
@@ -94,6 +95,7 @@ export function Setup({ me }: { me: Me }) {
         {panel("whatsapp", () => <Group><WhatsAppSection key={version} {...section} chooser /></Group>)}
         {panel("meta", () => <Group><MessengerSection key={version} {...section} chooser /></Group>)}
         {panel("sms", () => <Group><SmsSection key={version} {...section} /></Group>)}
+        {panel("line", () => <Group><LineSection key={version} {...section} /></Group>)}
         {panel("slack", () => <SlackSection {...section} />)}
         {panel("teams", () => <TeamsSection {...section} />)}
         {panel("office", () => <OfficeSection />)}

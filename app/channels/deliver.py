@@ -24,6 +24,10 @@ async def push_external(conversation: Conversation, text: str, *, session: Async
         from app.channels import sms_chat  # imports the runner, which imports this package
 
         await sms_chat.send_to_customer(session, settings, conversation, body)
+    elif channel == "line":
+        from app.channels import line_chat  # imports the runner, which imports this package
+
+        await line_chat.send_to_customer(session, settings, conversation, body)
     elif channel == "telegram":
         own = settings.model_copy(update={"telegram_bot_token": settings.company_telegram_bot_token})
         await send_telegram(own, address, body)

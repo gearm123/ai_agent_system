@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.conversations import _readable
 from app.core.handoff import STAFF_ROLES, record_event, staff_member, waiting_seconds
 from app.db.models import Conversation, User, utcnow
-from app.channels import sms_chat
+from app.channels import line_chat, sms_chat
 from app.channels.chat import queue_reply
 from app.channels.windowed import CHANNELS, window_open
 from app.queue.jobs import SEND_KINDS
@@ -131,6 +131,8 @@ async def reply(
         raise HTTPException(status_code=409, detail=CHANNELS[conversation.channel].closed)
     if conversation.channel == "sms" and await sms_chat.opted_out(session, conversation.customer_id, conversation.channel_address or ""):
         raise HTTPException(status_code=409, detail=sms_chat.OPTED_OUT)
+    if conversation.channel == "line" and await line_chat.unfollowed(session, conversation.customer_id, conversation.channel_address or ""):
+        raise HTTPException(status_code=409, detail=line_chat.UNFOLLOWED)
     message = await add_message(
         session,
         conversation_id=conversation.id,
