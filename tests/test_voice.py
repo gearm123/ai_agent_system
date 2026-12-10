@@ -10,6 +10,7 @@ import math
 import re
 import struct
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace as NS
 from urllib.parse import urlencode
@@ -20,8 +21,10 @@ from sqlalchemy import select, update
 
 from app.api import voice
 from app.channels import twilio, voice_audio, voice_call
+from app.core.registry import ToolSpec
+from app.core.runner import VISITOR_BLOCKED_TOOLS
 from app.db.models import (
-    AgentRun, Contact, Conversation, CustomerSource, GeminiCall, KnowledgeChunk, Message, ToolCallRecord, User,
+    AgentRun, Approval, Contact, Conversation, CustomerSource, GeminiCall, KnowledgeChunk, Message, SmsOptOut, ToolCallRecord, User,
     VoiceCall, Widget, utcnow,
 )
 from app.db.repositories import save_customer, sync_agents
@@ -73,7 +76,11 @@ def _usage() -> NS:
 
 
 def _tool(query: str) -> NS:
-    call = NS(id="c1", name="search_knowledge", args={"query": query})
+    return _call("search_knowledge_website", source="website", query=query)
+
+
+def _call(tool: str, /, **args) -> NS:
+    call = NS(id="c1", name=tool, args=args)
     return NS(server_content=None, tool_call=NS(function_calls=[call]), usage_metadata=None, go_away=None)
 
 
@@ -115,7 +122,10 @@ class FakeLive:
 
     async def send_tool_response(self, *, function_responses):
         self.tool_responses.extend(function_responses)
-        self.push(_said("We open at nine."), _usage(), _done())
+        passages = function_responses[0].response.get("passages") or []
+        # The spoken answer is made from what the tool returned.
+        answer = "We open at nine." if "nine to five" in str(passages) else "Done."
+        self.push(_said(answer), _usage(), _done())
 
     async def receive(self):
         while True:
@@ -201,8 +211,8 @@ async def setup(api, fake_twilio):
     return NS(client=client, app=application, factory=factory, gemini=gemini)
 
 
-async def _ring(setup, *, token: str = TOKEN, to: str = NUMBER, call_sid: str = "CA1"):
-    params = {"CallSid": call_sid, "From": CALLER, "To": to}
+async def _ring(setup, *, token: str = TOKEN, to: str = NUMBER, call_sid: str = "CA1", caller: str = CALLER):
+    params = {"CallSid": call_sid, "From": caller, "To": to}
     url = setup.app.state.settings.public_base_url.rstrip("/") + voice.WEBHOOK_PATH
     headers = {"X-Twilio-Signature": twilio.signature(token, url, params), "Content-Type": "application/x-www-form-urlencoded"}
     return await setup.client.post(voice.WEBHOOK_PATH, content=urlencode(params), headers=headers)
@@ -212,8 +222,8 @@ def _stream_token(twiml: str) -> str:
     return re.search(r'name="token" value="([^"]+)"', twiml)[1]
 
 
-async def _connect(setup) -> tuple[FakeStream, asyncio.Task]:
-    answered = await _ring(setup)
+async def _connect(setup, caller: str = CALLER) -> tuple[FakeStream, asyncio.Task]:
+    answered = await _ring(setup, caller=caller)
     stream = FakeStream(setup.app)
     stream.start(_stream_token(answered.text))
     return stream, asyncio.create_task(voice.media_stream(stream))
@@ -312,7 +322,8 @@ async def test_a_call_is_a_transcript_with_knowledge_barge_in_and_cost(setup):
     assert "Welcome to Acme" in gemini.greetings[0]
     assert "Speak Hebrew." in gemini.config.system_instruction
     assert gemini.config.speech_config.language_code == "he-IL"
-    assert [item.name for item in gemini.config.tools[0].function_declarations] == ["search_knowledge"]
+    names = [item.name for item in gemini.config.tools[0].function_declarations]
+    assert {"search_knowledge_website", "capture_lead", "send_follow_up_text"} <= set(names)
     assert FACT in str(gemini.tool_responses[0].response)
     assert {item["streamSid"] for item in stream.sent} == {"MZ1"}
 
@@ -321,14 +332,15 @@ async def test_a_call_is_a_transcript_with_knowledge_barge_in_and_cost(setup):
     assert [row.phone for row in await _all(setup.factory, Contact) if row.id == conversation.contact_id] == [CALLER]
     lines = sorted(await _all(setup.factory, Message), key=lambda row: row.seq)
     assert [(row.role, row.content["text"]) for row in lines] == [
-        ("model", "Welcome to Acme"), ("user", "When are you open?"), ("model", "We open at nine."), ("model", "Anything else"),
+        ("model", "Welcome to Acme"), ("user", "When are you open?"), ("user", "looked up company information"),
+        ("model", "We open at nine."), ("model", "Anything else"),
     ]
     [record] = await _all(setup.factory, GeminiCall)
     assert (record.input_tokens, record.output_tokens, record.thinking_tokens) == (1000, 500, 100)
     assert record.cost == pytest.approx((400 * 0.75 + 600 * 3.00 + 100 * 4.50 + 500 * 12.00) / 1_000_000)
     [run] = await _all(setup.factory, AgentRun)
     assert run.status == "completed" and run.cost == pytest.approx(record.cost)
-    assert [row.name for row in await _all(setup.factory, ToolCallRecord)] == ["search_knowledge"]
+    assert [row.name for row in await _all(setup.factory, ToolCallRecord)] == ["search_knowledge_website"]
 
     # Support staff find it under calls and can read it.
     async with setup.factory() as session:
@@ -338,7 +350,7 @@ async def test_a_call_is_a_transcript_with_knowledge_barge_in_and_cost(setup):
     listed = (await setup.client.get("/inbox/calls", headers=staff)).json()
     assert [item["title"] for item in listed] == [CALLER]
     opened = (await setup.client.get(f"/conversations/{conversation.id}", headers=staff)).json()
-    assert opened["channel"] == "voice" and len(opened["messages"]) == 4
+    assert opened["channel"] == "voice" and len(opened["messages"]) == 5
     assert (await setup.client.get("/inbox", headers=staff)).json() == []
 
 
@@ -367,3 +379,133 @@ async def test_usage_limit_says_so_and_hangs_up(setup, monkeypatch):
     answered = await _ring(setup)
     assert '<Say language="he-IL"' in answered.text and "<Hangup/>" in answered.text and "<Stream" not in answered.text
     assert await _all(setup.factory, VoiceCall) == [] and await _all(setup.factory, Conversation) == []
+
+
+async def _use(setup, *calls: NS, caller: str = CALLER) -> list[dict]:
+    """One phone call that runs these tool calls and returns what the model was told."""
+    stream, task = await _connect(setup, caller)
+    await _until(lambda: setup.gemini.greetings)
+    for number, call in enumerate(calls, 1):
+        setup.gemini.push(call)
+        await _until(lambda: len(setup.gemini.tool_responses) >= number)
+    stream.push("stop")
+    await asyncio.wait_for(task, 5)
+    return [item.response for item in setup.gemini.tool_responses]
+
+
+def _offered(setup) -> set[str]:
+    return {item.name for item in setup.gemini.config.tools[0].function_declarations}
+
+
+async def _lines(setup) -> list[str]:
+    rows = sorted(await _all(setup.factory, Message), key=lambda row: row.seq)
+    return [row.content["text"] for row in rows if row.type == "event"]
+
+
+LEAD = {"name": "Noa", "interest": "valves", "summary": "Wants a quote."}
+
+
+async def test_only_the_widget_agents_tools_are_offered(setup):
+    agents = setup.app.state.agents
+    agents[AGENT] = replace(agents[AGENT], tools=[name for name in agents[AGENT].tools if name != "capture_lead"])
+    [answer] = await _use(setup, _call("capture_lead", consent=True, **LEAD))
+    assert "capture_lead" not in _offered(setup) and "not available" in answer["error"]
+    assert not _offered(setup) & (VISITOR_BLOCKED_TOOLS | {"escalate_to_human", "search_knowledge_gmail"})
+    assert [row for row in await _all(setup.factory, Contact) if row.lead_at] == []
+
+
+async def test_a_lead_needs_consent_takes_the_callers_number_and_is_marked(setup):
+    refused, saved = await _use(
+        setup, _call("capture_lead", consent=False, **LEAD), _call("capture_lead", consent=True, **LEAD)
+    )
+    assert "not agreed" in refused["error"] and saved["status"] == "saved"
+    [contact] = [row for row in await _all(setup.factory, Contact) if row.lead_at]
+    assert (contact.phone, contact.lead_summary) == (CALLER, "Captured by voice, verify. Wants a quote.")
+    lines = await _lines(setup)
+    assert lines[0] == "tried, did not work: saved contact details (captured by voice, verify)"
+    assert "saved contact details (captured by voice, verify)" in lines
+    assert "spell" in setup.gemini.config.system_instruction
+
+
+async def test_a_withheld_number_is_not_used(setup):
+    [answer] = await _use(setup, _call("capture_lead", consent=True, **LEAD), caller="+266696687")
+    assert "phone number" in answer["error"] and "send_follow_up_text" not in _offered(setup)
+
+
+@pytest.fixture
+def slow_tool(setup, monkeypatch):
+    """A side tool of the widget agent that takes as long as the test says."""
+    state = NS(seconds=0.2)
+
+    async def check_stock(ctx):
+        await asyncio.sleep(state.seconds)
+        return {"stock": 7}
+
+    registry = setup.app.state.registry
+    registry.register(ToolSpec(
+        name="check_stock", description="Stock.", parameters={"type": "object", "properties": {}},
+        implementation=check_stock,
+    ))
+    agents = setup.app.state.agents
+    agents[AGENT] = replace(agents[AGENT], tools=[*agents[AGENT].tools, "check_stock"])
+    monkeypatch.setattr(voice_call, "FILLER_AFTER", 0.05)
+    return state
+
+
+async def test_a_slow_tool_gets_one_filler(setup, slow_tool):
+    [answer] = await _use(setup, _call("check_stock"))
+    assert answer["stock"] == 7
+    assert len(setup.gemini.texts) == 1 and "one moment, checking" in setup.gemini.texts[0]
+
+
+async def test_a_tool_that_takes_too_long_is_given_up(setup, slow_tool, monkeypatch):
+    slow_tool.seconds = 30
+    monkeypatch.setattr(voice_call, "TOOL_TIMEOUT", 0.2)
+    [answer] = await _use(setup, _call("check_stock"))
+    assert answer == voice_call.TIMED_OUT
+    assert await _lines(setup) == ["tried, did not work: check stock"]
+
+
+async def test_a_write_waits_for_approval_without_holding_the_call(setup):
+    done = []
+
+    async def book(ctx, day: str):
+        done.append(day)
+        return {"ok": True}
+
+    setup.app.state.registry.register(ToolSpec(
+        name="book_visit", description="Book.", side_effect=True, implementation=book,
+        parameters={"type": "object", "properties": {"day": {"type": "string"}}, "required": ["day"]},
+    ))
+    agents = setup.app.state.agents
+    agents[AGENT] = replace(agents[AGENT], tools=[*agents[AGENT].tools, "book_visit"])
+    [answer] = await _use(setup, _call("book_visit", day="Monday"))
+    assert answer["status"] == "pending_approval" and "team will confirm" in answer["note"] and done == []
+    [approval] = await _all(setup.factory, Approval)
+    assert (approval.action, approval.id) == ("book_visit", answer["approval_id"])
+    assert "waiting for approval: book visit" in await _lines(setup)
+
+
+async def test_a_follow_up_text_needs_a_yes_and_respects_opt_out(setup, monkeypatch):
+    sent = []
+
+    async def call(account_sid, token, method, path, data=None):
+        sent.append(data)
+        return {"sid": "SM1"}
+
+    monkeypatch.setattr(twilio, "call", call)
+    text = {"message": "Open nine to five.", "to": "+972599999999"}
+    refused, done = await _use(
+        setup, _call("send_follow_up_text", caller_said_yes=False, **text),
+        _call("send_follow_up_text", caller_said_yes=True, **text),
+    )
+    assert "error" in refused and done == {"sent": True}
+    assert [(item["To"], item["From"]) for item in sent] == [(CALLER, NUMBER)]
+
+    async with setup.factory() as session:
+        session.add(SmsOptOut(company_id="acme_test", phone=CALLER))
+        await session.commit()
+    setup.gemini.tool_responses.clear()
+    setup.gemini.greetings.clear()
+    [answer] = await _use(setup, _call("send_follow_up_text", caller_said_yes=True, **text))
+    assert "error" in answer and "send_follow_up_text" not in _offered(setup) and len(sent) == 1

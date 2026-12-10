@@ -183,7 +183,10 @@ async def media_stream(websocket: WebSocket) -> None:
         if claimed is None:
             await websocket.close(code=1008)
             return
-        setup = await voice_call.prepare(app.state.session_factory, app.state.settings, app.state.agents, *claimed)
+        setup = await voice_call.prepare(
+            app.state.session_factory, app.state.settings, app.state.agents,
+            app.state.registry, *claimed,
+        )
         if setup is not None:
             await voice_call.Call(
                 websocket, str(start.get("streamSid") or ""), setup, factory=app.state.session_factory,

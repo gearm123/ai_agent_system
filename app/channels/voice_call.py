@@ -11,21 +11,31 @@ import base64
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fastapi import WebSocket, WebSocketDisconnect
 from google.genai import types
 
 from app.channels import chat as shared
+from app.channels import sms_chat, twilio
 from app.channels.voice_audio import INPUT_MIME, MODEL_OUT_RATE, FromPhone, ToPhone
-from app.companies import load_company, overlay
+from app.companies import current_company, load_company, overlay
+from app.core.changes import post_changes
+from app.core.context_builder import (
+    _clock, company_api_guide_section, connection_guides_section, insert_data_sources,
+)
+from app.core.registry import ToolSpec
 from app.core.run_log import live_cost, record_tool_call
-from app.core.types import ToolContext
+from app.core.runner import (
+    VISITOR_BLOCKED_TOOLS, _execute_call, _for_model, _tool_context, visitor_records, with_api_connections,
+)
 from app.db.models import AgentRun, Conversation, GeminiCall, TwilioConnection, utcnow
 from app.db.repositories import add_message, create_conversation, create_run, finish_run
-from app.knowledge.access import effective_sources, sources_with_embeddings
-from app.knowledge import records
-from app.tools.basic.common import search_knowledge
+from app.knowledge.access import (
+    declarations_for, effective_sources, records_enabled, sources_with_embeddings, visible_tools,
+    without_unindexed_knowledge,
+)
+from app.knowledge.catalog import sources_section
 from app.widgets import guest_contact
 
 logger = logging.getLogger(__name__)
@@ -42,17 +52,31 @@ GREETINGS = {"en": "Hello, how can I help you?", "he": "שלום, איך אפש�
 GUIDE = (
     "You are on a live phone call, speaking to the caller. Give short spoken answers, with no lists, markdown, "
     "links or symbols read aloud. Ask one question at a time.\n"
-    "Your only tool is search_knowledge. Use it before answering anything about the company, and answer only "
-    "from what it returns. If it does not have the answer, say you do not know. You cannot take down details, "
-    "send anything, make changes or transfer the call, so never say that you did or will."
+    "Use your tools before answering anything about the company, and answer only from what they return. If they "
+    "do not have the answer, say you do not know. You cannot transfer the call. Never say that you took down, sent "
+    "or changed something unless a tool result says so.\n"
+    "When a tool result says pending_approval, do not wait: tell the caller the team will confirm it. When a tool "
+    "could not check, say you could not check that right now."
 )
-TOOL_NAME = "search_knowledge"
-TOOL_DESCRIPTION = "Search the company's website and documents by meaning. Returns the passages that match."
-TOOL_PARAMETERS = {
-    "type": "object",
-    "properties": {"query": {"type": "string", "description": "What to look for."}},
-    "required": ["query"],
-}
+LEAD_GUIDE = (
+    "To take a caller's details: first ask whether they want someone to contact them, and wait to hear a yes. "
+    "Then ask their name and how to reach them. Ask them to spell an email address letter by letter. Read the name "
+    "and the phone number or email back and have the caller confirm them before you call capture_lead."
+)
+TEXT_GUIDE = (
+    "You may offer to text the caller a short summary or a link. Call send_follow_up_text only after the caller "
+    "says yes to that offer."
+)
+FOLLOW_UP = "send_follow_up_text"
+LEAD_TOOL = "capture_lead"
+NOT_ON_CALLS = {"escalate_to_human"}  # a call cannot be passed to a person yet
+VERIFY_MARK = "Captured by voice, verify."
+# What Twilio sends as From when the caller withholds their number.
+WITHHELD = {"+266696687", "+7378742833", "+2562533", "+8656696", "+86282452253"}
+FILLER_AFTER = 1.5  # seconds a tool may take before the caller hears something
+TOOL_TIMEOUT = 8.0
+FILLER = "Say only a very short 'one moment, checking' to the caller, in {language}. Nothing else."
+TIMED_OUT = {"error": "This could not be checked right now. Tell the caller you couldn't check it right now."}
 GOODBYE = "The time for this call is up. Say in one short sentence that you have to end the call now, and say goodbye."
 GOODBYE_SECONDS = 12  # the longest wait for the goodbye to be said and then played
 
@@ -68,10 +92,34 @@ class Setup:
     greeting: str
     language: str
     voice: str
+    company: object
+    registry: object
+    specs: list[ToolSpec]
+    prompt_sections: tuple[str, ...]
+    caller: str  # "" when withheld
+    can_text: bool
 
 
-async def prepare(factory, settings, agents: dict, connection_id: str, caller: str) -> Setup | None:
-    """The caller's contact, the conversation and the run, with the widget's customer-facing agent."""
+def follow_up_spec() -> ToolSpec:
+    return ToolSpec(
+        name=FOLLOW_UP,
+        description="Send one short text message to the caller's own number, after the caller said yes.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "message": {"type": "string", "description": "Short plain text: a summary or a link."},
+                "caller_said_yes": {"type": "boolean", "description": "True only if the caller agreed to get a text."},
+            },
+            "required": ["message", "caller_said_yes"],
+        },
+        implementation=None,
+    )
+
+
+async def prepare(
+    factory, settings, agents: dict, registry, connection_id: str, caller: str
+) -> Setup | None:
+    """The caller's contact, the conversation and the run, with the widget's customer-facing agent and its tools."""
     async with factory() as session:
         connection = await session.get(TwilioConnection, connection_id)
         found = await shared.widget_agent(session, connection, agents) if connection else None
@@ -79,13 +127,31 @@ async def prepare(factory, settings, agents: dict, connection_id: str, caller: s
             return None
         widget, agent = found
         company_id = connection.company_id
-        bound = overlay(settings, await load_company(session, settings, company_id))
-        allowed = [
-            source
-            for source in await effective_sources(session, customer_id=company_id, user_id=None, agent=agent)
-            if source != records.SOURCE  # the site and documents only
-        ]
-        embedded = await sources_with_embeddings(session, company_id, allowed) if bound.semantic_search_enabled else set()
+        company = await load_company(session, settings, company_id)
+        bound = overlay(settings, company)
+        if caller in WITHHELD:
+            caller = ""
+        # The same tools a website visitor of this widget gets.
+        agent = replace(agent, tools=[
+            name for name in agent.tools if name not in VISITOR_BLOCKED_TOOLS and name not in NOT_ON_CALLS
+        ])
+        sources = await effective_sources(session, customer_id=company_id, user_id=None, agent=agent)
+        agent, registry = with_api_connections(agent, registry, company)
+        agent, sources = await visitor_records(session, agent, sources, company, company_id)
+        embedded = await sources_with_embeddings(session, company_id, sources) if bound.semantic_search_enabled else set()
+        names = without_unindexed_knowledge(
+            visible_tools(agent, sources, records=records_enabled(bound)), embedded
+        )
+        specs = declarations_for(registry, names, sources)
+        offered = [spec.name for spec in specs]
+        prompt_sections = (
+            await sources_section(session, agent=agent, customer_id=company_id, sources=sources, context={}),
+            company_api_guide_section(bound, offered),
+            connection_guides_section(company, offered),
+        )
+        can_text = bool(caller) and not await sms_chat.opted_out(session, company_id, caller)
+        if can_text:
+            specs = [*specs, follow_up_spec()]
         greeting = connection.voice_greeting.strip()
         language = connection.voice_language if connection.voice_language in LANGUAGES else "en"
         voice = connection.voice_name if connection.voice_name in VOICES else "Kore"
@@ -103,9 +169,10 @@ async def prepare(factory, settings, agents: dict, connection_id: str, caller: s
             session, customer_id=company_id, agent_name=widget.agent_name, conversation_id=conversation.id, trigger="chat"
         )
         return Setup(
-            company_id=company_id, agent=agent, settings=bound, sources=[s for s in allowed if s in embedded],
+            company_id=company_id, agent=agent, settings=bound, sources=sources,
             conversation_id=conversation.id, run_id=run.id, greeting=greeting or GREETINGS[language],
-            language=language, voice=voice,
+            language=language, voice=voice, company=company, registry=registry, specs=specs,
+            prompt_sections=prompt_sections, caller=caller, can_text=can_text,
         )
 
 
@@ -118,13 +185,26 @@ def instructions(setup: Setup) -> str:
     text = text.replace("{company_description}", description).strip()
     extra = (bound.company_extra_instructions or "").strip()
     language = LANGUAGES[setup.language][1]
-    return "\n\n".join(part for part in (text, extra, GUIDE, f"Speak {language}.") if part)
+    for section in setup.prompt_sections:
+        text = insert_data_sources(text, section)
+    offered = {spec.name for spec in setup.specs}
+    guides = [GUIDE]
+    if LEAD_TOOL in offered:
+        guides.append(LEAD_GUIDE)
+        if setup.caller:
+            guides.append(f"The caller is calling from {setup.caller}; it is used as their phone number.")
+    if setup.can_text:
+        guides.append(TEXT_GUIDE)
+    return "\n\n".join(
+        part for part in (text, extra, f"Current date and time: {_clock(bound.timezone)}", "\n".join(guides), f"Speak {language}.") if part
+    )
 
 
 def live_config(setup: Setup) -> types.LiveConnectConfig:
-    tool = types.FunctionDeclaration(
-        name=TOOL_NAME, description=TOOL_DESCRIPTION, parameters_json_schema=TOOL_PARAMETERS
-    )
+    declarations = [
+        types.FunctionDeclaration(name=spec.name, description=spec.description, parameters_json_schema=spec.parameters)
+        for spec in setup.specs
+    ]
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
         system_instruction=instructions(setup),
@@ -132,10 +212,29 @@ def live_config(setup: Setup) -> types.LiveConnectConfig:
             language_code=LANGUAGES[setup.language][0],
             voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=setup.voice)),
         ),
-        tools=[types.Tool(function_declarations=[tool])],
+        tools=[types.Tool(function_declarations=declarations)] if declarations else None,
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),
     )
+
+
+def tool_line(name: str, result: dict) -> str:
+    """The short transcript line for a tool call, with none of its data."""
+    if name == LEAD_TOOL:
+        text = "saved contact details (captured by voice, verify)"
+    elif name == FOLLOW_UP:
+        text = "sent a follow-up text"
+    elif name.startswith(("search_", "list_", "read_", "find_", "describe_")):
+        text = "looked up company information"
+    elif name.startswith("company_api") or name.startswith("api_"):
+        text = "checked the company system"
+    else:
+        text = name.replace("_", " ")
+    if result.get("error"):
+        return f"tried, did not work: {text}"
+    if result.get("status") == "pending_approval":
+        return f"waiting for approval: {text}"
+    return text
 
 
 class Call:
@@ -162,6 +261,10 @@ class Call:
         self.farewell_said = asyncio.Event()
         self.farewell_played = asyncio.Event()
         self.go_away = asyncio.Event()
+        self.tool_tasks: set[asyncio.Task] = set()
+        self.tool_lock = asyncio.Lock()  # one batch of tool calls at a time
+        self.writing = False  # a tool that may add transcript lines is running
+        self.texted = False
 
     async def run(self) -> None:
         started, clock = utcnow(), time.monotonic()
@@ -182,6 +285,8 @@ class Call:
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
+                    # A write already started is finished, not cut off by the caller hanging up.
+                    await asyncio.gather(*self.tool_tasks, return_exceptions=True)
                 for task in done:
                     task.result()
         except WebSocketDisconnect:
@@ -221,7 +326,9 @@ class Call:
             self.go_away.set()
         called = getattr(message, "tool_call", None)
         if called is not None:
-            await self._answer_tools(called.function_calls or [])
+            # In the background, so the caller keeps being heard and answered while a tool runs.
+            task = asyncio.create_task(self._answer_tools(called.function_calls or []))
+            self.tool_tasks.add(task)
         content = getattr(message, "server_content", None)
         if content is None:
             return
@@ -281,6 +388,8 @@ class Call:
             logger.warning("The goodbye did not finish in time")
 
     async def _store(self, role: str, buffer: list[str]) -> None:
+        if self.writing:  # message numbers are taken one writer at a time; the words are stored right after
+            return
         text = "".join(buffer).strip()
         buffer.clear()
         if not text:
@@ -314,53 +423,122 @@ class Call:
             self.tokens[key] += value  # each turn is billed for what it reports
 
     async def _answer_tools(self, calls) -> None:
-        responses = []
-        for call in calls:
-            result = await self._search(call.name, dict(call.args or {}))
-            responses.append(types.FunctionResponse(id=call.id, name=call.name, response=result))
-        if responses:
-            await self.session.send_tool_response(function_responses=responses)
+        async with self.tool_lock:
+            responses, filled = [], False
+            for call in calls:
+                job = asyncio.create_task(self._run_tool(call.id, call.name, dict(call.args or {})))
+                done, _pending = await asyncio.wait({job}, timeout=None if filled else FILLER_AFTER)
+                if not done and not self.closing:
+                    filled = True
+                    await self._tell(FILLER.format(language=LANGUAGES[self.setup.language][1]))
+                responses.append(types.FunctionResponse(id=call.id, name=call.name, response=await job))
+            if responses:
+                try:
+                    await self.session.send_tool_response(function_responses=responses)
+                except Exception:
+                    logger.info("The call ended before a tool result could be sent")
 
-    async def _search(self, name: str, args: dict) -> dict:
-        """The existing knowledge search, over each of the agent's sources."""
-        if name != TOOL_NAME:
-            return {"error": "That tool is not available on a call."}
-        setup = self.setup
-        query = str(args.get("query") or "").strip()
-        if not query:
-            return {"error": "query is required."}
-        started, clock = utcnow(), time.monotonic()
+    async def _tell(self, text: str) -> None:
         try:
+            await self.session.send_realtime_input(text=text)
+        except Exception:
+            logger.info("The call ended before the filler could be sent")
+
+    async def _run_tool(self, call_id: str, name: str, args: dict) -> dict:
+        """One tool call, through the same execution path as a chat run."""
+        setup = self.setup
+        spec = next((item for item in setup.specs if item.name == name), None)
+        if spec is None:
+            return {"error": "That tool is not available on a call."}
+        if name == LEAD_TOOL:
+            if not str(args.get("phone") or "").strip() and setup.caller:
+                args["phone"] = setup.caller
+            args["summary"] = f"{VERIFY_MARK} {args.get('summary') or ''}".strip()
+        stored = spec if name == FOLLOW_UP else setup.registry.get(name)
+        self.writing = bool(stored and stored.effects(args)) or name == LEAD_TOOL
+        started, clock = utcnow(), time.monotonic()
+        shown_args, sent_chars, truncated = args, 0, False
+        try:
+            async with asyncio.timeout(TOOL_TIMEOUT + 0.5):  # the tool's own limit comes first, and cleans up
+                if name == FOLLOW_UP:
+                    result = await self._follow_up(args)
+                else:
+                    result, shown_args, sent_chars, truncated = await self._execute(call_id, name, args)
+        except TimeoutError:
+            result = TIMED_OUT
+        except Exception:
+            logger.exception("A tool failed during a call")
+            result = {"error": "That did not work."}
+        duration = time.monotonic() - clock
+        if "error" in result and duration >= TOOL_TIMEOUT * 0.9:  # the tool's own limit ran out first
+            result = TIMED_OUT
+        shown = result
+        if name != FOLLOW_UP:
+            shown, sent_chars, truncated = _for_model(
+                name, shown_args, setup.registry.get(name), result, setup.settings, sent_chars, truncated
+            )
+        try:
+            self.writing = False
+            await self._store("user", self.heard)
+            self.writing = True
             async with self.factory() as session:
-                ctx = ToolContext(
-                    agent_name=setup.agent.name, customer_id=setup.company_id, user_id=None,
-                    conversation_id=setup.conversation_id, run_id=setup.run_id, settings=setup.settings,
-                    session=session, permissions=setup.agent.permissions, context={}, delegation_depth=0,
-                    gemini=self.gemini, registry=self.registry, agents=self.agents, data_sources=setup.sources,
-                    parent_conversation_id=None, parent_run_id=None,
-                )
-                found = [await search_knowledge(ctx, source, query, top_k=4) for source in setup.sources]
-                passages = sorted(
-                    (item for one in found for item in one.get("passages") or []),
-                    key=lambda item: item["score"], reverse=True,
-                )[:4]
-                result: dict = {"passages": [{"name": p["name"], "passage": p["passage"]} for p in passages]}
-                if not passages:
-                    errors = [one["error"] for one in found if one.get("error")]
-                    result["note"] = errors[0] if errors else "Nothing was found in the company's knowledge."
                 await record_tool_call(
                     session, run_id=setup.run_id, conversation_id=setup.conversation_id, gemini_call_number=1,
-                    name=name, started_at=started, finished_at=utcnow(),
-                    duration_ms=int((time.monotonic() - clock) * 1000), arguments={"query": query}, result=result,
-                    result_chars=len(json.dumps(result, ensure_ascii=False, default=str)), truncated_before_model=False,
+                    name=name, started_at=started, finished_at=utcnow(), duration_ms=int(duration * 1000),
+                    arguments=shown_args, result=result,
+                    result_chars=sent_chars or len(json.dumps(shown, ensure_ascii=False, default=str)),
+                    truncated_before_model=truncated,
                 )
-                await session.commit()
-            return result
-        except Exception:
-            logger.exception("Knowledge search failed during a call")
-            return {"error": "The search failed."}
+                await add_message(
+                    session, conversation_id=setup.conversation_id, run_id=setup.run_id, role="user",
+                    type="event", content={"text": tool_line(name, result)},
+                )
+        finally:
+            self.writing = False
+        await self._store("user", self.heard)
+        return shown
+
+    async def _execute(self, call_id: str, name: str, args: dict) -> tuple[dict, dict, int, bool]:
+        setup = self.setup
+        current_company.set(setup.company)  # this task's own context
+        # Work inside a tool, such as a CRM push, must give up before the whole call does.
+        settings = setup.settings.model_copy(update={"tool_timeout_seconds": TOOL_TIMEOUT * 0.75})
+        async with self.factory() as session:
+            ctx = _tool_context(
+                agent=setup.agent, settings=settings, session=session, customer_id=setup.company_id, user_id=None,
+                conversation_id=setup.conversation_id, run_id=setup.run_id, context={}, delegation_depth=0,
+                gemini=self.gemini, registry=setup.registry, agents=self.agents, data_sources=setup.sources,
+            )
+            ctx.caller = "visitor"
+            result, approval_id, clean, sent_chars, truncated = await _execute_call(
+                call_content={"id": call_id, "name": name, "args": args}, ctx=ctx, agent=setup.agent,
+                registry=setup.registry, settings=setup.settings, max_seconds=TOOL_TIMEOUT,
+            )
+            await session.commit()
+        if approval_id:
+            result = {**result, "note": "Do not wait. Tell the caller the team will confirm."}
+        return result, clean, sent_chars, truncated
+
+    async def _follow_up(self, args: dict) -> dict:
+        """A text to the number that is calling, and nowhere else."""
+        setup = self.setup
+        message = str(args.get("message") or "").strip()
+        if args.get("caller_said_yes") is not True:
+            return {"error": "Ask the caller whether they want a text, and send it only if they say yes."}
+        if not message:
+            return {"error": "message is required."}
+        if self.texted:
+            return {"error": "A text was already sent on this call."}
+        async with self.factory() as session:
+            try:
+                await sms_chat.send_sms(session, setup.settings, setup.company_id, setup.caller, message[:600])
+            except (RuntimeError, twilio.TwilioError) as exc:
+                return {"error": str(exc)}
+        self.texted = True
+        return {"sent": True}
 
     async def _record(self, started, duration_ms: int, error: str | None) -> None:
+        self.writing = False
         await self._store("user", self.heard)
         await self._store("model", self.said)
         tokens = self.tokens
@@ -371,7 +549,7 @@ class Call:
                     started_at=started, finished_at=utcnow(), duration_ms=duration_ms, model=self.model,
                     input_tokens=tokens["input"], output_tokens=tokens["output"],
                     thinking_tokens=tokens["thinking"], cached_tokens=tokens["cached"],
-                    tool_names=[TOOL_NAME], trigger=CHANNEL, response_kind="audio",
+                    tool_names=[spec.name for spec in self.setup.specs], trigger=CHANNEL, response_kind="audio",
                     cost=live_cost(self.model, tokens, started),
                 ))
                 await session.commit()
@@ -383,3 +561,7 @@ class Call:
                 session, run, status="failed" if error else "completed", steps=1, input_tokens=None,
                 output_tokens=None, error=error,
             )
+            try:
+                await post_changes(session, run_id=self.setup.run_id, conversation_id=self.setup.conversation_id)
+            except Exception:
+                logger.exception("Could not post the changes message")

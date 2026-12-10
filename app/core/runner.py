@@ -260,24 +260,9 @@ async def run_agent(
         agent=agent,
     )
     company = await load_company(session, settings, customer_id)
-    # Additional API connections go to the agents that have the company API. An agent limited to certain paths
-    # was limited for the first API, so it gets none.
-    extras = company.company_api_connections
-    if extras and API_TOOL in agent.tools and not agent.permissions.company_api_paths:
-        registry = registry.extended([connection_spec(item) for item in extras])
-        removed = company.company_api_mode == "live" and not company.company_api_base_url.strip()  # the first one
-        kept = [name for name in agent.tools if not (removed and name == API_TOOL)]
-        agent = replace(agent, tools=[*kept, *(item.tool for item in extras)])
-    if user_id is None and trigger == "chat":  # a visitor sees only the catalogs marked visible to visitors
-        sources = [source for source in sources if source != records.SOURCE]
-        folders = records.visitor_folders(records.company_catalogs(company))
-        if folders and await session.get(CustomerSource, (customer_id, records.SOURCE)):
-            sources.append(records.SOURCE)
-            agent = replace(
-                agent,
-                instructions=f"{agent.instructions}\n{VISITOR_RECORDS_NOTE}",
-                permissions=replace(agent.permissions, record_folders=folders),
-            )
+    agent, registry = with_api_connections(agent, registry, company)
+    if user_id is None and trigger == "chat":
+        agent, sources = await visitor_records(session, agent, sources, company, customer_id)
     # send_sms is for a live staff request to a staff agent (not a customer-facing one) of a company with Twilio.
     if (
         user_id is not None
@@ -1125,6 +1110,34 @@ async def run_agent(
     )
 
 
+def with_api_connections(agent: AgentConfig, registry: Registry, company: Any) -> tuple[AgentConfig, Registry]:
+    """Additional API connections go to the agents that have the company API. An agent limited to certain paths
+    was limited for the first API, so it gets none."""
+    extras = company.company_api_connections
+    if not extras or API_TOOL not in agent.tools or agent.permissions.company_api_paths:
+        return agent, registry
+    registry = registry.extended([connection_spec(item) for item in extras])
+    removed = company.company_api_mode == "live" and not company.company_api_base_url.strip()  # the first one
+    kept = [name for name in agent.tools if not (removed and name == API_TOOL)]
+    return replace(agent, tools=[*kept, *(item.tool for item in extras)]), registry
+
+
+async def visitor_records(
+    session: AsyncSession, agent: AgentConfig, sources: list[str], company: Any, customer_id: str
+) -> tuple[AgentConfig, list[str]]:
+    """A visitor sees only the catalogs marked visible to visitors."""
+    sources = [source for source in sources if source != records.SOURCE]
+    folders = records.visitor_folders(records.company_catalogs(company))
+    if folders and await session.get(CustomerSource, (customer_id, records.SOURCE)):
+        sources.append(records.SOURCE)
+        agent = replace(
+            agent,
+            instructions=f"{agent.instructions}\n{VISITOR_RECORDS_NOTE}",
+            permissions=replace(agent.permissions, record_folders=folders),
+        )
+    return agent, sources
+
+
 async def _open_conversation(
     session: AsyncSession,
     *,
@@ -1295,6 +1308,7 @@ async def _execute_call(
     agent: AgentConfig,
     registry: Registry,
     settings: Settings,
+    max_seconds: float | None = None,  # a tighter limit than the tool's own, for a caller who is waiting
 ) -> tuple[dict[str, Any], str | None, dict[str, Any], int, bool]:
     name = str(call_content.get("name") or "")
     raw_args = call_content.get("args") or {}
@@ -1378,6 +1392,8 @@ async def _execute_call(
             return packed({"error": str(exc)}, None, clean)
     clean = with_static_body(plan, clean)
     timeout = spec.timeout or settings.tool_timeout_seconds
+    if max_seconds is not None:
+        timeout = min(timeout, max_seconds)
     try:
         result = await asyncio.wait_for(spec.implementation(ctx, **clean), timeout=timeout)
     except TimeoutError:
