@@ -18,7 +18,7 @@ from fastapi.exception_handlers import http_exception_handler, request_validatio
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import facebook_connect, mcp_servers, meta, meta_app, telegram, webhooks, whatsapp
+from app.api import facebook_connect, mcp_servers, meta, meta_app, telegram, twilio, webhooks, whatsapp
 from app.api import assist, approvals, auth_staff, connect_link, connections, conversations, customers, debug, drafts, health, inbox, jobs, notes, notifications, onboarding, public_chat, runs, schedules, staff_app, uploads, widgets
 from app.api import office_addin, slack, teams
 from app.api.agents import build_agent_router
@@ -119,6 +119,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(telegram.webhook_router)
     app.include_router(whatsapp.router)
     app.include_router(whatsapp.webhook_router)
+    app.include_router(twilio.router)
+    app.include_router(twilio.webhook_router)
     app.include_router(meta.router)
     app.include_router(meta.webhook_router)
     app.include_router(meta_app.router)

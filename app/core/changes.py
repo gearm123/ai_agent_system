@@ -53,6 +53,10 @@ async def refusal(ctx: ToolContext, tool: str, args: dict[str, Any]) -> str | No
             from app.connectors.graphql import refusal_for
 
             return refusal_for(current_company.get(), tool, args)
+        if tool == "send_sms":
+            from app.tools import sms
+
+            return await sms.refusal(ctx, args)
         if tool in EXCEL_WRITE_TOOLS:
             from app.core import excel_changes
 

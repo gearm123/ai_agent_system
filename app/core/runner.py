@@ -67,7 +67,7 @@ from app.tools.company_api import connection_spec
 from app.tools.delegation import PARALLEL_LIMIT, prepare_delegate_declarations
 from app.core.schema_validate import SchemaError, filter_and_validate
 from app.core.types import AgentConfig, RunResult, StepSummary, ToolContext
-from app.db.models import AgentRun, Conversation, Customer, CustomerConfig, CustomerSource, User, utcnow
+from app.db.models import AgentRun, Conversation, Customer, CustomerConfig, CustomerSource, TwilioConnection, User, utcnow
 from app.db.repositories import (
     add_message,
     create_conversation,
@@ -110,6 +110,7 @@ VISITOR_BLOCKED_TOOLS = {
     "drive_upload_file",
     "drive_move_file",
     "drive_create_draft_document",
+    "send_sms",
 }
 VISITOR_RECORDS_NOTE = (
     "The company records source holds records the company publishes to visitors. "
@@ -277,6 +278,18 @@ async def run_agent(
                 instructions=f"{agent.instructions}\n{VISITOR_RECORDS_NOTE}",
                 permissions=replace(agent.permissions, record_folders=folders),
             )
+    # send_sms is for a live staff request to a staff agent (not a customer-facing one) of a company with Twilio.
+    if (
+        user_id is not None
+        and not limit_reached
+        and "capture_lead" not in agent.tools
+        and await session.scalar(select(TwilioConnection.id).where(TwilioConnection.company_id == customer_id))
+        and "staff" == await _write_caller(
+            session, customer_id=customer_id, user_id=user_id, trigger=trigger,
+            conversation=conversation, parent_run_id=parent_run_id,
+        )
+    ):
+        agent = replace(agent, tools=[*agent.tools, "send_sms"])
     bound = overlay(settings, company)
     company_token = current_company.set(company)
     playbook = ""

@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { Button, notify } from "../ui";
 import { Advanced, Group } from "./sectionLayout";
 
-const TOOLS = ["company_api_request", "email_send", "drive_upload_file", "drive_move_file", "drive_create_draft_document"];
+const TOOLS = ["company_api_request", "email_send", "send_sms", "drive_upload_file", "drive_move_file", "drive_create_draft_document"];
 const METHODS = ["POST", "PUT", "PATCH", "DELETE"];
 const EXAMPLE = `[{"method": "PATCH", "path": "/orders/{id}", "read": "/orders/{id}"},
  {"method": "POST", "path": "/orders", "delete": "/orders/{id}"}]`;

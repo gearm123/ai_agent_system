@@ -13,6 +13,7 @@ from app.deps import Actor
 SENSITIVE_ACTIONS = frozenset(
     {
         "email_send",
+        "send_sms",
         "word_create_document",
         "word_fill_placeholders",
         "word_replace_text",

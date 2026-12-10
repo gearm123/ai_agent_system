@@ -7,7 +7,7 @@ import logging
 from sqlalchemy import select, update
 
 from app.config import Settings
-from app.db.models import CustomerConfig, CustomerConnection, McpServer, MetaPage, SlackWorkspace, TelegramBot, WhatsAppNumber, Widget
+from app.db.models import CustomerConfig, CustomerConnection, McpServer, MetaPage, SlackWorkspace, TelegramBot, TwilioConnection, WhatsAppNumber, Widget
 from app.security.crypto import reencrypted
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,7 @@ ENCRYPTED_COLUMNS = (
     MetaPage.verify_token_enc,
     McpServer.secret_enc,
     SlackWorkspace.bot_token_enc,
+    TwilioConnection.token_enc,
 )
 
 

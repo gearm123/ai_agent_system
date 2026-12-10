@@ -17,6 +17,7 @@ from app.tools import (
     google_write,
     outlook_write,
     reminders,
+    sms,
     source_access,
     utilities,
     web,
@@ -42,3 +43,4 @@ def register_all(registry: Registry) -> None:
     reminders.register(registry)
     handoff.register(registry)
     leads.register(registry)
+    sms.register(registry)

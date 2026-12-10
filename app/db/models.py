@@ -442,6 +442,49 @@ class WhatsAppChat(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class TwilioConnection(Base):
+    """A company's Twilio account and number. The widget gives the agent and handoff rules."""
+
+    __tablename__ = "twilio_connections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), unique=True)
+    widget_id: Mapped[str] = mapped_column(ForeignKey("widgets.id"))
+    account_sid: Mapped[str] = mapped_column(String(40))
+    token_enc: Mapped[str] = mapped_column(Text)
+    phone_number: Mapped[str] = mapped_column(String(20), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SmsChat(Base):
+    """One phone number's thread with a company's number. bot_id is the connection, named as in telegram_chats."""
+
+    __tablename__ = "sms_chats"
+    __table_args__ = (UniqueConstraint("bot_id", "chat_id", name="uq_sms_chats_bot_chat"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("twilio_connections.id"))
+    chat_id: Mapped[str] = mapped_column(String(40))
+    contact_id: Mapped[str] = mapped_column(ForeignKey("contacts.id"))
+    contact_session_id: Mapped[str] = mapped_column(ForeignKey("contact_sessions.id"))
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SmsOptOut(Base):
+    """A number that sent STOP to a company. Nothing is texted to it until it sends START."""
+
+    __tablename__ = "sms_opt_outs"
+    __table_args__ = (UniqueConstraint("company_id", "phone", name="uq_sms_opt_outs_company_phone"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("customers.id"))
+    phone: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class MetaPage(Base):
     """A company's Facebook Page, and the Instagram account linked to it. The widget gives agent and handoff."""
 
