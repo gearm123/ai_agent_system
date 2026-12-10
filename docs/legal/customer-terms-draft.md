@@ -4,7 +4,7 @@ DRAFT – needs legal review
 
 Last updated: 2026-12-10
 
-These terms apply between Gil Akrish, Israel ("we"), operator of bot-system at https://bot-system-n13c.onrender.com, and a business that uses the service ("you"). Address: [TO FILL: postal address]. Business or company number: [TO FILL: business or company number].
+These terms apply between Gil Akrish, Israel ("we"), operator of bot-system at https://bot-system-n13c.onrender.com, and a business that uses the service ("you"). Address: Caesarea, Israel.
 
 ## Roles
 

@@ -4,7 +4,7 @@
 
 עודכן לאחרונה: 2026-12-10
 
-תנאים אלה חלים בין Gil Akrish, ישראל ("אנחנו"), המפעיל את bot-system בכתובת https://bot-system-n13c.onrender.com, לבין עסק המשתמש בשירות ("אתם"). כתובת: [TO FILL: postal address]. מספר עוסק או חברה: [TO FILL: business or company number].
+תנאים אלה חלים בין Gil Akrish, ישראל ("אנחנו"), המפעיל את bot-system בכתובת https://bot-system-n13c.onrender.com, לבין עסק המשתמש בשירות ("אתם"). כתובת: קיסריה, ישראל.
 
 ## תפקידים
 

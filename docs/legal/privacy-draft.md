@@ -8,8 +8,7 @@ Last updated: 2026-12-10
 
 bot-system (the "service", at https://bot-system-n13c.onrender.com) is operated by Gil Akrish, Israel ("we").
 
-- Address: [TO FILL: postal address]
-- Business or company number: [TO FILL: business or company number]
+- Address: Caesarea, Israel
 - Privacy contact: [TO FILL: privacy contact email]
 
 The service gives businesses AI assistants for their staff and for the people who contact them.

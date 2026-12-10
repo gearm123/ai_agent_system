@@ -8,8 +8,7 @@
 
 bot-system ("השירות", בכתובת https://bot-system-n13c.onrender.com) מופעל על ידי Gil Akrish, ישראל ("אנחנו").
 
-- כתובת: [TO FILL: postal address]
-- מספר עוסק או חברה: [TO FILL: business or company number]
+- כתובת: קיסריה, ישראל
 - איש קשר לענייני פרטיות: [TO FILL: privacy contact email]
 
 השירות מספק לעסקים עוזרים מבוססי בינה מלאכותית לצוות שלהם ולאנשים הפונים אליהם.
