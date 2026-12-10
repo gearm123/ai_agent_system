@@ -20,7 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import facebook_connect, line, mcp_servers, meta, meta_app, telegram, twilio, webhooks, whatsapp, whatsapp_signup
 from app.api import assist, approvals, auth_staff, connect_link, connections, conversations, customers, debug, drafts, health, inbox, jobs, notes, notifications, onboarding, public_chat, runs, schedules, staff_app, uploads, widgets
-from app.api import office_addin, slack, teams, voice
+from app.api import legal, office_addin, slack, teams, voice
 from app.api.agents import build_agent_router
 from app.api.conversations import register_conversation_lists
 from app.api.notes import register_note_routes
@@ -93,6 +93,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await request_validation_exception_handler(request, exc)
 
     app.include_router(health.router)
+    app.include_router(legal.router)
     app.include_router(debug.router)
     agent_router = build_agent_router(agents)
     register_conversation_lists(agent_router, list(agents))

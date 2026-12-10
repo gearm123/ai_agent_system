@@ -92,8 +92,8 @@ export function Setup({ me }: { me: Me }) {
         {panel("admin", () => <><AdminSection {...section} /><McpSection {...section} /><WebhooksSection {...section} /></>)}
         {panel("internal", () => <InternalSection {...section} />)}
         {panel("telegram", () => <Group><TelegramSection key={version} {...section} /></Group>)}
-        {panel("whatsapp", () => <Group><WhatsAppSection key={version} {...section} chooser /></Group>)}
-        {panel("meta", () => <Group><MessengerSection key={version} {...section} chooser /></Group>)}
+        {panel("whatsapp", () => <Group><WhatsAppSection key={version} {...section} chooser /><MetaLegalNote /></Group>)}
+        {panel("meta", () => <Group><MessengerSection key={version} {...section} chooser /><MetaLegalNote /></Group>)}
         {panel("sms", () => <Group><SmsSection key={version} {...section} /></Group>)}
         {panel("line", () => <Group><LineSection key={version} {...section} /></Group>)}
         {panel("slack", () => <SlackSection {...section} />)}
@@ -148,5 +148,21 @@ function Basics({ company, check, onSaved }: { company: Company | null; check: (
       </Group>
       <SaveRow action={action} />
     </form>
+  );
+}
+
+/** The public pages' addresses, to paste into the Meta app. */
+function MetaLegalNote() {
+  const { t, lang } = useI18n();
+  const pages = [["/privacy", "legalPrivacy"], ["/terms", "legalTerms"], ["/data-deletion", "legalDeletion"]] as const;
+  return (
+    <small style={{ display: "block", color: "#777" }}>
+      {t("legalMeta")}
+      {pages.map(([path, label]) => (
+        <span key={path} style={{ display: "block" }}>
+          <a href={`${path}?lang=${lang}`} target="_blank" rel="noreferrer">{t(label)}</a>: <span dir="ltr">{window.location.origin + path}</span>
+        </span>
+      ))}
+    </small>
   );
 }

@@ -9,6 +9,8 @@ envVarGroups:
     envVars:
       - key: PUBLIC_BASE_URL
         sync: false
+      - key: PRIVACY_CONTACT_EMAIL
+        sync: false
       - key: OFFICE_ADDIN_ID
         value: e437bcf9-cec0-4751-91b7-e4981da9af25
       - key: GEMINI_API_KEY

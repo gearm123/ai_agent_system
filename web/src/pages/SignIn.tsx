@@ -23,7 +23,7 @@ function consume(token: string): Promise<Consumed> {
 
 /** `next` brings a Google or Microsoft sign-in back to another page than the staff app. */
 export function SignIn({ next = "", extra }: { next?: string; extra?: (email: string) => ReactNode }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [email, setEmail] = useState("");
@@ -97,6 +97,11 @@ export function SignIn({ next = "", extra }: { next?: string; extra?: (email: st
       {params.get("error") ? <p className="error">{params.get("error")}</p> : null}
     </form>
     {!choices.length && extra ? extra(email) : null}
+    <footer style={{ textAlign: "center", fontSize: 13 }}>
+      <a href={`/privacy?lang=${lang}`} target="_blank" rel="noreferrer">{t("legalPrivacy")}</a>
+      {" · "}
+      <a href={`/terms?lang=${lang}`} target="_blank" rel="noreferrer">{t("legalTerms")}</a>
+    </footer>
     </>
   );
 }
