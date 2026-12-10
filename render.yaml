@@ -47,6 +47,8 @@ envVarGroups:
         sync: false
       - key: META_LOGIN_CONFIG_ID
         sync: false
+      - key: META_WA_SIGNUP_CONFIG_ID
+        sync: false
       - key: SLACK_CLIENT_ID
         sync: false
       - key: SLACK_CLIENT_SECRET

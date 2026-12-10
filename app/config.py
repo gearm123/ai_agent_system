@@ -132,6 +132,7 @@ class Settings(BaseSettings):
     meta_app_secret: str = ""
     meta_webhook_verify_token: str = ""
     meta_login_config_id: str = ""  # optional: a Facebook Login for Business configuration, sent instead of the scopes
+    meta_wa_signup_config_id: str = ""  # the Embedded Signup configuration: turns on "Connect WhatsApp"
     slack_client_id: str = ""  # the platform's own Slack app
     slack_client_secret: str = ""
     slack_signing_secret: str = ""
@@ -269,6 +270,10 @@ class Settings(BaseSettings):
     @property
     def meta_app_configured(self) -> bool:
         return bool(self.meta_app_id.strip() and self.meta_app_secret.strip() and self.meta_webhook_verify_token.strip())
+
+    @property
+    def wa_signup_configured(self) -> bool:
+        return self.meta_app_configured and bool(self.meta_wa_signup_config_id.strip())
 
     @property
     def teams_configured(self) -> bool:

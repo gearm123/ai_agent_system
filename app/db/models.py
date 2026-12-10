@@ -421,6 +421,9 @@ class WhatsAppNumber(Base):
     app_secret_enc: Mapped[str] = mapped_column(Text)
     verify_token_enc: Mapped[str] = mapped_column(Text)
     display_number: Mapped[str] = mapped_column(String(40), default="")
+    coexistence: Mapped[bool] = mapped_column(Boolean, default=False)  # the number is also in the WhatsApp Business app
+    answers: Mapped[bool] = mapped_column(Boolean, default=True)  # whether the agent answers on this number
+    removed: Mapped[bool] = mapped_column(Boolean, default=False)  # the business unlinked us from the phone app
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

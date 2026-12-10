@@ -10,7 +10,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api import meta, whatsapp
+from app.api import meta, whatsapp, whatsapp_signup
 from app.api.meta_webhook import challenge, verified
 from app.db.models import MetaPage, WhatsAppNumber
 from app.deps import get_session
@@ -52,6 +52,8 @@ async def webhook(
             logger.info("Ignored a Meta %s event for %s, which no company has connected", kind, receiver)
             continue
         await receive(request, session, row, raw)
+    if kind == "whatsapp_business_account":
+        await whatsapp_signup.account_events(session, raw)  # they name the account, not a number
     return {"ok": True}
 
 

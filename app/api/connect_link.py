@@ -44,12 +44,13 @@ router = APIRouter()
 LINK_DAYS = 7
 FACEBOOK = "facebook"  # its consent and Page choice are in app/oauth/facebook.py and app/api/facebook_connect.py
 SLACK = "slack"  # the platform's Slack app; Slack comes back to app/api/slack.py
-LINKED = (*PLATFORMS, FACEBOOK, SLACK)
+WHATSAPP = "whatsapp"  # Meta's Embedded Signup runs in the link page; app/api/whatsapp_signup.py finishes it
+LINKED = (*PLATFORMS, FACEBOOK, SLACK, WHATSAPP)
 MCP = "mcp_"  # followed by an McpServer id: one link per server
 MCP_STATE = "mcp"
 MCP_APPS = ("the {server} tools", "לכלים של {server}")
 
-PROVIDER = {GOOGLE: "Google", MICROSOFT: "Microsoft", FACEBOOK: "Facebook", SLACK: "Slack"}
+PROVIDER = {GOOGLE: "Google", MICROSOFT: "Microsoft", FACEBOOK: "Facebook", SLACK: "Slack", WHATSAPP: "WhatsApp"}
 APPS = {
     GOOGLE: ("Drive and Gmail", "ל-Drive ול-Gmail"),
     MICROSOFT: (
@@ -58,6 +59,7 @@ APPS = {
     ),
     FACEBOOK: ("Messenger and Instagram messages", "להודעות במסנג׳ר ובאינסטגרם"),
     SLACK: ("the assistant in Slack", "לעוזר ב-Slack"),
+    WHATSAPP: ("WhatsApp messages", "להודעות בוואטסאפ"),
 }
 TEXT = {
     "title": ("Connect your {provider} account", "חיבור חשבון {provider}"),
@@ -156,12 +158,15 @@ def set_link(config: CustomerConfig, keep: bool, platform: str = GOOGLE) -> None
     config.onboarding = data
 
 
+def _hebrew(request: Request) -> bool:
+    return request.headers.get("accept-language", "").strip().lower().startswith("he")
+
+
 def _page(
     request: Request, key: str, name: str = "", go: str = "", status: int = 200, platform: str = GOOGLE, form: str = "",
     server: str = "",
 ) -> HTMLResponse:
-    hebrew = request.headers.get("accept-language", "").strip().lower().startswith("he")
-    at = 1 if hebrew else 0
+    at = 1 if _hebrew(request) else 0
 
     def say(item: str) -> str:
         provider = PROVIDER.get(platform) or server or "MCP"
@@ -177,14 +182,131 @@ def _page(
         body = f'<h1>{say("done")}</h1><p>{say("close")}</p>'
     else:
         body = f"<p>{say(key)}</p>"
+    return _document(request, say("title"), body, status)
+
+
+def _document(request: Request, title: str, body: str, status: int = 200, referrer: str = "no-referrer") -> HTMLResponse:
+    hebrew = _hebrew(request)
     return HTMLResponse(
         f'<!doctype html><html lang="{"he" if hebrew else "en"}" dir="{"rtl" if hebrew else "ltr"}"><meta charset="utf-8">'
-        f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{say("title")}</title>'
+        f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>'
         '<body style="font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.6">'
         f"{body}</body></html>",
         status_code=status,
-        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        headers={"Cache-Control": "no-store", "Referrer-Policy": referrer},
     )
+
+
+SIGNUP_TEXT = {
+    "title": ("Connect your WhatsApp number", "חיבור מספר הוואטסאפ שלכם"),
+    "explain": (
+        "This connects the WhatsApp Business app number of {name}. The number keeps working on your phone. "
+        "You need WhatsApp Business app version 2.24.17 or newer, and the phone in your hand.",
+        "החיבור הוא למספר של {name} באפליקציית WhatsApp Business. המספר ממשיך לעבוד בטלפון. "
+        "נדרשת אפליקציית WhatsApp Business בגרסה 2.24.17 ומעלה, והטלפון לידכם.",
+    ),
+    "go": ("Connect WhatsApp", "חיבור וואטסאפ"),
+    "working": ("Connecting…", "מתחבר…"),
+    "done": ("Connected: ", "מחובר: "),
+    "quiet": (
+        "Nothing is answered automatically yet. You can close this page.",
+        "עדיין לא נשלחות תשובות אוטומטיות. אפשר לסגור את הדף.",
+    ),
+    "stopped": ("The connection was not finished. Press the button to try again.", "החיבור לא הושלם. לחצו שוב כדי לנסות."),
+    "disconnect": ("Disconnect", "ניתוק"),
+    "gone": (
+        "Disconnected. In the WhatsApp Business app, also open Settings > Account > Business Platform and disconnect there.",
+        "נותק. באפליקציית WhatsApp Business פתחו גם הגדרות > חשבון > פלטפורמה עסקית ונתקו גם שם.",
+    ),
+}
+
+# Meta's Embedded Signup. The code (in the login callback) and the session info (a message event) arrive in either order.
+SIGNUP_SCRIPT = r"""
+const data = JSON.parse(document.getElementById("signup").textContent);
+const go = document.getElementById("go"), status = document.getElementById("status"), off = document.getElementById("off");
+let code = "", info = null, ticket = "";
+window.fbAsyncInit = () => {
+  FB.init({appId: data.app_id, autoLogAppEvents: true, xfbml: true, version: "v27.0"});
+  go.disabled = false;
+};
+window.addEventListener("message", (event) => {
+  if (!event.origin.endsWith("facebook.com")) return;
+  let message;
+  try { message = JSON.parse(event.data); } catch { return; }
+  if (message.type !== "WA_EMBEDDED_SIGNUP") return;
+  if (String(message.event).startsWith("FINISH")) { info = message; send(); }
+  else { status.textContent = (message.data && message.data.error_message) || data.text.stopped; }
+});
+async function post(path, body) {
+  const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const answer = await response.json();
+  if (!response.ok) throw new Error(typeof answer.detail === "string" ? answer.detail : data.text.stopped);
+  return answer;
+}
+async function send() {
+  if (!code || !info) return;
+  const found = info.data || {};
+  const body = {link: data.link, code, event: info.event, waba_id: found.waba_id || "", phone_number_id: found.phone_number_id || ""};
+  code = ""; info = null;
+  go.disabled = true;
+  status.textContent = data.text.working;
+  try {
+    const answer = await post("../../public/whatsapp-signup", body);
+    ticket = answer.ticket;
+    go.hidden = true;
+    off.hidden = false;
+    status.textContent = data.text.done + "⁦" + answer.display_number + "⁩. " + data.text.quiet;
+  } catch (error) {
+    go.disabled = false;
+    status.textContent = error.message || data.text.stopped;
+  }
+}
+go.addEventListener("click", () => {
+  status.textContent = "";
+  code = ""; info = null;
+  FB.login((response) => {
+    if (response.authResponse) { code = response.authResponse.code; send(); }
+    else if (!status.textContent) status.textContent = data.text.stopped;
+  }, {
+    config_id: data.config_id,
+    response_type: "code",
+    override_default_response_type: true,
+    extras: {setup: {}, featureType: "whatsapp_business_app_onboarding", sessionInfoVersion: "3"},
+  });
+});
+off.addEventListener("click", async () => {
+  off.disabled = true;
+  try {
+    await post("../../public/whatsapp-signup/disconnect", {ticket});
+    off.hidden = true;
+    status.textContent = data.text.gone;
+  } catch (error) {
+    off.disabled = false;
+    status.textContent = error.message;
+  }
+});
+"""
+
+
+def _signup_page(request: Request, token: str, name: str) -> HTMLResponse:
+    settings = request.app.state.settings
+    at = 1 if _hebrew(request) else 0
+    text = {key: value[at].format(name=name) for key, value in SIGNUP_TEXT.items()}
+    data = {
+        "link": token, "text": text,
+        "app_id": settings.meta_app_id.strip(), "config_id": settings.meta_wa_signup_config_id.strip(),
+    }
+    safe = json.dumps(data).replace("<", chr(92) + "u003c")  # cannot close the script element
+    body = (
+        f'<h1>{escape(text["title"])}</h1><p>{escape(text["explain"])}</p>'
+        f'<p><button id="go" disabled>{escape(text["go"])}</button>'
+        f'<button id="off" hidden>{escape(text["disconnect"])}</button></p><p id="status" role="status"></p>'
+        f'<script type="application/json" id="signup">{safe}</script>'
+        f"<script>{SIGNUP_SCRIPT}</script>"
+        '<script async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>'
+    )
+    # Meta checks which domain the signup was started from, so the origin is sent; the link itself never is.
+    return _document(request, escape(text["title"]), body, referrer="origin")
 
 
 async def _platform_browser(request: Request, session: AsyncSession, company_id: str) -> bool:
@@ -216,6 +338,10 @@ async def open_link(platform: str, token: str, request: Request, session: AsyncS
     if await _platform_browser(request, session, found[0]):
         return _page(request, "admin", status=403, platform=platform)
     company = await session.get(Customer, found[0])
+    if platform == WHATSAPP:
+        if not request.app.state.settings.wa_signup_configured:
+            return _page(request, "failed", status=400, platform=platform)
+        return _signup_page(request, token, company.name)
     server = await _mcp_server(session, platform, found[0]) if platform.startswith(MCP) else None
     if platform.startswith(MCP) and server is None:
         return _page(request, "invalid", status=410, platform=platform)
@@ -233,6 +359,8 @@ async def start_consent(platform: str, token: str, request: Request, session: As
         return _page(request, "invalid", status=410, platform=platform)
     if await _platform_browser(request, session, found[0]):
         return _page(request, "admin", status=403, platform=platform)
+    if platform == WHATSAPP:  # its link page starts the signup itself
+        return _page(request, "invalid", status=410, platform=platform)
     if platform.startswith(MCP):
         server = await _mcp_server(session, platform, found[0])
         if server is None:

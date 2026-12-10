@@ -133,6 +133,8 @@ async def send_reply(session: AsyncSession, settings: Settings, payload: dict) -
 async def answer_message(session: AsyncSession, payload: dict, *, settings: Settings, registry, gemini, agents: dict) -> None:
     channel = CHANNELS[payload.get("channel") or "whatsapp"]
     config = await session.get(channel.config, payload.get("bot_id"))
+    if not getattr(config, "answers", True):  # switched off while the message waited
+        return
     found = await shared.widget_agent(session, config, agents)
     if found is None:
         return

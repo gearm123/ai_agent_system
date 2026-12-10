@@ -389,6 +389,39 @@ async def revoke_facebook_link(company_id: str, request: Request, session: Async
     return await _revoke_link(request, session, company_id, "facebook")
 
 
+@router.get("/{company_id}/whatsapp-link")
+async def read_whatsapp_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    return await _read_link(request, session, company_id, "whatsapp")
+
+
+@router.post("/{company_id}/whatsapp-link")
+async def make_whatsapp_link(
+    company_id: str, body: FacebookLinkIn, request: Request, session: AsyncSession = Depends(get_session)
+) -> dict:
+    _platform_admin(request)
+    settings = request.app.state.settings
+    if not settings.wa_signup_configured:
+        raise HTTPException(status_code=400, detail="WhatsApp signup is not configured on this server.")
+    if not settings.api_key:
+        raise HTTPException(status_code=400, detail="Set API_KEY before making a connect link.")
+    _company_row, config = await _company(session, company_id)
+    widget = await session.get(Widget, body.widget_id)
+    if widget is None or widget.company_id != company_id:
+        raise HTTPException(status_code=404, detail="Widget not found.")
+    if await session.scalar(select(WhatsAppNumber.id).where(WhatsAppNumber.company_id == company_id)):
+        raise HTTPException(status_code=409, detail="Disconnect the WhatsApp number first.")
+    set_link(config, keep=True, platform="whatsapp")
+    link = config.onboarding["whatsapp_link"]
+    config.onboarding = {**config.onboarding, "whatsapp_link": {**link, "widget_id": widget.id}}
+    await session.commit()
+    return link_state(settings, config, "whatsapp")
+
+
+@router.delete("/{company_id}/whatsapp-link")
+async def revoke_whatsapp_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    return await _revoke_link(request, session, company_id, "whatsapp")
+
+
 @router.get("/{company_id}/microsoft-link")
 async def read_microsoft_link(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     return await _read_link(request, session, company_id, "microsoft")

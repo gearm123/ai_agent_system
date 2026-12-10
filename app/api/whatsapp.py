@@ -42,6 +42,10 @@ class NumberIn(BaseModel):
     platform: bool = False  # use the platform's Meta app: no app secret or webhook of the company's own
 
 
+class AnswersIn(BaseModel):
+    answers: bool
+
+
 async def _number(session: AsyncSession, company_id: str) -> WhatsAppNumber | None:
     return await session.scalar(select(WhatsAppNumber).where(WhatsAppNumber.company_id == company_id))
 
@@ -53,8 +57,9 @@ def _public(request: Request, row: WhatsAppNumber | None) -> dict:
     """
     settings = request.app.state.settings
     available = settings.meta_app_configured
+    signup = settings.wa_signup_configured
     if row is None:
-        return {"configured": False, "platform_available": available}
+        return {"configured": False, "platform_available": available, "signup_available": signup}
     shared = {
         "configured": True,
         "platform": not row.app_secret_enc,
@@ -63,6 +68,10 @@ def _public(request: Request, row: WhatsAppNumber | None) -> dict:
         "waba_id": row.waba_id,
         "widget_id": row.widget_id,
         "display_number": row.display_number,
+        "signup_available": signup,
+        "coexistence": row.coexistence,
+        "answers": row.answers,
+        "removed": row.removed,
     }
     if not row.app_secret_enc:
         return shared
@@ -98,6 +107,8 @@ async def save_number(company_id: str, body: NumberIn, request: Request, session
         raise HTTPException(status_code=404, detail="Widget not found.")
     settings = request.app.state.settings
     row = await _number(session, company_id)
+    if row is not None and row.coexistence:  # typing over it would mix a phone app number with manual credentials
+        raise HTTPException(status_code=409, detail="Disconnect the WhatsApp number first.")
     token = body.token.strip() or (decrypt_text(settings, row.token_enc) if row else "")
     app_secret = body.app_secret.strip() or (decrypt_text(settings, row.app_secret_enc) if row else "")
     if body.platform:
@@ -147,6 +158,18 @@ async def test_number(company_id: str, request: Request, session: AsyncSession =
     return {"ok": True, "display_number": display}
 
 
+@router.put("/{company_id}/answers")
+async def set_answers(company_id: str, body: AnswersIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _admin(request, session, company_id)
+    row = await _number(session, company_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=NOT_CONNECTED)
+    row.answers = body.answers
+    row.updated_at = utcnow()
+    await session.commit()
+    return _public(request, row)
+
+
 @router.delete("/{company_id}")
 async def delete_number(company_id: str, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     await _admin(request, session, company_id)
@@ -179,10 +202,26 @@ async def webhook(
 
 
 async def receive(request: Request, session: AsyncSession, row: WhatsAppNumber, raw: bytes) -> None:
-    """Queue the messages of a signed body that are for this number."""
+    """Queue the messages of a signed body that are for this number, unless the agent does not answer on it.
+
+    Not queued means no reply, read mark or handoff: the business answers in its phone app.
+    """
+    _log_other_fields(raw, row.company_id)
+    if not row.answers:
+        return
     for message_id, sender, text, name, at in _messages(raw, row.phone_number_id):
         if _limiter(request).allow(f"whatsapp:{row.id}:{sender}", 20, 60):
             await queue_message(session, "whatsapp", row, message_id, sender, text, name, at)
+
+
+def _log_other_fields(raw: bytes, company_id: str) -> None:
+    """Echoes of the phone app, history and contact sync are accepted and not yet used."""
+    try:
+        fields = {str(change.get("field")) for entry in json.loads(raw)["entry"] for change in entry["changes"]}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return
+    if other := sorted(fields - {"messages", "None"}):
+        logger.info("Ignored WhatsApp %s events for company %s", ", ".join(other), company_id)
 
 
 def _messages(raw: bytes, phone_number_id: str) -> list[tuple[str, str, str, str, int]]:
@@ -192,8 +231,13 @@ def _messages(raw: bytes, phone_number_id: str) -> list[tuple[str, str, str, str
     """
     found = []
     try:
-        values = [change["value"] for entry in json.loads(raw)["entry"] for change in entry["changes"]]
-    except (ValueError, KeyError, TypeError):
+        values = [
+            change["value"]
+            for entry in json.loads(raw)["entry"]
+            for change in entry["changes"]
+            if change.get("field", "messages") == "messages"  # history also carries "messages": old ones
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError):
         return []
     for value in values:
         try:
