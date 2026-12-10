@@ -49,6 +49,12 @@ class GeminiClient:
         self.settings = settings
         self._client = _make_client(settings) if settings.gemini_configured else None
 
+    def live(self, model: str, config: Any) -> Any:
+        """A Live API session, as an async context manager."""
+        if self._client is None:
+            raise GeminiNotConfigured(self.settings.gemini_missing)
+        return self._client.aio.live.connect(model=model, config=config)
+
     async def generate(
         self,
         *,

@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 768
     semantic_search_enabled: bool = True
     dating_coach_model: str = "gemini-4-carbon"
+    voice_model: str = "gemini-4-live"  # the Gemini Live model that answers phone calls
+    voice_max_minutes: float = 10  # a call is ended politely at this length
     default_company_model: str = "gemini-2.5-flash"  # the model a new company's agents use
     default_monthly_limit_ils: float = 30  # the AI usage limit a new company starts with; 0 or less means none
     ils_per_usd: float = 3.7  # converts the tracked USD cost to shekels
@@ -152,6 +154,16 @@ class Settings(BaseSettings):
         if value is None or str(value).strip() == "":
             return "sqlite+aiosqlite:///./bot_system.db"
         return value
+
+    @field_validator("voice_model", mode="before")
+    @classmethod
+    def _blank_voice_model(cls, value: object) -> object:
+        return str(value or "").strip() or "gemini-4-live"
+
+    @field_validator("voice_max_minutes", mode="before")
+    @classmethod
+    def _blank_voice_minutes(cls, value: object) -> object:
+        return 10 if value is None or str(value).strip() == "" else value
 
     @field_validator("gemini_backend", mode="before")
     @classmethod

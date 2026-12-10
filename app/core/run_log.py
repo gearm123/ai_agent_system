@@ -42,7 +42,10 @@ PRICE_SCHEDULE: dict[str, list[tuple[str, float, float, float]]] = {
     "gemini-3.5-flash-lite": [("2000-01-01", 0.30, 0.03, 2.50)],
     "gemini-4-carbon": [("2000-01-01", 4.00, 0.20, 20.00)],
     "gemini-embedding-001": [("2000-01-01", 0.15, 0.015, 0.0)],
+    "gemini-4-live": [("2000-01-01", 0.75, 0.075, 4.50)],  # text tokens; audio is in LIVE_AUDIO_PRICES
 }
+# Per million audio tokens of a Live model: (input, output).
+LIVE_AUDIO_PRICES: dict[str, tuple[float, float]] = {"gemini-4-live": (3.00, 12.00)}
 # The only models a company can choose for its agents. Each must have a price above.
 SELECTABLE_MODELS = ("gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-carbon", "gemini-3.1-pro-preview")
 DEFAULT_MODEL = "gemini-2.5-flash"
@@ -228,6 +231,28 @@ def call_cost(tokens: dict[str, int | None], price: ModelPrice | None) -> float 
         + cached * price.cached_per_million / 1_000_000
         + outgoing * price.output_per_million / 1_000_000
     )
+
+
+def live_cost(model: str, tokens: dict[str, int], at: datetime | None = None) -> float | None:
+    """A Live call: audio tokens at the audio price, everything else (and thinking) at the text price.
+    MODEL_PRICES_JSON may give "audio_input" and "audio_output". None when either price is unknown."""
+    text = scheduled_price(model, at)
+    audio = LIVE_AUDIO_PRICES.get(model)
+    try:
+        row = json.loads(get_settings().model_prices_json or "{}").get(model) or {}
+        if "audio_input" in row or "audio_output" in row:
+            audio = (float(row["audio_input"]), float(row["audio_output"]))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    if text is None or audio is None:
+        return None
+    heard, said = tokens.get("audio_input", 0), tokens.get("audio_output", 0)
+    return (
+        (tokens.get("input", 0) - heard) * text[0]
+        + heard * audio[0]
+        + (tokens.get("output", 0) - said + tokens.get("thinking", 0)) * text[2]
+        + said * audio[1]
+    ) / 1_000_000
 
 
 def _digest(payload: dict) -> str:

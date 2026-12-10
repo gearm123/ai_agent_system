@@ -453,8 +453,26 @@ class TwilioConnection(Base):
     account_sid: Mapped[str] = mapped_column(String(40))
     token_enc: Mapped[str] = mapped_column(Text)
     phone_number: Mapped[str] = mapped_column(String(20), unique=True)
+    voice_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    voice_greeting: Mapped[str] = mapped_column(Text, default="", server_default="")
+    voice_language: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
+    voice_name: Mapped[str] = mapped_column(String(40), default="Kore", server_default="Kore")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class VoiceCall(Base):
+    """The one-time token that lets one phone call open its media stream."""
+
+    __tablename__ = "voice_calls"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("twilio_connections.id"), index=True)
+    call_sid: Mapped[str] = mapped_column(String(64))
+    caller: Mapped[str] = mapped_column(String(20))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class SmsChat(Base):

@@ -78,6 +78,7 @@ class ConversationOut(BaseModel):
     title: str | None
     trigger: str
     status: str
+    channel: str = "web"
     handled_by: str = "agent"
     assigned_to: str | None = None
     escalation_reason: str | None = None

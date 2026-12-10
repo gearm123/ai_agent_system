@@ -3,6 +3,7 @@ import { api } from "../api";
 import { useI18n } from "../i18n";
 import { ActionButton } from "../ui";
 import { useWidgetChoice, WidgetSelect, WidgetUses } from "./channelShared";
+import { VoiceSection } from "./VoiceSection";
 import { block, CopyBlock, muted, Problem, SaveRow, send, useAction } from "./setupShared";
 
 interface TwilioConnection { configured: boolean; webhook_url: string; account_sid?: string; phone_number?: string; widget_id?: string }
@@ -57,6 +58,7 @@ export function SmsSection({ id, check, saved }: { id: string; check?: () => Pro
   }
 
   return (
+    <>
     <form onSubmit={save} noValidate>
       {!connection ? null : !widgets.length ? <p>{t("smsNeedWidget")}</p> : (
         <>
@@ -80,5 +82,7 @@ export function SmsSection({ id, check, saved }: { id: string; check?: () => Pro
       )}
       <Problem text={action.error} />
     </form>
+    {connection?.configured ? <VoiceSection id={id} check={check} /> : null}
+    </>
   );
 }

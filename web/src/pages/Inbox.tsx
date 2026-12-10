@@ -26,6 +26,7 @@ interface Line {
 interface Detail {
   escalation_contact?: Visitor | null;
   handled_by?: string;
+  channel?: string;
   id: string;
   title: string | null;
   agent_name: string;
@@ -57,7 +58,7 @@ export function Inbox() {
   const requested = params.get("conversation") || "";
 
   function load() {
-    api<Item[]>("/inbox").then((items) => {
+    api<Item[]>(tab === "calls" ? "/inbox/calls" : "/inbox").then((items) => {
       setRows(items.filter((item) => {
         if (tab === "mine") return item.assigned_to === me.user.id;
         if (tab === "unassigned") return !item.assigned_to;
@@ -144,6 +145,7 @@ export function Inbox() {
     });
   }
 
+  const readOnly = current?.channel === "voice" && current.handled_by !== "human"; // a finished call has no one to answer
   const lines = (current?.messages || []).filter((message) => (message.type === "text" || message.type === "event" || message.type === "note" || message.type === "changes") && message.content.text);
   const lastLine = lines.length ? lines[lines.length - 1].id : "";
 
@@ -161,8 +163,8 @@ export function Inbox() {
     <div className="panel inbox">
       <aside className="list">
         <div className="tabs">
-          {(["unassigned", "mine", "all"] as const).map((name) => (
-            <button key={name} type="button" className={tab === name ? "active" : ""} onClick={() => setTab(name)}>{t(name)}</button>
+          {(["unassigned", "mine", "all", "calls"] as const).map((name) => (
+            <button key={name} type="button" className={tab === name ? "active" : ""} onClick={() => setTab(name)}>{t(name === "calls" ? "callsTab" : name)}</button>
           ))}
         </div>
         {rows.length === 0 ? <p className="empty">{t("emptyInbox")}</p> : null}
@@ -170,7 +172,7 @@ export function Inbox() {
           <button className={current?.id === row.id ? "queue-row active" : "queue-row"} key={row.id} type="button" onClick={() => open(row.id)}>
             <strong>{row.title || row.agent_name}</strong>
             <ContactLine visitor={row.escalation_contact} />
-            <div>{t("waiting")} {Math.round((row.waiting_seconds || 0) / 60)}m</div>
+            <div>{tab === "calls" ? t("fromVoice") : `${t("waiting")} ${Math.round((row.waiting_seconds || 0) / 60)}m`}</div>
           </button>
         ))}
       </aside>
@@ -178,14 +180,14 @@ export function Inbox() {
         {current ? (
           <>
             <div className="thread-head inbox-head">
-              <strong dir="auto">{current.title || current.agent_name}</strong>
-              <div className="inbox-actions">
+              <strong dir="auto">{current.channel === "voice" ? <>{t("fromVoice")} · <bdi dir="ltr">{current.title}</bdi></> : current.title || current.agent_name}</strong>
+              {readOnly ? null : <div className="inbox-actions">
                 <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/claim`)}>{t("claim")}</ActionButton>
                 <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/release`)}>{t("release")}</ActionButton>
                 <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/return-to-agent`)}>{t("returnAgent")}</ActionButton>
                 <ActionButton success="" action={suggest}>{t("suggest")}</ActionButton>
                 <ActionButton className="danger" success={t("done")} action={() => press(`/conversations/${current.id}/close`)}>{t("close")}</ActionButton>
-              </div>
+              </div>}
             </div>
             {current.escalation_contact ? <div className="banner"><ContactLine visitor={current.escalation_contact} /></div> : null}
             {current.escalation_summary ? <div className="banner" dir="auto">{current.escalation_summary}</div> : null}
@@ -204,7 +206,7 @@ export function Inbox() {
               <div ref={bottom} />
             </div>
             {error ? <p className="error">{error}</p> : null}
-            <div className="inbox-compose">
+            {readOnly ? null : <div className="inbox-compose">
               <div className="tabs">
                 {(["reply", "note"] as const).map((name) => (
                   <button key={name} type="button" className={mode === name ? "active" : ""} aria-pressed={mode === name} onClick={() => setMode(name)}>{t(name)}</button>
@@ -226,7 +228,7 @@ export function Inbox() {
                 />
                 <button className="send" type="submit" disabled={!draft.trim()} aria-label={t("send")} title={t("send")}>↑</button>
               </form>
-            </div>
+            </div>}
           </>
         ) : <p className="empty">{t("pickConversation")}</p>}
         {!current && error ? <p className="error">{error}</p> : null}

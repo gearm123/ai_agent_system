@@ -71,6 +71,27 @@ async def inbox(
     return rows
 
 
+@router.get("/inbox/calls", response_model=list[InboxItem])
+async def calls(request: Request, session: AsyncSession = Depends(get_session)) -> list[InboxItem]:
+    """The latest phone calls, to read their transcripts."""
+    actor = require_actor(request.state.actor)
+    await _staff(session, actor)
+    result = await session.execute(
+        select(Conversation)
+        .where(Conversation.customer_id == actor.customer_id, Conversation.channel == "voice")
+        .order_by(Conversation.created_at.desc())
+        .limit(100)
+    )
+    return [
+        InboxItem(
+            id=row.id, agent_name=row.agent_name, user_id=None, title=row.title, escalation_reason=None,
+            escalation_summary=None, escalated_at=row.created_at, waiting_seconds=waiting_seconds(row.created_at),
+            assigned_to=None, handled_by=row.handled_by,
+        )
+        for row in result.scalars()
+    ]
+
+
 @router.get("/conversations/{conversation_id}", response_model=ConversationDetail)
 async def get_conversation_detail(
     conversation_id: str,

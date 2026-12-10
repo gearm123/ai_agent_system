@@ -94,7 +94,8 @@ async def staff_member(session: AsyncSession, customer_id: str, user_id: str) ->
 
 def staff_may_open(conversation: Conversation) -> bool:
     """Support can open a thread the team was given, including after it returns or closes."""
-    return conversation.handled_by != "agent" or conversation.escalated_at is not None
+    # A phone call's transcript has no other place to be read.
+    return conversation.handled_by != "agent" or conversation.escalated_at is not None or conversation.channel == "voice"
 
 
 async def record_event(

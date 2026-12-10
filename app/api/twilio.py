@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.public_chat import _limiter
 from app.api.widgets import _admin
 from app.channels import sms_chat, twilio
-from app.db.models import Customer, SmsChat, TwilioConnection, Widget, new_id, utcnow
+from app.db.models import Customer, SmsChat, TwilioConnection, VoiceCall, Widget, new_id, utcnow
 from app.deps import get_session, identify
 from app.knowledge.sanitize import clean_text
 from app.security.crypto import decrypt_text, encrypt_text
@@ -120,6 +120,7 @@ async def delete_connection(company_id: str, request: Request, session: AsyncSes
     if row is None:
         raise HTTPException(status_code=404, detail=sms_chat.NOT_CONNECTED)
     await session.execute(delete(SmsChat).where(SmsChat.bot_id == row.id))
+    await session.execute(delete(VoiceCall).where(VoiceCall.connection_id == row.id))
     await session.delete(row)
     await session.commit()
     return {"deleted": True}
