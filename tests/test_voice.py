@@ -11,7 +11,7 @@ import re
 import struct
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from urllib.parse import urlencode
 
@@ -20,12 +20,12 @@ from fastapi import WebSocketDisconnect
 from sqlalchemy import select, update
 
 from app.api import voice
-from app.channels import twilio, voice_audio, voice_call
+from app.channels import twilio, voice_audio, voice_call, voice_transfer
 from app.core.registry import ToolSpec
 from app.core.runner import VISITOR_BLOCKED_TOOLS
 from app.db.models import (
-    AgentRun, Approval, Contact, Conversation, CustomerSource, GeminiCall, KnowledgeChunk, Message, SmsOptOut, ToolCallRecord, User,
-    VoiceCall, Widget, utcnow,
+    AgentRun, Approval, Contact, Conversation, Customer, CustomerSource, GeminiCall, KnowledgeChunk, Message, Notification,
+    SmsOptOut, ToolCallRecord, User, VoiceCall, WebhookDelivery, WebhookEndpoint, Widget, utcnow,
 )
 from app.db.repositories import save_customer, sync_agents
 from app.staff.sessions import open_staff_session
@@ -410,7 +410,7 @@ async def test_only_the_widget_agents_tools_are_offered(setup):
     agents[AGENT] = replace(agents[AGENT], tools=[name for name in agents[AGENT].tools if name != "capture_lead"])
     [answer] = await _use(setup, _call("capture_lead", consent=True, **LEAD))
     assert "capture_lead" not in _offered(setup) and "not available" in answer["error"]
-    assert not _offered(setup) & (VISITOR_BLOCKED_TOOLS | {"escalate_to_human", "search_knowledge_gmail"})
+    assert not _offered(setup) & (VISITOR_BLOCKED_TOOLS | {"search_knowledge_gmail"})
     assert [row for row in await _all(setup.factory, Contact) if row.lead_at] == []
 
 
@@ -509,3 +509,164 @@ async def test_a_follow_up_text_needs_a_yes_and_respects_opt_out(setup, monkeypa
     setup.gemini.greetings.clear()
     [answer] = await _use(setup, _call("send_follow_up_text", caller_said_yes=True, **text))
     assert "error" in answer and "send_follow_up_text" not in _offered(setup) and len(sent) == 1
+
+
+STAFF = ["+972521111111", "+972522222222"]
+ALWAYS = {"days": [0, 1, 2, 3, 4, 5, 6], "from": "00:00", "to": "00:00", "timezone": "Asia/Jerusalem"}
+
+
+@pytest.fixture
+def calls_api(setup, monkeypatch):
+    """The fake Calls API: what the live call was redirected to."""
+    redirected: list[tuple[str, str]] = []
+
+    async def call(account_sid, token, method, path, data=None):
+        redirected.append((path, data["Twiml"]))
+        return {"sid": "CA1"}
+
+    monkeypatch.setattr(twilio, "call", call)
+    return redirected
+
+
+async def _transfer_settings(setup, numbers=STAFF, hours=ALWAYS):
+    body = {
+        "enabled": True, "greeting": "", "language": "en", "voice": "Kore",
+        "transfer_numbers": numbers, "hours": hours, "ring_seconds": 15,
+    }
+    return await setup.client.put("/twilio/acme_test/voice", json=body, headers=ADMIN)
+
+
+async def _post(setup, url: str, *, token: str = TOKEN, **params):
+    """A signed Twilio callback to an address taken from TwiML."""
+    headers = {"X-Twilio-Signature": twilio.signature(token, url, params), "Content-Type": "application/x-www-form-urlencoded"}
+    base = setup.app.state.settings.public_base_url.rstrip("/")
+    return await setup.client.post(url.removeprefix(base), content=urlencode(params), headers=headers)
+
+
+def _address(twiml: str, name: str) -> str:
+    return re.search(rf'{name}="([^"]+)"', twiml)[1].replace("&amp;", "&")
+
+
+async def _escalate(setup) -> tuple[dict, asyncio.Task, FakeStream]:
+    stream, task = await _connect(setup)
+    await _until(lambda: setup.gemini.greetings)
+    setup.gemini.push(_call("escalate_to_human", summary="Broken valve"))
+    await _until(lambda: setup.gemini.tool_responses)
+    return setup.gemini.tool_responses[0].response, task, stream
+
+
+async def test_transfer_settings(setup):
+    shown = (await setup.client.get("/twilio/acme_test/voice", headers=ADMIN)).json()
+    assert (shown["transfer_numbers"], shown["ring_seconds"], shown["hours"]["timezone"]) == ([], 20, "Asia/Jerusalem")
+    assert (await _transfer_settings(setup, ["0521111111"])).status_code == 400
+    assert (await _transfer_settings(setup, [NUMBER])).status_code == 400
+    assert (await _transfer_settings(setup, hours={**ALWAYS, "from": "25:00"})).status_code == 400
+    assert (await _transfer_settings(setup)).json()["transfer_numbers"] == STAFF
+
+
+def test_business_hours():
+    sunday_noon = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)  # 12:00 in Jerusalem
+    assert voice_transfer.within_hours(None, sunday_noon)
+    assert not voice_transfer.within_hours(None, sunday_noon + timedelta(hours=5))  # 17:00
+    assert not voice_transfer.within_hours(None, sunday_noon - timedelta(days=1))  # Saturday
+    night = {"days": [0], "from": "22:00", "to": "06:00"}
+    assert voice_transfer.within_hours(night, sunday_noon + timedelta(hours=11))
+    assert not voice_transfer.within_hours(night, sunday_noon)
+
+
+async def test_transfer_dials_in_order_with_a_whisper(setup, calls_api):
+    await _transfer_settings(setup)
+    answer, task, stream = await _escalate(setup)
+    await asyncio.wait_for(task, 5)
+    assert answer["status"] == "transferring" and "mark" in stream.events()  # said before the call moves
+    [(path, twiml)] = calls_api
+    assert path == "Calls/CA1.json" and STAFF[0] in twiml and STAFF[1] not in twiml
+    assert f'callerId="{NUMBER}"' in twiml and 'timeout="15"' in twiml
+
+    whisper = await _post(setup, _address(twiml, "<Number url"))
+    assert "Call from a customer, about: Broken valve" in whisper.text
+    assert (await _post(setup, _address(twiml, "action"), token="wrong")).status_code == 403
+    second = (await _post(setup, _address(twiml, "action"), DialCallStatus="no-answer")).text
+    assert STAFF[1] in second
+    assert "<Hangup/>" in (await _post(setup, _address(second, "action"), DialCallStatus="completed")).text
+    assert await _lines(setup) == [
+        "transferring the call to the team", f"No answer from {STAFF[0]}", f"Transferred to {STAFF[1]}",
+    ]
+
+
+async def test_no_answer_leads_to_a_voicemail_and_staff_hear_of_it(setup, calls_api):
+    async with setup.factory() as session:
+        session.add(WebhookEndpoint(
+            company_id="acme_test", url="https://example.com/hook", secret_enc="x", events=["handoff.requested"],
+        ))
+        await session.commit()
+    await _transfer_settings(setup, STAFF[:1])
+    _answer, task, _stream = await _escalate(setup)
+    await asyncio.wait_for(task, 5)
+    offered = (await _post(setup, _address(calls_api[0][1], "action"), DialCallStatus="busy")).text
+    assert "press 1" in offered and "<Record" not in offered
+    assert "<Record" not in (await _post(setup, _address(offered, "action"), Digits="2")).text
+    recording = (await _post(setup, _address(offered, "action"), Digits="1")).text
+    assert 'maxLength="120"' in recording
+    url = "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1"
+    for _ in range(2):  # a repeated callback changes nothing
+        done = await _post(
+            setup, _address(recording, "recordingStatusCallback"), RecordingUrl=url, RecordingStatus="completed",
+            RecordingDuration="12",
+        )
+        assert done.status_code == 200
+    assert (await _lines(setup)).count(f"Voicemail left (12s): {url}") == 1
+    [conversation] = await _all(setup.factory, Conversation)
+    assert (conversation.handled_by, conversation.escalation_summary) == ("human", "Broken valve")
+    assert [row.user_id for row in await _all(setup.factory, Notification)] == ["dana"]
+    assert [row.event for row in await _all(setup.factory, WebhookDelivery)] == ["handoff.requested"]
+
+
+async def test_outside_hours_offers_a_voicemail(setup, calls_api):
+    await _transfer_settings(setup, hours={**ALWAYS, "days": []})
+    answer, task, _stream = await _escalate(setup)
+    assert answer["status"] == "no_one_available" and "leave a message" in answer["note"]
+    assert calls_api == [] and not task.done()
+    setup.gemini.push(_call("escalate_to_human", summary="Broken valve", voicemail=True))
+    await asyncio.wait_for(task, 5)
+    [(_path, twiml)] = calls_api
+    assert "<Record" in twiml and "<Dial" not in twiml
+
+
+async def test_a_failed_transfer_keeps_the_call(setup, monkeypatch):
+    async def call(*_args, **_kwargs):
+        raise twilio.TwilioError("no")
+
+    await _transfer_settings(setup)
+    monkeypatch.setattr(twilio, "call", call)
+    _answer, task, stream = await _escalate(setup)
+    await _until(lambda: voice_call.TRANSFER_FAILED in setup.gemini.texts)
+    assert not task.done()
+    stream.hang_up()
+    await asyncio.wait_for(task, 5)
+
+
+async def test_reaching_the_limit_during_a_call_ends_it_politely(setup, calls_api, monkeypatch):
+    monkeypatch.setattr(voice_call, "USAGE_CHECK_SECONDS", 0.2)
+    async with setup.factory() as session:
+        await session.execute(update(Customer).where(Customer.id == "acme_test").values(monthly_limit_ils=0.01))
+        await session.commit()
+    setup.gemini.on_greeting = [_said("Welcome"), _usage(), _done()]  # this call alone passes the limit
+    setup.gemini.on_text = [_said("I have to end the call now."), _done()]
+    stream, task = await _connect(setup)
+    await asyncio.wait_for(task, 5)
+    assert setup.gemini.texts == [voice_call.LIMIT_GOODBYE] and stream.events()[-1] == "mark"
+    [(_path, twiml)] = calls_api
+    assert "<Gather" in twiml
+    assert len(await _all(setup.factory, GeminiCall)) == 1
+
+
+async def test_calls_at_once_are_capped(setup):
+    for number in range(3):
+        assert "<Stream" in (await _ring(setup, call_sid=f"CA{number}")).text
+    busy = (await _ring(setup, call_sid="CA9")).text
+    assert "כל הקווים תפוסים" in busy and "<Hangup/>" in busy and "<Stream" not in busy
+    async with setup.factory() as session:
+        await session.execute(update(VoiceCall).where(VoiceCall.call_sid == "CA0").values(ended_at=utcnow()))
+        await session.commit()
+    assert "<Stream" in (await _ring(setup, call_sid="CA9")).text

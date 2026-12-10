@@ -41,6 +41,13 @@ function ContactLine({ visitor }: { visitor?: Visitor | null }) {
 
 const LABELS = { en: { visitor: "Visitor", internal: "Internal" }, he: { visitor: "מבקר", internal: "פנימי" } };
 
+/** A voicemail's recording link, inside a transcript line. */
+function linked(text: string) {
+  return text.split(/(https:\/\/\S+)/).map((part, index) => index % 2
+    ? <a key={index} href={part} target="_blank" rel="noopener noreferrer"><bdi dir="ltr">{part}</bdi></a>
+    : part);
+}
+
 export function Inbox() {
   const { t, lang } = useI18n();
   const labels = LABELS[lang];
@@ -120,8 +127,9 @@ export function Inbox() {
     await load();
   }
 
-  const draft = mode === "note" ? note : text;
-  const setDraft = mode === "note" ? setNote : setText;
+  const composing = current?.channel === "voice" ? "note" : mode;
+  const draft = composing === "note" ? note : text;
+  const setDraft = composing === "note" ? setNote : setText;
 
   function send(event: FormEvent) {
     event.preventDefault();
@@ -130,7 +138,7 @@ export function Inbox() {
     const id = current.id;
     const restore = setDraft;
     restore("");
-    act(`/conversations/${id}/${mode}`, { text: value }).then((ok) => {
+    act(`/conversations/${id}/${composing}`, { text: value }).then((ok) => {
       if (!ok && currentId.current === id) restore(value);
     });
   }
@@ -145,7 +153,8 @@ export function Inbox() {
     });
   }
 
-  const readOnly = current?.channel === "voice" && current.handled_by !== "human"; // a finished call has no one to answer
+  const voiceCall = current?.channel === "voice"; // a finished call has no one to answer, only notes
+  const readOnly = voiceCall && current.handled_by !== "human";
   const lines = (current?.messages || []).filter((message) => (message.type === "text" || message.type === "event" || message.type === "note" || message.type === "changes") && message.content.text);
   const lastLine = lines.length ? lines[lines.length - 1].id : "";
 
@@ -184,8 +193,8 @@ export function Inbox() {
               {readOnly ? null : <div className="inbox-actions">
                 <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/claim`)}>{t("claim")}</ActionButton>
                 <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/release`)}>{t("release")}</ActionButton>
-                <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/return-to-agent`)}>{t("returnAgent")}</ActionButton>
-                <ActionButton success="" action={suggest}>{t("suggest")}</ActionButton>
+                {voiceCall ? null : <ActionButton success={t("done")} action={() => press(`/conversations/${current.id}/return-to-agent`)}>{t("returnAgent")}</ActionButton>}
+                {voiceCall ? null : <ActionButton success="" action={suggest}>{t("suggest")}</ActionButton>}
                 <ActionButton className="danger" success={t("done")} action={() => press(`/conversations/${current.id}/close`)}>{t("close")}</ActionButton>
               </div>}
             </div>
@@ -194,7 +203,7 @@ export function Inbox() {
             <div className="messages">
               {lines.map((message) => {
                 if (message.type === "changes") return <ChangesCard key={message.id} message={{ ...message, content: message.content as Record<string, unknown> }} onDecided={() => refresh(current.id)} />;
-                if (message.type === "event") return <div key={message.id} className="inbox-event" dir="auto">{message.content.text}</div>;
+                if (message.type === "event") return <div key={message.id} className="inbox-event" dir="auto">{linked(message.content.text || "")}</div>;
                 const kind = message.type === "note" ? "note" : message.role === "staff" ? "team" : message.role === "model" ? "agent" : "visitor";
                 return (
                   <div key={message.id} className={"inbox-msg " + kind}>
@@ -208,15 +217,15 @@ export function Inbox() {
             {error ? <p className="error">{error}</p> : null}
             {readOnly ? null : <div className="inbox-compose">
               <div className="tabs">
-                {(["reply", "note"] as const).map((name) => (
-                  <button key={name} type="button" className={mode === name ? "active" : ""} aria-pressed={mode === name} onClick={() => setMode(name)}>{t(name)}</button>
+                {(voiceCall ? (["note"] as const) : (["reply", "note"] as const)).map((name) => (
+                  <button key={name} type="button" className={composing === name ? "active" : ""} aria-pressed={composing === name} onClick={() => setMode(name)}>{t(name)}</button>
                 ))}
               </div>
-              <form className={"inbox-input " + mode} onSubmit={send}>
+              <form className={"inbox-input " + composing} onSubmit={send}>
                 <textarea
                   rows={Math.min(6, draft.split("\n").length)}
                   dir="auto"
-                  placeholder={t(mode)}
+                  placeholder={t(composing)}
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
                   onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {

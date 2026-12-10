@@ -457,12 +457,15 @@ class TwilioConnection(Base):
     voice_greeting: Mapped[str] = mapped_column(Text, default="", server_default="")
     voice_language: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
     voice_name: Mapped[str] = mapped_column(String(40), default="Kore", server_default="Kore")
+    voice_transfer_numbers: Mapped[list | None] = mapped_column(JSON, nullable=True)  # tried in order
+    voice_hours: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # when a call may be transferred
+    voice_ring_seconds: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class VoiceCall(Base):
-    """The one-time token that lets one phone call open its media stream."""
+    """One phone call: the one-time token of its media stream, and what its later callbacks need."""
 
     __tablename__ = "voice_calls"
 
@@ -473,6 +476,10 @@ class VoiceCall(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    summary: Mapped[str] = mapped_column(Text, default="", server_default="")  # what the caller wants, for staff
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # the assistant left
+    voicemail_url: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class SmsChat(Base):

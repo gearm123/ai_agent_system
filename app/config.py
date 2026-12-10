@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     dating_coach_model: str = "gemini-4-carbon"
     voice_model: str = "gemini-4-live"  # the Gemini Live model that answers phone calls
     voice_max_minutes: float = 10  # a call is ended politely at this length
+    voice_max_concurrent: int = 3  # calls the assistant answers at once, per company; 0 or less means no cap
     default_company_model: str = "gemini-2.5-flash"  # the model a new company's agents use
     default_monthly_limit_ils: float = 30  # the AI usage limit a new company starts with; 0 or less means none
     ils_per_usd: float = 3.7  # converts the tracked USD cost to shekels
@@ -164,6 +165,11 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_voice_minutes(cls, value: object) -> object:
         return 10 if value is None or str(value).strip() == "" else value
+
+    @field_validator("voice_max_concurrent", mode="before")
+    @classmethod
+    def _blank_voice_concurrent(cls, value: object) -> object:
+        return 3 if value is None or str(value).strip() == "" else value
 
     @field_validator("gemini_backend", mode="before")
     @classmethod

@@ -11,15 +11,16 @@ import base64
 import json
 import logging
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from fastapi import WebSocket, WebSocketDisconnect
 from google.genai import types
 
 from app.channels import chat as shared
-from app.channels import sms_chat, twilio
+from app.channels import sms_chat, twilio, voice_transfer
 from app.channels.voice_audio import INPUT_MIME, MODEL_OUT_RATE, FromPhone, ToPhone
 from app.companies import current_company, load_company, overlay
+from app.core import usage_limit
 from app.core.changes import post_changes
 from app.core.context_builder import (
     _clock, company_api_guide_section, connection_guides_section, insert_data_sources,
@@ -29,13 +30,14 @@ from app.core.run_log import live_cost, record_tool_call
 from app.core.runner import (
     VISITOR_BLOCKED_TOOLS, _execute_call, _for_model, _tool_context, visitor_records, with_api_connections,
 )
-from app.db.models import AgentRun, Conversation, GeminiCall, TwilioConnection, utcnow
+from app.db.models import AgentRun, Conversation, GeminiCall, TwilioConnection, VoiceCall, utcnow
 from app.db.repositories import add_message, create_conversation, create_run, finish_run
 from app.knowledge.access import (
     declarations_for, effective_sources, records_enabled, sources_with_embeddings, visible_tools,
     without_unindexed_knowledge,
 )
 from app.knowledge.catalog import sources_section
+from app.security.crypto import decrypt_text
 from app.widgets import guest_contact
 
 logger = logging.getLogger(__name__)
@@ -53,7 +55,7 @@ GUIDE = (
     "You are on a live phone call, speaking to the caller. Give short spoken answers, with no lists, markdown, "
     "links or symbols read aloud. Ask one question at a time.\n"
     "Use your tools before answering anything about the company, and answer only from what they return. If they "
-    "do not have the answer, say you do not know. You cannot transfer the call. Never say that you took down, sent "
+    "do not have the answer, say you do not know. Never say that you took down, sent "
     "or changed something unless a tool result says so.\n"
     "When a tool result says pending_approval, do not wait: tell the caller the team will confirm it. When a tool "
     "could not check, say you could not check that right now."
@@ -67,9 +69,14 @@ TEXT_GUIDE = (
     "You may offer to text the caller a short summary or a link. Call send_follow_up_text only after the caller "
     "says yes to that offer."
 )
+TRANSFER_GUIDE = (
+    "When the caller asks for a person, or you cannot help them, call escalate_to_human with a one-line summary "
+    "and do what its result says. Set voicemail to true only after the caller agreed to leave a recorded message."
+)
 FOLLOW_UP = "send_follow_up_text"
+ESCALATE = "escalate_to_human"
 LEAD_TOOL = "capture_lead"
-NOT_ON_CALLS = {"escalate_to_human"}  # a call cannot be passed to a person yet
+NOT_ON_CALLS = {ESCALATE}  # a call has its own, which transfers the call or takes a voicemail
 VERIFY_MARK = "Captured by voice, verify."
 # What Twilio sends as From when the caller withholds their number.
 WITHHELD = {"+266696687", "+7378742833", "+2562533", "+8656696", "+86282452253"}
@@ -79,6 +86,13 @@ FILLER = "Say only a very short 'one moment, checking' to the caller, in {langua
 TIMED_OUT = {"error": "This could not be checked right now. Tell the caller you couldn't check it right now."}
 GOODBYE = "The time for this call is up. Say in one short sentence that you have to end the call now, and say goodbye."
 GOODBYE_SECONDS = 12  # the longest wait for the goodbye to be said and then played
+LIMIT_GOODBYE = (
+    "This call has to end now. Say in one or two short sentences that you have to end the call, and that the "
+    "caller can ask for a callback by leaving a message after this. Say goodbye."
+)
+TRANSFER_FAILED = "The transfer did not work. Tell the caller, and offer to take their details instead."
+USAGE_CHECK_SECONDS = 60
+ANSWER_SECONDS = 20  # the longest wait for the current answer before ending a call at the usage limit
 
 
 @dataclass
@@ -98,6 +112,31 @@ class Setup:
     prompt_sections: tuple[str, ...]
     caller: str  # "" when withheld
     can_text: bool
+    phone_number: str = ""
+    account_sid: str = ""
+    token: str = field(default="", repr=False)
+    transfer_numbers: tuple[str, ...] = ()
+    hours: dict | None = None
+    ring_seconds: int = 20
+
+
+def escalate_spec() -> ToolSpec:
+    return ToolSpec(
+        name=ESCALATE,
+        description=(
+            "Pass this phone call to a person: use it when the caller asks for one or you cannot help. "
+            "With voicemail true it records the caller's message for the team instead."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string", "description": "One line on what the caller needs, for the staff."},
+                "voicemail": {"type": "boolean", "description": "True only if the caller agreed to leave a message."},
+            },
+            "required": ["summary"],
+        },
+        implementation=None,
+    )
 
 
 def follow_up_spec() -> ToolSpec:
@@ -152,6 +191,7 @@ async def prepare(
         can_text = bool(caller) and not await sms_chat.opted_out(session, company_id, caller)
         if can_text:
             specs = [*specs, follow_up_spec()]
+        specs = [*specs, escalate_spec()]
         greeting = connection.voice_greeting.strip()
         language = connection.voice_language if connection.voice_language in LANGUAGES else "en"
         voice = connection.voice_name if connection.voice_name in VOICES else "Kore"
@@ -173,6 +213,10 @@ async def prepare(
             conversation_id=conversation.id, run_id=run.id, greeting=greeting or GREETINGS[language],
             language=language, voice=voice, company=company, registry=registry, specs=specs,
             prompt_sections=prompt_sections, caller=caller, can_text=can_text,
+            phone_number=connection.phone_number, account_sid=connection.account_sid,
+            token=decrypt_text(settings, connection.token_enc),
+            transfer_numbers=tuple(connection.voice_transfer_numbers or ()), hours=connection.voice_hours,
+            ring_seconds=connection.voice_ring_seconds,
         )
 
 
@@ -188,7 +232,7 @@ def instructions(setup: Setup) -> str:
     for section in setup.prompt_sections:
         text = insert_data_sources(text, section)
     offered = {spec.name for spec in setup.specs}
-    guides = [GUIDE]
+    guides = [GUIDE, TRANSFER_GUIDE]
     if LEAD_TOOL in offered:
         guides.append(LEAD_GUIDE)
         if setup.caller:
@@ -220,6 +264,12 @@ def live_config(setup: Setup) -> types.LiveConnectConfig:
 
 def tool_line(name: str, result: dict) -> str:
     """The short transcript line for a tool call, with none of its data."""
+    if name == ESCALATE:
+        return {
+            "transferring": "transferring the call to the team",
+            "recording_voicemail": "taking a voicemail",
+            "no_one_available": "no one was available to transfer to",
+        }.get(result.get("status"), "tried, did not work: transfer the call")
     if name == LEAD_TOOL:
         text = "saved contact details (captured by voice, verify)"
     elif name == FOLLOW_UP:
@@ -238,7 +288,15 @@ def tool_line(name: str, result: dict) -> str:
 
 
 class Call:
-    def __init__(self, websocket: WebSocket, stream_sid: str, setup: Setup, *, factory, gemini, registry, agents) -> None:
+    def __init__(
+        self, websocket: WebSocket, stream_sid: str, setup: Setup, *, factory, gemini, registry, agents,
+        call_id: str = "", call_sid: str = "",
+    ) -> None:
+        self.call_id, self.call_sid = call_id, call_sid  # the VoiceCall row, and Twilio's id of the call
+        self.handover = ""  # TwiML the call is to be moved to, once the assistant has said so
+        self.wake = asyncio.Event()
+        self.started, self.clock = utcnow(), time.monotonic()
+        self.usage_row: str | None = None
         self.websocket = websocket
         self.stream_sid = stream_sid
         self.setup = setup
@@ -260,14 +318,14 @@ class Call:
         self.farewell_audio = False
         self.farewell_said = asyncio.Event()
         self.farewell_played = asyncio.Event()
-        self.go_away = asyncio.Event()
+        self.going_away = False
         self.tool_tasks: set[asyncio.Task] = set()
         self.tool_lock = asyncio.Lock()  # one batch of tool calls at a time
         self.writing = False  # a tool that may add transcript lines is running
         self.texted = False
 
     async def run(self) -> None:
-        started, clock = utcnow(), time.monotonic()
+        self.started, self.clock = utcnow(), time.monotonic()
         error = None
         try:
             async with self.gemini.live(self.model, live_config(self.setup)) as session:
@@ -278,7 +336,7 @@ class Call:
                     )]),
                     turn_complete=True,
                 )
-                tasks = [asyncio.create_task(job()) for job in (self._from_phone, self._from_model, self._time_limit)]
+                tasks = [asyncio.create_task(job()) for job in (self._from_phone, self._from_model, self._supervise)]
                 try:
                     done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 finally:
@@ -295,7 +353,7 @@ class Call:
             logger.exception("Voice call failed for company %s", self.setup.company_id)
             error = type(exc).__name__
         finally:
-            await self._record(started, int((time.monotonic() - clock) * 1000), error)
+            await self._record(error)
 
     async def _from_phone(self) -> None:
         while True:
@@ -323,7 +381,8 @@ class Call:
         if usage is not None:
             self._count(usage)
         if getattr(message, "go_away", None) is not None:
-            self.go_away.set()
+            self.going_away = True
+            self.wake.set()
         called = getattr(message, "tool_call", None)
         if called is not None:
             # In the background, so the caller keeps being heard and answered while a tool runs.
@@ -371,21 +430,119 @@ class Call:
     async def _send(self, message: dict) -> None:
         await self.websocket.send_text(json.dumps({**message, "streamSid": self.stream_sid}))
 
-    async def _time_limit(self) -> None:
-        """Returning ends the call. The Live API's notice that it will disconnect counts as time up."""
-        try:
-            await asyncio.wait_for(self.go_away.wait(), max(0.0, self.setup.settings.server.voice_max_minutes * 60))
-        except TimeoutError:
-            pass
+    async def _supervise(self) -> None:
+        """Returning ends the call: it was handed over, reached its longest length or the company's usage limit.
+        The Live API's notice that it will disconnect counts as time up."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, self.setup.settings.server.voice_max_minutes * 60)
+        check = loop.time() + USAGE_CHECK_SECONDS
+        while True:
+            try:
+                await asyncio.wait_for(self.wake.wait(), max(0.0, min(deadline, check) - loop.time()))
+            except TimeoutError:
+                pass
+            self.wake.clear()
+            if self.handover:
+                if await self._hand_over():
+                    return
+            elif self.going_away or loop.time() >= deadline:
+                await self._farewell(GOODBYE)
+                return
+            elif loop.time() >= check:
+                check = loop.time() + USAGE_CHECK_SECONDS
+                if await self._over_limit():
+                    await self._finish_answer()
+                    if self.handover:  # a transfer asked for meanwhile still happens
+                        self.wake.set()
+                        continue
+                    await self._farewell(LIMIT_GOODBYE)
+                    await self._redirect(voice_transfer.offer(self._base(), self.call_id, self.setup.language))
+                    return
+
+    async def _farewell(self, instruction: str) -> None:
         self.closing, self.unfinished = True, self.speaking
+        self.farewell_audio = False
+        self.farewell_said.clear()
+        await self._last_words(instruction)
+
+    async def _last_words(self, instruction: str = "") -> None:
+        """Wait until the closing sentence was said and has been played to the caller."""
         try:
             async with asyncio.timeout(GOODBYE_SECONDS):
-                await self.session.send_realtime_input(text=GOODBYE)
+                if instruction:
+                    await self.session.send_realtime_input(text=instruction)
                 await self.farewell_said.wait()
                 await self._send({"event": "mark", "mark": {"name": "bye"}})  # echoed once it has played
                 await self.farewell_played.wait()
         except TimeoutError:
             logger.warning("The goodbye did not finish in time")
+
+    async def _finish_answer(self) -> None:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + ANSWER_SECONDS
+        while loop.time() < end and (self.speaking or any(not task.done() for task in self.tool_tasks)):
+            await asyncio.sleep(0.05)
+
+    async def _hand_over(self) -> bool:
+        """Say it first, then move the call. When Twilio refuses, the conversation goes on."""
+        await self._last_words()
+        twiml, self.handover = self.handover, ""
+        if await self._redirect(twiml):
+            return True
+        self.closing = self.farewell_audio = False
+        self.farewell_said.clear()
+        self.farewell_played.clear()
+        await self._tell(TRANSFER_FAILED)
+        return False
+
+    async def _redirect(self, twiml: str) -> bool:
+        if not self.call_sid:
+            return False
+        # Moving the call ends the stream, which must not cut the request off.
+        task = asyncio.create_task(
+            voice_transfer.redirect(self.setup.account_sid, self.setup.token, self.call_sid, twiml)
+        )
+        self.tool_tasks.add(task)
+        try:
+            await asyncio.shield(task)
+        except twilio.TwilioError as exc:
+            logger.warning("Could not redirect a call for company %s: %s", self.setup.company_id, exc)
+            self.tool_tasks.discard(task)
+            return False
+        return True
+
+    def _base(self) -> str:
+        return self.setup.settings.server.public_base_url
+
+    async def _over_limit(self) -> bool:
+        """This call's cost so far is saved first, so it counts against the limit along with everything else."""
+        try:
+            async with self.factory() as session:
+                await self._save_usage(session)
+                return await usage_limit.blocked(session, self.setup.settings.server, self.setup.company_id)
+        except Exception:
+            logger.exception("Could not check the usage limit during a call")
+            return False
+
+    async def _save_usage(self, session) -> None:
+        """The call's one Gemini record, written as the call goes and again when it ends."""
+        if not self.reported:
+            return
+        tokens = self.tokens
+        row = await session.get(GeminiCall, self.usage_row) if self.usage_row else None
+        if row is None:
+            row = GeminiCall(
+                run_id=self.setup.run_id, conversation_id=self.setup.conversation_id, call_number=1,
+                started_at=self.started, model=self.model, tool_names=[spec.name for spec in self.setup.specs],
+                trigger=CHANNEL, response_kind="audio",
+            )
+            session.add(row)
+        row.finished_at, row.duration_ms = utcnow(), int((time.monotonic() - self.clock) * 1000)
+        row.input_tokens, row.output_tokens = tokens["input"], tokens["output"]
+        row.thinking_tokens, row.cached_tokens = tokens["thinking"], tokens["cached"]
+        row.cost = live_cost(self.model, tokens, self.started)
+        await session.commit()
+        self.usage_row = row.id
 
     async def _store(self, role: str, buffer: list[str]) -> None:
         if self.writing:  # message numbers are taken one writer at a time; the words are stored right after
@@ -433,10 +590,15 @@ class Call:
                     await self._tell(FILLER.format(language=LANGUAGES[self.setup.language][1]))
                 responses.append(types.FunctionResponse(id=call.id, name=call.name, response=await job))
             if responses:
+                if self.handover:  # what the assistant says next is its last words
+                    self.closing, self.unfinished, self.farewell_audio = True, False, False
+                    self.farewell_said.clear()
                 try:
                     await self.session.send_tool_response(function_responses=responses)
                 except Exception:
                     logger.info("The call ended before a tool result could be sent")
+                if self.handover:
+                    self.wake.set()
 
     async def _tell(self, text: str) -> None:
         try:
@@ -454,7 +616,8 @@ class Call:
             if not str(args.get("phone") or "").strip() and setup.caller:
                 args["phone"] = setup.caller
             args["summary"] = f"{VERIFY_MARK} {args.get('summary') or ''}".strip()
-        stored = spec if name == FOLLOW_UP else setup.registry.get(name)
+        own = name in (FOLLOW_UP, ESCALATE)  # tools of the call itself, not in the registry
+        stored = spec if own else setup.registry.get(name)
         self.writing = bool(stored and stored.effects(args)) or name == LEAD_TOOL
         started, clock = utcnow(), time.monotonic()
         shown_args, sent_chars, truncated = args, 0, False
@@ -462,6 +625,8 @@ class Call:
             async with asyncio.timeout(TOOL_TIMEOUT + 0.5):  # the tool's own limit comes first, and cleans up
                 if name == FOLLOW_UP:
                     result = await self._follow_up(args)
+                elif name == ESCALATE:
+                    result = await self._escalate(args)
                 else:
                     result, shown_args, sent_chars, truncated = await self._execute(call_id, name, args)
         except TimeoutError:
@@ -473,7 +638,7 @@ class Call:
         if "error" in result and duration >= TOOL_TIMEOUT * 0.9:  # the tool's own limit ran out first
             result = TIMED_OUT
         shown = result
-        if name != FOLLOW_UP:
+        if not own:
             shown, sent_chars, truncated = _for_model(
                 name, shown_args, setup.registry.get(name), result, setup.settings, sent_chars, truncated
             )
@@ -519,6 +684,30 @@ class Call:
             result = {**result, "note": "Do not wait. Tell the caller the team will confirm."}
         return result, clean, sent_chars, truncated
 
+    async def _escalate(self, args: dict) -> dict:
+        """Decide where the call goes. It moves after the assistant has told the caller."""
+        setup = self.setup
+        summary = " ".join(str(args.get("summary") or "").split())[:200] or "not said"
+        if self.call_id:
+            async with self.factory() as session:
+                row = await session.get(VoiceCall, self.call_id)
+                if row is not None:
+                    row.summary = summary
+                    await session.commit()
+        if args.get("voicemail") is True and self.call_sid:
+            self.handover = voice_transfer.record(self._base(), self.call_id, setup.language)
+            return {"status": "recording_voicemail", "note": "Say only that they can leave a message after the tone."}
+        if self.call_sid and setup.transfer_numbers and voice_transfer.within_hours(setup.hours):
+            self.handover = voice_transfer.dial(
+                self._base(), self.call_id, list(setup.transfer_numbers), 0, setup.phone_number, setup.ring_seconds
+            )
+            return {"status": "transferring", "note": "Say only that you are transferring the call now."}
+        return {
+            "status": "no_one_available",
+            "note": "No one can take the call now. Say so and ask whether they want to leave a message. "
+            "Only if they say yes, call escalate_to_human again with voicemail true.",
+        }
+
     async def _follow_up(self, args: dict) -> dict:
         """A text to the number that is calling, and nowhere else."""
         setup = self.setup
@@ -537,22 +726,12 @@ class Call:
         self.texted = True
         return {"sent": True}
 
-    async def _record(self, started, duration_ms: int, error: str | None) -> None:
+    async def _record(self, error: str | None) -> None:
         self.writing = False
         await self._store("user", self.heard)
         await self._store("model", self.said)
-        tokens = self.tokens
         async with self.factory() as session:
-            if self.reported:
-                session.add(GeminiCall(
-                    run_id=self.setup.run_id, conversation_id=self.setup.conversation_id, call_number=1,
-                    started_at=started, finished_at=utcnow(), duration_ms=duration_ms, model=self.model,
-                    input_tokens=tokens["input"], output_tokens=tokens["output"],
-                    thinking_tokens=tokens["thinking"], cached_tokens=tokens["cached"],
-                    tool_names=[spec.name for spec in self.setup.specs], trigger=CHANNEL, response_kind="audio",
-                    cost=live_cost(self.model, tokens, started),
-                ))
-                await session.commit()
+            await self._save_usage(session)
             conversation = await session.get(Conversation, self.setup.conversation_id)
             if conversation is not None:
                 conversation.updated_at = utcnow()
