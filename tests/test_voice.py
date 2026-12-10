@@ -24,10 +24,11 @@ from app.channels import twilio, voice_audio, voice_call, voice_transfer
 from app.core.registry import ToolSpec
 from app.core.runner import VISITOR_BLOCKED_TOOLS
 from app.db.models import (
-    AgentRun, Approval, Contact, Conversation, Customer, CustomerSource, GeminiCall, KnowledgeChunk, Message, Notification,
+    AgentRun, Approval, Contact, Conversation, Customer, CustomerSource, GeminiCall, Message, Notification,
     SmsOptOut, ToolCallRecord, User, VoiceCall, WebhookDelivery, WebhookEndpoint, Widget, utcnow,
 )
 from app.db.repositories import add_message, save_customer, sync_agents
+from app.knowledge.index import replace_item_chunks
 from app.staff.sessions import open_staff_session
 from tests.fakes import bag_vector
 
@@ -194,11 +195,12 @@ async def setup(api, fake_twilio):
         session.add(User(id="dana", customer_id="acme_test", name="Dana", role="admin", allowed_agents=[]))
         session.add(Widget(id="w1", company_id="acme_test", public_key="pk1", agent_name=AGENT))
         session.add(CustomerSource(customer_id="acme_test", source="website"))
-        session.add(KnowledgeChunk(
-            customer_id="acme_test", source="website", item_id="p1", item_name="Hours", chunk_index=0, text=FACT,
-            embedding=bag_vector(FACT),
-        ))
         await session.commit()
+        # Stored as the indexer stores it: Postgres searches a vector column that a bare row would leave empty.
+        await replace_item_chunks(
+            session, customer_id="acme_test", source="website", item_id="p1", item_name="Hours", folder=None,
+            owner_id=None, pieces=[(FACT, bag_vector(FACT))],
+        )
     body = {"account_sid": SID, "auth_token": TOKEN, "phone_number": NUMBER, "widget_id": "w1"}
     assert (await client.put("/twilio/acme_test", json=body, headers=ADMIN)).status_code == 200
     saved = await client.put(
@@ -323,7 +325,7 @@ async def test_a_call_is_a_transcript_with_knowledge_barge_in_and_cost(setup):
     assert "Speak Hebrew." in gemini.config.system_instruction
     assert gemini.config.speech_config.language_code == "he-IL"
     names = [item.name for item in gemini.config.tools[0].function_declarations]
-    assert {"search_knowledge_website", "capture_lead", "send_follow_up_text"} <= set(names)
+    assert {"search_knowledge_website", "search_items_website", "capture_lead", "send_follow_up_text"} <= set(names)
     assert FACT in str(gemini.tool_responses[0].response)
     assert {item["streamSid"] for item in stream.sent} == {"MZ1"}
 
