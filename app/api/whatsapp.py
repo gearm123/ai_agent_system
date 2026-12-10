@@ -60,6 +60,7 @@ class RulesIn(BaseModel):
     who: Literal["new", "all"]
     delay_minutes: int = Field(ge=0, le=720)
     quiet_hours: int = Field(ge=0, le=720)
+    known_on_reply: bool = False
     outside_hours: OutsideHoursIn
 
 

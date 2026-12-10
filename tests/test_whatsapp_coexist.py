@@ -8,6 +8,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select, update
 
+from app.channels import chat as shared
 from app.channels import whatsapp
 from app.channels.deliver import push_external
 from app.db.models import Conversation, Job, Message, WhatsAppContact, WhatsAppNumber, utcnow
@@ -81,8 +82,8 @@ async def test_sync_is_requested_on_connect_and_shown(api, graph):
     assert asked == [(f"{PHONE}/smb_app_data", "smb_app_state_sync"), (f"{PHONE}/smb_app_data", "history")]
     shown = (await client.get("/whatsapp/acme_test", headers=ADMIN)).json()
     assert (shown["sync"]["contacts"]["state"], shown["sync"]["history"]["state"]) == ("requested", "requested")
-    assert shown["rules"] == {"who": "new", "delay_minutes": 2, "quiet_hours": 12, "outside_hours": {
-        "enabled": False, "days": [0, 1, 2, 3, 4], "from": "09:00", "to": "17:00"}}
+    assert shown["rules"] == {"who": "new", "delay_minutes": 2, "quiet_hours": 12, "known_on_reply": False,
+        "outside_hours": {"enabled": False, "days": [0, 1, 2, 3, 4], "from": "09:00", "to": "17:00"}}
     async with application.state.session_factory() as session:  # connected before this was asked
         await session.execute(update(WhatsAppNumber).values(sync=None))
         await session.commit()
@@ -173,6 +174,21 @@ async def test_a_delayed_reply_is_cancelled_by_an_echo(api, graph, quiet_hours):
     assert [line[0] for line in await _lines(application)] == ["user", "staff"]
 
 
+async def test_a_reply_is_not_sent_when_the_owner_answers_while_it_is_written(api, graph, monkeypatch):
+    client, application = await _on(api, graph, quiet_hours=0)
+    written = shared.visitor_reply
+
+    async def slow(*args, **kwargs):
+        reply = await written(*args, **kwargs)
+        await _echo(client, "wamid.e1")
+        return reply
+
+    monkeypatch.setattr(shared, "visitor_reply", slow)
+    await _event(client, _value("wamid.1"))
+    await _drain(application, text_response(ANSWER))
+    assert not _sent(graph)
+
+
 async def test_a_delayed_reply_is_sent_once_for_several_messages(api, graph):
     client, application = await _on(api, graph, delay_minutes=2)
     await _event(client, _value("wamid.1"))
@@ -203,6 +219,32 @@ async def test_a_new_contact_keeps_getting_answers(api, graph):
         await _event(client, _value(f"wamid.{number}"))
         await _drain(application, text_response(ANSWER))
     assert len(_sent(graph)) == 2
+
+
+@pytest.mark.parametrize("known_on_reply", [False, True])
+async def test_the_owners_reply_makes_the_contact_known_only_when_asked(api, graph, known_on_reply):
+    client, application = await _on(api, graph, quiet_hours=0, known_on_reply=known_on_reply)
+    await _echo(client, "wamid.e1")
+    await _drain(application)
+    assert (await _contact(application)).known is known_on_reply
+    await _event(client, _value("wamid.1"))
+    await _drain(application, text_response(ANSWER))
+    assert _sent(graph) == ([] if known_on_reply else [(CUSTOMER, ANSWER)])
+
+
+async def test_staff_can_mark_unknown_again_until_the_next_reply(api, graph):
+    client, application = await _on(api, graph, quiet_hours=0, known_on_reply=True)
+    await _echo(client, "wamid.e1")
+    await _drain(application)
+    staff = await _session(application, "sam", "support", "acme_test")
+    path = f"/conversations/{await _conversation(application)}/whatsapp-contact"
+    assert (await client.put(path, json={"known": False}, headers=staff)).json()["known"] is False
+    await _event(client, _value("wamid.1"))
+    await _drain(application, text_response(ANSWER))
+    assert _sent(graph) == [(CUSTOMER, ANSWER)]
+    await _echo(client, "wamid.e2")
+    await _drain(application)
+    assert (await client.get(path, headers=staff)).json()["known"] is True
 
 
 async def test_outside_hours_only(api, graph):

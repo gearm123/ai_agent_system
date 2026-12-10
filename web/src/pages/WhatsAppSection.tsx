@@ -13,7 +13,7 @@ const WHATSAPP: MetaKind = {
 };
 
 interface Rules {
-  who: "new" | "all"; delay_minutes: number; quiet_hours: number;
+  who: "new" | "all"; delay_minutes: number; quiet_hours: number; known_on_reply: boolean;
   outside_hours: { enabled: boolean; days: number[]; from: string; to: string };
 }
 interface Sync { contacts?: { state: string }; history?: { state: string; progress?: number } }
@@ -64,6 +64,9 @@ function AnswerRules({ id, saved, check }: { id: string; saved: Rules; check?: (
       </label>
       <label style={block}>{t("waQuiet")}{" "}
         <input type="number" min={0} max={720} value={rules.quiet_hours} onChange={(event) => setRules({ ...rules, quiet_hours: Number(event.target.value) })} />
+      </label>
+      <label style={block}>
+        <input type="checkbox" checked={rules.known_on_reply} onChange={(event) => setRules({ ...rules, known_on_reply: event.target.checked })} />{" "}{t("waKnownOnReply")}
       </label>
       <label style={block}>
         <input type="checkbox" checked={hours.enabled} onChange={(event) => changeHours({ enabled: event.target.checked })} />{" "}{t("waOutside")}

@@ -32,6 +32,7 @@ DEFAULT_RULES = {
     "who": "new",  # or "all"
     "delay_minutes": 2,
     "quiet_hours": 12,
+    "known_on_reply": False,  # the owner's reply makes the person a known contact
     "outside_hours": {"enabled": False, "days": [0, 1, 2, 3, 4], "from": "09:00", "to": "17:00"},
 }
 HISTORY_DECLINED = 2593109
@@ -245,6 +246,8 @@ async def _echoes(session: AsyncSession, number: WhatsAppNumber, value: dict) ->
         row = await contact_for(session, number, phone)
         row.owner_replied_at = max(_utc(row.owner_replied_at), at) if row.owner_replied_at else at
         row.last_at = max(_utc(row.last_at), at) if row.last_at else at
+        if rules_of(number)["known_on_reply"]:
+            row.known, row.marked = True, None  # also over an earlier "unknown" by staff
         await release(session, number.company_id, phone, answered=True)
         # Written to the conversation by the worker, after the messages it answers.
         await shared.queue_inbound(
@@ -260,6 +263,15 @@ async def _waiting(session: AsyncSession, company_id: str, phone: str) -> list[J
     )
     key = shared.chat_key("whatsapp", company_id, phone)
     return [row for row in rows if row.payload.get("chat") == key and not row.payload.get("echo")]
+
+
+async def _echoed_since(session: AsyncSession, company_id: str, phone: str, since: datetime) -> bool:
+    """By when the echo reached us: Meta's own time is in whole seconds, too coarse for this."""
+    rows = await session.scalars(
+        select(Job).where(Job.kind == WHATSAPP_UPDATE, Job.customer_id == company_id, Job.created_at >= since)
+    )
+    key = shared.chat_key("whatsapp", company_id, phone)
+    return any(row.payload.get("echo") and row.payload.get("chat") == key for row in rows)
 
 
 async def release(session: AsyncSession, company_id: str, phone: str, *, answered: bool = False) -> None:
@@ -358,13 +370,12 @@ async def answer(
         await keep()
         await whatsapp.send_text(company.whatsapp_token, company.whatsapp_phone_id, phone, TEXT_ONLY)
         return
-    started = utcnow().replace(microsecond=0)
+    started = utcnow()
     reply = await run()
     if not reply:
         return
     reason = await _stays_quiet(session, number, phone, at)  # the owner may have answered while the agent wrote
-    contact = await contact_of(session, number, phone)
-    if not reason and contact and contact.owner_replied_at and _utc(contact.owner_replied_at) >= started:
+    if not reason and await _echoed_since(session, number.company_id, phone, started):
         reason = "the owner replied"
     if reason:
         current = await session.get(Conversation, chat.conversation_id)
