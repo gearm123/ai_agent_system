@@ -28,7 +28,7 @@ You own your data and decide how it is used. For personal data in it, you are th
 
 ## Subprocessors
 
-You authorise us to use Google (Gemini), Render, our email provider ([TO FILL: email provider]) and backup storage ([TO FILL: backup storage provider and location, or "none"]), and the providers you choose to connect, as listed in the privacy policy. We will update that list when it changes.
+You authorise us to use Google (Gemini), Render, our email provider, Google (Gmail SMTP), and database backups by Render (Frankfurt, Germany), and the providers you choose to connect, as listed in the privacy policy. We will update that list when it changes.
 
 ## Location
 
@@ -37,13 +37,13 @@ The application and database are hosted in Frankfurt, Germany. Providers may pro
 ## Export and deletion
 
 - Your company admin can export your data as a ZIP of JSON files from the admin's Data page. Passwords and tokens are not included. Visitor and lead contact records are not in this file; ask us for them.
-- To delete your company's data, send a request to [TO FILL: privacy contact email]. We delete the company, its users, chats, contacts and files within 30 days. Copies in backups can remain for about 8 weeks after deletion.
+- To delete your company's data, send a request to [TO FILL: privacy contact email]. We delete the company, its users, chats, contacts and files within 30 days. Copies can remain in Render's database backups until those backups expire.
 - Data in your own accounts at other providers is not deleted by us.
 
 ## Liability and law
 
-- Liability: [TO FILL: limitation of liability]
-- Governing law and courts: [TO FILL: governing law and courts]
+- Liability: Our liability is limited to the fees you paid in the 12 months before the claim.
+- Governing law and courts: Israeli law applies, and the competent courts in Tel Aviv-Jaffa have exclusive jurisdiction.
 
 ## Contact
 

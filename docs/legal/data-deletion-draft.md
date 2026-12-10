@@ -23,7 +23,7 @@ We may ask you to confirm that the data is yours. You can also ask the business 
 
 ## How long it takes
 
-Within 30 days of the request. Copies in backups can remain for about 8 weeks after deletion, until they are replaced.
+Within 30 days of the request. Copies can remain in Render's database backups until those backups expire.
 
 ## What we cannot delete for you
 

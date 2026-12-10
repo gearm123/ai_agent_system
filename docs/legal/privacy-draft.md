@@ -48,7 +48,7 @@ We do not sell personal data.
 
 Messages, relevant connected content, files and call audio are sent to Google's Gemini models to produce answers, search results, summaries and transcripts. AI output can be wrong.
 
-Google's terms for this processing: [TO FILL: Gemini API plan and data use terms]
+We use the paid tier of the Gemini API, under which Google does not use the data to improve its products.
 
 ## Who receives data
 
@@ -56,8 +56,8 @@ We use these providers:
 
 - **Google (Gemini):** AI processing of text, files and call audio.
 - **Render:** hosting of the application and its database, in Frankfurt, Germany.
-- **Email provider:** sending sign-in links and other email: [TO FILL: email provider]
-- **Backup storage:** off-site database backups: [TO FILL: backup storage provider and location, or "none"]
+- **Email provider:** sending sign-in links and other email: Google (Gmail SMTP)
+- **Backups:** database backups are made by our hosting provider, Render, in Frankfurt, Germany. We use no separate backup storage.
 
 These receive data only when the business connects or uses them:
 
@@ -73,7 +73,7 @@ We may also disclose data when the law requires it. Some providers process data 
 
 - Account, conversation, contact and knowledge data is kept while the business uses the service, until it is deleted.
 - Detailed processing logs are deleted after 90 days. Full copies of what was sent to the AI model, where kept, are removed after 14 days.
-- When backups are on, they are made weekly and the last 8 are kept, so deleted data can remain in backups for about 8 weeks.
+- Deleted data can remain in Render's database backups until those backups expire.
 - Data held in the business's own accounts (for example Twilio recordings, mail, files or CRM records) is kept under that account's settings.
 
 ## Security
