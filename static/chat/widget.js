@@ -106,7 +106,7 @@
     var teaserKey = "widget-teaser:" + key;
     if (config.teaser_text && !remembered(teaserKey)) {
       var teaser = document.createElement("div");
-      teaser.style.cssText = "position:absolute;bottom:72px;max-width:260px;padding:10px 30px 10px 14px;border-radius:14px;background:#fff;color:#1c1c1c;box-shadow:0 8px 24px rgba(0,0,0,.18);font:14px/1.4 'Segoe UI',Arial,sans-serif;cursor:pointer;";
+      teaser.style.cssText = "position:absolute;bottom:72px;width:max-content;max-width:min(260px,calc(100vw - 96px));white-space:normal;padding:10px 30px 10px 14px;border-radius:14px;background:#fff;color:#1c1c1c;box-shadow:0 8px 24px rgba(0,0,0,.18);font:14px/1.4 'Segoe UI',Arial,sans-serif;cursor:pointer;";
       teaser.style[side] = "0";
       teaser.textContent = config.teaser_text;
       var dismiss = document.createElement("button");
