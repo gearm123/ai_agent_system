@@ -69,6 +69,15 @@ async def revoke_key(key_id: str, request: Request, session: AsyncSession = Depe
     return {"revoked": True}
 
 
+# What the Android app says about a Bumble chat. Any other state gets no draft.
+BUMBLE_STATES = {
+    "CAN_OPEN": "Write an opener using your usual opener approach. It is a single message she must reply to before he "
+    "can write again, so make it count: specific to her profile and easy to answer.",
+    "OPENING_MOVE": "She set an opening question. Answer it naturally and open the conversation.",
+    "HER_FIRST": "She made the first move. Reply to her first message using your usual reply approach.",
+}
+
+
 class AssistIn(BaseModel):
     agent: str = "dating-coach"
     thread_key: str = Field(min_length=1, max_length=500)
@@ -84,6 +93,22 @@ class AssistIn(BaseModel):
     profile: bool = False
     # Write this draft in this mode.
     mode: Mode | None = None
+    # Sent by the Android app. Only platform "bumble" changes anything.
+    platform: str | None = Field(default=None, max_length=50)
+    bumble_state: str | None = Field(default=None, max_length=50)
+    opening_move_question: str | None = Field(default=None, max_length=2000)
+
+
+def _bumble_context(state: str, question: str) -> str:
+    """What to write in this Bumble state. The state settles who may write; tone stays with the core playbook."""
+    lines = [
+        f"Bumble state: {state}. He can write now, so do not answer that it is her move.",
+        BUMBLE_STATES[state],
+    ]
+    if state == "OPENING_MOVE" and question:
+        lines.append(f"Her opening question: {question}")
+    lines.append("The core playbook still wins on tone.")
+    return "\n".join(lines)
 
 
 async def _last_mode(session: AsyncSession, conversation_id: str) -> str | None:
@@ -253,6 +278,14 @@ async def assist(
                 await session.commit()
         if not body.profile and (record or body.messages is not None):
             message = f"{message}\n\n{briefing(record)}"
+    bumble = body.agent == AGENT and (body.platform or "").strip().lower() == "bumble"
+    state = (body.bumble_state or "").strip().upper() if bumble and not body.profile else ""
+    if state and state not in BUMBLE_STATES:
+        return {"conversation_id": conversation.id, "reply": "", "thread_messages": len(record),
+                "status": f"No draft: nothing to write in Bumble state {state}."}
+    if state:
+        question = strip_contacts((body.opening_move_question or "").strip())
+        message = f"{message}\n\n{_bumble_context(state, question)}"
     host = body.thread_key.split("://", 1)[-1].split("/", 1)[0]
     message = f"Platform: {host}\n{message}"
     if body.agent == AGENT:
