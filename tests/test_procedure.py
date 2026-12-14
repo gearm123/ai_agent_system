@@ -829,6 +829,21 @@ async def test_gemini_retries_rate_limits_then_fails_cleanly(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_gemini_does_not_retry_when_the_credits_are_used_up(monkeypatch):
+    monkeypatch.setattr("app.llm.gemini_client.asyncio.sleep", _asleep)
+    client = GeminiClient(make_settings(gemini_api_key="test"))
+    error = RuntimeError("402 RESOURCE_EXHAUSTED. Your prepayment credits are depleted.")
+    error.code = 402
+    broke = _Flaky([error])
+    client._client = broke
+    with pytest.raises(RuntimeError, match="credits are depleted"):
+        await client.generate(
+            model="gemini-2.5-flash", system_instruction="rules", contents=[], declarations=[], temperature=0
+        )
+    assert broke.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_a_choice_between_items_is_not_an_offer_to_act(session):
     gemini = FakeGemini([
         text_response("Would you like me to read the PDF resume or the Google Doc resume?"),

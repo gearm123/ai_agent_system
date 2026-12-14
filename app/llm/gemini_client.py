@@ -265,5 +265,7 @@ def _retryable(exc: Exception) -> bool:
     code = _status_code(exc)
     if code in RETRYABLE_CODES:
         return True
+    if code == 402:  # no credits left: also named RESOURCE_EXHAUSTED, but waiting does not help
+        return False
     text = str(exc).lower()
     return "resource_exhausted" in text or "unavailable" in text or " 429" in text or " 503" in text
