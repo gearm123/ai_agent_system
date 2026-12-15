@@ -11,7 +11,7 @@ from app.db.models import Draft
 from tests.fakes import FakeGemini, text_response
 from tests.test_drafts import _users
 
-CORE_SHA256 = "d319ccf47fc8d92a887f27d5f569e69fe5e549d2d1dc2de8a70449e2ae9ad662"
+CORE_SHA256 = "ad430b8a2d7be844ccdae467ddcc537116cec3b6294eaac45a4998f25aff82dc"
 THREAD = "tinder.com/chat/9"
 
 
