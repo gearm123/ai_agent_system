@@ -66,7 +66,7 @@ export function SignIn({ next = "", extra }: { next?: string; extra?: (email: st
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    api<{ status: string }>("/auth/email", { method: "POST", body: JSON.stringify({ email }) })
+    api<{ status: string }>("/auth/email", { method: "POST", body: JSON.stringify({ email, next }) })
       .then((result) => setMessage(t(result.status === "unregistered" ? "notRegistered" : "linkSent")))
       .catch((error: Error) => setMessage(error instanceof ApiError && error.status === 429 ? t("tooMany") : error.message));
   }

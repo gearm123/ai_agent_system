@@ -20,7 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import facebook_connect, line, mcp_servers, meta, meta_app, telegram, twilio, webhooks, whatsapp, whatsapp_signup
 from app.api import assist, approvals, auth_staff, connect_link, connections, conversations, customers, debug, drafts, health, inbox, jobs, notes, notifications, onboarding, public_chat, runs, schedules, staff_app, uploads, widgets
-from app.api import legal, office_addin, slack, teams, voice
+from app.api import dating, legal, office_addin, slack, teams, voice
 from app.api.agents import build_agent_router
 from app.api.conversations import register_conversation_lists
 from app.api.notes import register_note_routes
@@ -41,6 +41,7 @@ from app.tools import register_all
 logger = logging.getLogger(__name__)
 UI_FILE = Path(__file__).resolve().parents[1] / "static" / "ui" / "index.html"
 APP_DIR = Path(__file__).resolve().parents[1] / "static" / "app"
+EXTENSION_PATHS = ("/assist", "/matches", "/drafts")
 CSRF_EXEMPT = ("/auth/email", "/auth/code", "/auth/consume", "/auth/choose", "/auth/embed", "/public/")
 
 
@@ -136,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(teams.public_router)
     app.include_router(auth_staff.router)
     app.include_router(staff_app.router)
+    app.include_router(dating.router)
     app.include_router(office_addin.router)
     app.include_router(onboarding.router)
     app.include_router(assist.staff_router)
@@ -163,12 +165,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         if request.method == "OPTIONS" and _staff_origin_ok(request):
             return Response(status_code=204, headers=_staff_cors_headers(request))
+        extension = _extension_origin(request)
+        if extension and request.method == "OPTIONS":
+            return Response(
+                status_code=204,
+                headers={
+                    "Access-Control-Allow-Origin": extension,
+                    "Access-Control-Allow-Headers": "Content-Type, X-API-Key",
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                    "Access-Control-Max-Age": "600",
+                    "Vary": "Origin",
+                },
+            )
         if _csrf_rejected(request):
             response = JSONResponse({"detail": localized(request, "The security token is missing.")}, status_code=403)
             return _apply_staff_cors(request, response)
         response = await call_next(request)
         response = public_chat.public_cors(request, response)
         office_addin.frame_headers(request, response)
+        if extension:  # no Allow-Credentials: an extension signs in with its key, never with a cookie
+            response.headers["Access-Control-Allow-Origin"] = extension
+            response.headers["Vary"] = "Origin"
         return _apply_staff_cors(request, response)
 
     @app.get("/ui", include_in_schema=False)
@@ -194,7 +211,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers["Content-Security-Policy"] = await _embed_policy(session, request)
         return FileResponse(index, headers=headers)
 
+    @app.get("/dating", include_in_schema=False)
+    @app.get("/dating/{rest:path}", include_in_schema=False)
+    async def dating_page(rest: str = "") -> Response:
+        """The staff app again; it sees the address and shows only the dating-coach views."""
+        index = APP_DIR / "index.html"
+        if not index.is_file():
+            return HTMLResponse("<p>The staff app has not been built.</p>", status_code=503)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
     return app
+
+
+def _extension_origin(request: Request) -> str:
+    """A browser extension's origin, on the dating-coach endpoints the runners use. Otherwise empty."""
+    origin = request.headers.get("origin") or ""
+    if not origin.startswith("chrome-extension://"):
+        return ""
+    path = request.url.path
+    return origin if any(path == root or path.startswith(root + "/") for root in EXTENSION_PATHS) else ""
 
 
 def _staff_origin_ok(request: Request) -> bool:

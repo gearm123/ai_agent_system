@@ -73,6 +73,7 @@ BAD_SIGNIN_CODE = "This code is not valid or has expired. Ask for a new email."
 
 class EmailIn(BaseModel):
     email: str = Field(min_length=3)
+    next: str = ""  # "dating": the emailed link opens /dating
 
 
 class CodeSignInIn(BaseModel):
@@ -244,7 +245,7 @@ async def email_link(body: EmailIn, request: Request, session: AsyncSession = De
         return LINK_ANSWER
     # Issued only once it can be sent, because issuing retires the older links.
     raw = await issue_token(session, purpose="magic", email=email, minutes=MAGIC_MINUTES)
-    url = _origin(request) + "/app/sign-in?token=" + raw
+    url = _origin(request) + ("/dating" if body.next == "dating" else "/app") + "/sign-in?token=" + raw
     code = await _issue_code(session, email)
     if wants_hebrew(request):
         code_line = f"או הזינו את הקוד הזה בחלון ההתחברות של Word או Excel (בתוקף ל-{CODE_VALID_MINUTES} דקות): {code}"
@@ -406,7 +407,7 @@ def _oauth_start(request: Request, provider: str, next_page: str = "") -> Redire
     if provider == "microsoft" and not settings.microsoft_oauth_configured:
         raise HTTPException(status_code=400, detail="Microsoft sign-in is not configured.")
     redirect_uri = _origin(request) + f"/auth/{provider}/callback"
-    extra = {"next": "addin"} if next_page == "addin" else {}  # back to the Office add-in's sign-in dialog
+    extra = {"next": next_page} if next_page in ("addin", "dating") else {}  # back to the Office add-in's dialog, or to /dating
     state = _sign_state(settings.api_key, {"provider": provider, "origin": _origin(request), **extra})
     if provider == "google":
         query = urlencode(
@@ -493,7 +494,8 @@ async def _oauth_callback(provider: str, request: Request, session: AsyncSession
     if payload.get("provider") != provider:
         return RedirectResponse(origin + "/app/sign-in?error=denied", status_code=302)
     addin = payload.get("next") == "addin"
-    sign_in = origin + ("/addin/login" if addin else "/app/sign-in")
+    home = "/dating" if payload.get("next") == "dating" else "/app"
+    sign_in = origin + ("/addin/login" if addin else home + "/sign-in")
     email = await _oauth_email(request.app.state.settings, provider, code, origin + f"/auth/{provider}/callback")
     found = await company_for_host(session, request.url.netloc)
     if found is not None:
@@ -513,7 +515,7 @@ async def _oauth_callback(provider: str, request: Request, session: AsyncSession
         return RedirectResponse(sign_in + "?error=unknown", status_code=302)
     if len(users) == 1:
         raw, _customer = await _open_for_user(session, users[0])
-        response = RedirectResponse(sign_in + "?signed_in=1" if addin else origin + "/app/", status_code=302)
+        response = RedirectResponse(sign_in + "?signed_in=1" if addin else origin + home + "/", status_code=302)
         set_session_cookies(response, request, raw, new_csrf_token())
         return response
     choice = await issue_token(session, purpose="choice", email=email, minutes=CHOICE_MINUTES)

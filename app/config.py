@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 768
     semantic_search_enabled: bool = True
     dating_coach_model: str = "gemini-2.5-flash"
+    dating_company_id: str = "gil-personal"  # the one company the /dating app is for
     voice_model: str = "gemini-4-live"  # the Gemini Live model that answers phone calls
     voice_max_minutes: float = 10  # a call is ended politely at this length
     voice_max_concurrent: int = 3  # calls the assistant answers at once, per company; 0 or less means no cap
