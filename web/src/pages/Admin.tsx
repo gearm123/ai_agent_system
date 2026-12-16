@@ -186,9 +186,8 @@ function Playbook({ initial }: { initial: string }) {
   const { saving, run } = useSave();
   return (
     <form style={{ marginTop: 8 }} onSubmit={(event) => { event.preventDefault(); run(() => api("/staff/agents/dating-coach/playbook", { method: "PUT", body: JSON.stringify({ playbook: text }) })); }}>
-      <label>Playbook<textarea rows={10} maxLength={20000} dir="auto" style={{ width: "100%" }} value={text} onChange={(event) => setText(event.target.value)} /></label>
+      <label>{t("datingPlaybook")}<small style={helpStyle}>{t("datingPlaybookHint")}</small><textarea rows={10} placeholder={t("datingPlaybookTemplate")} maxLength={20000} dir="auto" style={{ width: "100%" }} value={text} onChange={(event) => setText(event.target.value)} /></label>
       <Button type="submit" busy={saving}>{t("save")}</Button>
-      <small style={helpStyle}>How the coach should approach conversations and in what style.</small>
     </form>
   );
 }

@@ -62,10 +62,11 @@ export function DatingPlaybook() {
   return (
     <div className="page">
       <h2>{t("datingPlaybook")}</h2>
+      <p><small>{t("datingPlaybookHint")}</small></p>
       {error ? <p className="error">{error}</p> : null}
       {data ? (
         <>
-          <textarea rows={20} maxLength={20000} dir="auto" style={{ width: "100%" }} value={text ?? data.playbook} onChange={(event) => setText(event.target.value)} />
+          <textarea rows={20} aria-label={t("datingPlaybook")} placeholder={t("datingPlaybookTemplate")} maxLength={20000} dir="auto" style={{ width: "100%" }} value={text ?? data.playbook} onChange={(event) => setText(event.target.value)} />
           <div className="row">
             <ActionButton success={t("done")} action={() => api("/staff/agents/dating-coach/playbook", { method: "PUT", body: JSON.stringify({ playbook: text ?? data.playbook }) })}>{t("save")}</ActionButton>
           </div>
