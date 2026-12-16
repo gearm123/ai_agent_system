@@ -497,6 +497,13 @@ async def staff_rename_conversation(
     return {"id": conversation.id, "title": conversation.title or ""}
 
 
+def _without_mode(text: str) -> str:
+    """The coach's mode line is for drafts, not for reading."""
+    from app.api.drafts import split_mode  # drafts imports this module
+
+    return split_mode(text)[2]
+
+
 @router.get("/staff/conversations/{conversation_id}/messages")
 async def staff_messages(
     conversation_id: str,
@@ -508,14 +515,18 @@ async def staff_messages(
     actor, _user = await _ready(request, session, "chat")
     conversation = await _readable(session, actor, conversation_id)
     messages = []
+    coach = conversation.agent_name == "dating-coach"
     for row in await list_messages(session, conversation.id):
+        content = row.content or {}
+        if coach and row.role == "model" and row.type == "text":
+            content = {**content, "text": _without_mode(str(content.get("text") or ""))}
         messages.append(
             {
                 "id": row.id,
                 "seq": row.seq,
                 "role": row.role,
                 "type": row.type,
-                "content": row.content or {},
+                "content": content,
                 "created_at": row.created_at.isoformat() if row.created_at else "",
             }
         )
@@ -539,6 +550,7 @@ async def staff_messages(
         "id": conversation.id,
         "title": conversation.title or "",
         "agent_name": conversation.agent_name,
+        "match": coach and bool(conversation.thread_key),
         "handled_by": conversation.handled_by,
         "status": conversation.status,
         "running": bool(running),  # lets a reloaded page show the run and offer Stop
@@ -737,7 +749,7 @@ async def staff_send(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
         "id": result.conversation_id,
-        "reply": result.reply,
+        "reply": _without_mode(result.reply) if body.agent_name == "dating-coach" else result.reply,
         "status": result.status,
         "handled_by": result.handled_by,
         "pending_approvals": result.pending_approvals,

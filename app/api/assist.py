@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from dataclasses import replace
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -69,7 +70,7 @@ async def revoke_key(key_id: str, request: Request, session: AsyncSession = Depe
     return {"revoked": True}
 
 
-# What the Android app says about a Bumble chat. Any other state gets no draft.
+# What the coach is told about a Bumble chat in these states. Other states add nothing.
 BUMBLE_STATES = {
     "CAN_OPEN": "Write an opener using your usual opener approach. It is a single message she must reply to before he "
     "can write again, so make it count: specific to her profile and easy to answer.",
@@ -99,6 +100,19 @@ class AssistIn(BaseModel):
     opening_move_question: str | None = Field(default=None, max_length=2000)
 
 
+def _no_draft_reason(state: str, record: list[dict]) -> str | None:
+    """Why there is nothing to write on Bumble, or None. A message of hers that is unanswered is always answered."""
+    if state == "EXPIRED":
+        return "this match has expired"
+    if record and not record[-1]["mine"]:
+        return None
+    if state == "WAITING_FOR_HER":
+        return "it is her move, she has to write first"
+    if state == "MY_OPENER_SENT" or (record and state not in BUMBLE_STATES):
+        return "waiting for her reply to your message"
+    return None
+
+
 def _bumble_context(state: str, question: str) -> str:
     """What to write in this Bumble state. The state settles who may write; tone stays with the core playbook."""
     lines = [
@@ -122,6 +136,8 @@ async def _last_mode(session: AsyncSession, conversation_id: str) -> str | None:
 async def _write(request: Request, session: AsyncSession, agent, customer_id: str, user_id: str, conversation_id: str,
                  message: str, documents: list, required: str | None, previous: str | None):
     """Run the coach. Two Playful replies in a row are not allowed: one is asked again in Genuine mode."""
+    # Only a chat in the staff app may replace a draft: an automation never does.
+    agent = replace(agent, tools=[name for name in agent.tools if name != "save_draft"])
     asked = required
     for attempt in range(2):
         text = message
@@ -280,10 +296,11 @@ async def assist(
             message = f"{message}\n\n{briefing(record)}"
     bumble = body.agent == AGENT and (body.platform or "").strip().lower() == "bumble"
     state = (body.bumble_state or "").strip().upper() if bumble and not body.profile else ""
-    if state and state not in BUMBLE_STATES:
+    refused = _no_draft_reason(state, record) if state else None
+    if refused:
         return {"conversation_id": conversation.id, "reply": "", "thread_messages": len(record),
-                "status": f"No draft: nothing to write in Bumble state {state}."}
-    if state:
+                "status": f"No draft: {refused}."}
+    if state in BUMBLE_STATES:
         question = strip_contacts((body.opening_move_question or "").strip())
         message = f"{message}\n\n{_bumble_context(state, question)}"
     host = body.thread_key.split("://", 1)[-1].split("/", 1)[0]
@@ -302,6 +319,10 @@ async def assist(
         await delete_card(session, customer_id, user_id, body.thread_key)
         await session.commit()
         raise HTTPException(status_code=409, detail="This match is closed.")
+    if body.agent == AGENT and result.status != "completed":
+        # A failure text is never handed out as a message to send.
+        code = 429 if result.status == "limit_reached" else 502
+        raise HTTPException(status_code=code, detail=reply.strip() or "The coach could not write a reply.")
     answer = {"conversation_id": result.conversation_id, "reply": reply, "thread_messages": len(record)}
     if mode:
         answer.update(mode=mode, mode_reason=reason)

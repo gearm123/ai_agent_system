@@ -75,11 +75,11 @@ async def test_style_notes_load_first_and_others_fill_the_limit(session):
         note = await create_note(
             session,
             customer_id="acme_test",
-            agent_name="dating-coach",
+            agent_name="office-assistant",
             user_id=None,
             content=content,
             source="agent",
-            created_by="dating-coach",
+            created_by="office-assistant",
         )
         # The clock can give two quick writes the same time (about 16 ms steps on Windows), and the order is by time.
         note.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=next(written))
@@ -92,7 +92,7 @@ async def test_style_notes_load_first_and_others_fill_the_limit(session):
 
     async def load(limit: int) -> list[str]:
         notes = await load_notes(
-            session, customer_id="acme_test", agent_name="dating-coach", user_id="dana", message="", limit=limit
+            session, customer_id="acme_test", agent_name="office-assistant", user_id="dana", message="", limit=limit
         )
         return [note.content for note in notes]
 

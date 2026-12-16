@@ -132,6 +132,8 @@ SECRET_KEYS = {
 }
 
 
+# The dating coach's answer when the model gave no text twice. Its apps treat a line starting with ⏸ as a note.
+NO_REPLY = "⏸ No reply came back: try again"
 WRITE_DONE = "Done. This change has been carried out. It is not waiting for approval."
 
 active_runs: set[str] = set()  # runs executing in this process; a row left "running" by a killed one is not here
@@ -341,7 +343,7 @@ async def run_agent(
                 kind="final_reply",
                 detail={"source": "usage_limit", "call_number": 0},
             )
-        elif trigger == "chat" and not internal and message_asks_for_a_person(text):
+        elif trigger == "chat" and not internal and agent.name != "dating-coach" and message_asks_for_a_person(text):
             await pass_to_team(
                 session,
                 conversation,
@@ -503,6 +505,7 @@ async def run_agent(
                     user_id=user_id,
                     message=text,
                     limit=settings.memory_note_limit,
+                    thread_key=conversation.thread_key,
                 )
                 parts = instruction_sections(
                     agent,
@@ -595,7 +598,7 @@ async def run_agent(
                     note_ids=[note.id for note in notes],
                 )
                 neutral = from_gemini_response(response)
-                if not neutral and not out_of_budget and not held:
+                if (not neutral or (single_reply and _says_nothing(neutral))) and not out_of_budget and not held:
                     response = await one_call(
                         trigger="empty_response_retry",
                         note="",
@@ -620,6 +623,8 @@ async def run_agent(
                         str(item.content.get("text") or "") for item in neutral if item.type == "text"
                     ).strip()
                     reply = strip_reply(reply) if reply else _BUDGET_FALLBACK
+                    if single_reply and _mode_only(reply):
+                        reply = NO_REPLY
                     if guard_claims and claims_handoff(reply) and not await _team_was_told(session, conversation):
                         reply = honest_reply(reply)
                     plain = reply
@@ -636,8 +641,8 @@ async def run_agent(
                     await _visible(session, conversation.id, run.id, reply)
                     await event("final_reply", {"source": "gemini", "call_number": final_call})
                     break
-                if not neutral:
-                    reply = "I could not produce a reply for this request. Please try again."
+                if not neutral or (single_reply and _says_nothing(neutral)):
+                    reply = NO_REPLY if single_reply else "I could not produce a reply for this request. Please try again."
                     await _say(session, conversation.id, run.id, reply)
                     await event("final_reply", {"source": "empty", "call_number": final_call})
                     break
@@ -646,10 +651,10 @@ async def run_agent(
                 texts = [item.content.get("text") or "" for item in neutral if item.type == "text"]
                 reply = "\n".join(part for part in texts if part).strip()
                 if single_reply:
-                    reply = _texting(next((part.strip() for part in reversed(texts) if part.strip()), ""))
+                    reply = _texting(next((part.strip() for part in reversed(texts) if not _mode_only(part)), ""))
                     if calls:  # text sent with a tool call arrives as an aside
                         asides = [str(item.content.get("text") or "").strip() for item in neutral if item.type == "aside"]
-                        held = _texting(next((part for part in reversed(asides) if part), held))
+                        held = _texting(next((part for part in reversed(asides) if not _mode_only(part)), held))
                 false_claim = (
                     guard_claims
                     and bool(reply)
@@ -1019,7 +1024,7 @@ async def run_agent(
                 if extra:
                     continue
                 if not reply:
-                    reply = "I could not produce a reply for this request. Please try again."
+                    reply = NO_REPLY if single_reply else "I could not produce a reply for this request. Please try again."
                     await _say(session, conversation.id, run.id, reply)
                     await event("final_reply", {"source": "empty", "call_number": final_call})
                 else:
@@ -1108,6 +1113,20 @@ async def run_agent(
         error=error,
         delegations=delegations,
     )
+
+
+def _mode_only(text: str) -> bool:
+    """Nothing to show: empty, or only the coach's mode line."""
+    from app.api.drafts import split_mode  # the API modules import this one
+
+    return not split_mode(text.strip())[2].strip()
+
+
+def _says_nothing(items: list) -> bool:
+    """A response with no tool call and no text a user would see."""
+    if any(item.type == "function_call" for item in items):
+        return False
+    return all(_mode_only(str(item.content.get("text") or "")) for item in items if item.type == "text")
 
 
 def with_api_connections(agent: AgentConfig, registry: Registry, company: Any) -> tuple[AgentConfig, Registry]:

@@ -67,7 +67,7 @@ async def test_a_personal_key_may_only_call_assist(api):
 @pytest.mark.asyncio
 async def test_the_chat_on_the_app_is_recorded_once_and_drives_the_reply(api):
     client, application = api
-    application.state.gemini = FakeGemini([text_response(text) for text in ("Opener.", "Reply.", "Again.", "Next.")])
+    application.state.gemini = FakeGemini([text_response(text) for text in ("Opener.", "Reply.", "Again.", "Next.", "Last.")])
     async with application.state.session_factory() as session:
         await save_customer(session, customer_id="mine", name="Mine", agents=["dating-coach"], sources=["uploads"])
         session.add(User(id="gil", customer_id="mine", name="Gil", role="admin", email="gil@mine.test", active=True, allowed_agents=[]))

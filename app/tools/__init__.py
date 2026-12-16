@@ -7,6 +7,7 @@ from app.tools import (
     approvals_tools,
     company_api,
     delegation,
+    draft_tools,
     drive,
     email_tools,
     excel,
@@ -38,6 +39,7 @@ def register_all(registry: Registry) -> None:
     outlook_write.register(registry)
     web.register(registry)
     memory_tools.register(registry)
+    draft_tools.register(registry)
     approvals_tools.register(registry)
     delegation.register(registry)
     reminders.register(registry)

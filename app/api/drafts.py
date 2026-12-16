@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.staff_app import _allowed_agent, _ready
 from app.core.match_thread import rebuild, stamp, strip_contacts, unanswered, without_contacts
-from app.db.models import Conversation, Draft, MemoryNote, SkippedChat, User, utcnow
+from app.db.models import Conversation, Draft, MemoryNote, Message, SkippedChat, User, utcnow
 from app.db.repositories import create_conversation, customer_agent_names
 from app.deps import Actor, allow_personal_key, get_session, identify, require_actor
 from app.staff.access import PLATFORM_ROLE
@@ -21,6 +21,8 @@ from app.staff.access import PLATFORM_ROLE
 AGENT = "dating-coach"
 # The tagged lines the coach answers with when there is nothing to send.
 TAGS = {"🔔 Your move:": "your_move", "⏸ Her move:": "her_move", "✋ Let it go:": "let_go"}
+# Lines that only tell the user something. They are never drafts.
+NOT_DRAFTS = ("✓ Saved", "📄 Need her profile", "⏸ No reply")
 SENDABLE = ("reply", "opener")
 Kind = Literal["reply", "opener", "your_move", "her_move", "let_go"]
 # "sending": claimed by the automation. "check": it may or may not have gone out; only the user sends it again.
@@ -81,7 +83,7 @@ def texting(text: str) -> str:
 def kind_of(reply: str, first: bool) -> str | None:
     """The draft kind for a coach reply. None when there is nothing to queue."""
     text = reply.strip()
-    if not text or text.startswith("✓ Saved"):
+    if not text or text.startswith(NOT_DRAFTS):
         return None
     for tag, kind in TAGS.items():
         if text.startswith(tag):
@@ -202,6 +204,58 @@ def reopen_if_she_wrote(conversation: Conversation, messages: list | None) -> No
 async def _close_for_draft(session: AsyncSession, actor: Actor, draft: dict, reason: str) -> dict:
     conversation = await _match(session, actor, draft["thread_key"]) or await session.get(Conversation, draft["conversation_id"])
     return await _close(session, actor, conversation, conversation.thread_key or draft["thread_key"], reason)
+
+
+async def use_as_draft(session: AsyncSession, actor: Actor, conversation: Conversation, reply: str) -> Draft:
+    """Make this text the thread's draft waiting for approval. A pending one is replaced; an approved or sent
+    one is left alone and a new one is added."""
+    if conversation.agent_name != AGENT or not conversation.thread_key:
+        raise HTTPException(status_code=400, detail="This chat is not a match's chat.")
+    if conversation.match_status == "closed":
+        raise HTTPException(status_code=409, detail="This match is closed.")
+    mode, reason, text = split_mode(reply)
+    text = texting(text)
+    if kind_of(text, False) != "reply":
+        raise HTTPException(status_code=400, detail="This is not a message to send.")
+    mine = (Draft.company_id == actor.customer_id, Draft.user_id == actor.user_id, Draft.thread_key == conversation.thread_key)
+    newest = (Draft.created_at.desc(), Draft.id.desc())
+    row = (await session.execute(
+        select(Draft).where(*mine, Draft.status == "pending", Draft.kind.in_(SENDABLE)).order_by(*newest).limit(1)
+    )).scalars().first()
+    if row is None:
+        name = await session.scalar(select(Draft.her_name).where(*mine, Draft.her_name != "").order_by(*newest).limit(1))
+        title = conversation.title or ""
+        row = Draft(
+            company_id=actor.customer_id,
+            user_id=actor.user_id,
+            thread_key=conversation.thread_key,
+            platform=conversation.thread_key.split("://", 1)[-1].split("/", 1)[0][:200],
+            her_name=name or (title.rsplit(" · ", 1)[0] if " · " in title else ""),
+            kind="reply" if conversation.match_thread else "opener",
+        )
+        session.add(row)
+    row.conversation_id, row.draft_text = conversation.id, text
+    row.mode, row.mode_reason = mode, reason or None
+    await session.commit()
+    return row
+
+
+class UseIn(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=36)
+    message_id: str = Field(min_length=1, max_length=36)
+
+
+@staff_router.post("/use")
+async def staff_use(body: UseIn, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """"Use as draft" under one of the coach's messages in a match's chat."""
+    actor = await _staff(request, session)
+    conversation = await session.get(Conversation, body.conversation_id)
+    if conversation is None or conversation.customer_id != actor.customer_id or conversation.user_id != actor.user_id:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    message = await session.get(Message, body.message_id)
+    if message is None or message.conversation_id != conversation.id or message.role != "model" or message.type != "text":
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return _payload(await use_as_draft(session, actor, conversation, str((message.content or {}).get("text") or "")))
 
 
 async def queue_draft(session: AsyncSession, actor: Actor, conversation: Conversation, row: Draft) -> None:

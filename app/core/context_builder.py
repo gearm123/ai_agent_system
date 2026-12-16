@@ -442,8 +442,12 @@ async def load_notes(
     user_id: str | None,
     message: str,
     limit: int,
+    thread_key: str | None = None,
 ) -> list[MemoryNote]:
-    """All style notes first, then notes that share a keyword and the most recent others, up to the limit."""
+    """All style notes first, then notes that share a keyword and the most recent others, up to the limit.
+
+    The dating coach gets the style notes and this thread's own match card only, so one match's details
+    can never be written to another."""
     scope = [
         MemoryNote.customer_id == customer_id,
         MemoryNote.agent_name == agent_name,
@@ -461,6 +465,12 @@ async def load_notes(
     style_result = await session.execute(select(MemoryNote).where(*scope, is_style).order_by(MemoryNote.created_at.desc()))
     styles = list(style_result.scalars().all())
     scope.append(~is_style)
+    if agent_name == "dating-coach":
+        if not thread_key:
+            return styles
+        is_card = func.lower(MemoryNote.key) == func.lower(f"Match {thread_key}".strip()[:200])
+        card = await session.execute(select(MemoryNote).where(*scope, is_card).order_by(MemoryNote.created_at.desc()).limit(1))
+        return styles + list(card.scalars().all())
 
     recent_result = await session.execute(
         select(MemoryNote).where(*scope).order_by(MemoryNote.created_at.desc()).limit(limit)

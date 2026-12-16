@@ -16,6 +16,8 @@ interface OpenThread {
   stopping?: boolean;
   handled_by: string;
   agent_name?: string;
+  /** A dating match's chat: the coach's messages can be made its draft. */
+  match?: boolean;
   messages: Msg[];
   approvals: ApprovalLine[];
 }
@@ -482,6 +484,9 @@ export function Chat({ embedded = false, panel }: { embedded?: boolean; panel?: 
               <div key={message.id} className={"bubble " + message.role + (message.type === "text" ? "" : " " + message.type)} dir="auto">
                 {message.role === "staff" ? <small>{speaker(message.role)}</small> : null}
                 <div className="md">{message.role === "user" || message.role === "staff" || message.type !== "text" ? String(message.content.text || "") : <Markdown text={String(message.content.text || "")} />}</div>
+                {open?.match && message.role === "model" && message.type === "text" && isMessage(String(message.content.text || "")) ? (
+                  <ActionButton className="secondary" success={t("usedAsDraft")} action={() => api("/staff/drafts/use", { method: "POST", body: JSON.stringify({ conversation_id: open.id, message_id: message.id }) })}>{t("useAsDraft")}</ActionButton>
+                ) : null}
                 {message.role === "user" ? <SentFiles names={((message.content.documents || []) as { name: string }[]).map((item) => item.name)} /> : null}
               </div>
             ))}
@@ -626,6 +631,11 @@ function SentFiles({ names }: { names: string[] }) {
       {names.map((name, index) => <span className="file-chip" key={index}><bdi>{name}</bdi></span>)}
     </div>
   );
+}
+
+/** The coach's tagged lines are notes to the user, never a message to send. */
+function isMessage(text: string) {
+  return text.trim() !== "" && !["🔔", "⏸", "✋", "✓", "📄"].some((tag) => text.trim().startsWith(tag));
 }
 
 function userCount(thread: OpenThread | null) {

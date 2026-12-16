@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.core.context_builder import keywords, load_notes
 from app.core.registry import Registry, ToolSpec
 from app.core.types import ToolContext
+from app.db.models import Conversation
 from app.db.repositories import create_note
 
 
@@ -53,6 +54,7 @@ async def save_note(ctx: ToolContext, note: str, scope: str = "agent", key: str 
 
 
 async def search_notes(ctx: ToolContext, query: str) -> dict:
+    conversation = await ctx.session.get(Conversation, ctx.conversation_id) if ctx.conversation_id else None
     notes = await load_notes(
         ctx.session,
         customer_id=ctx.customer_id,
@@ -60,6 +62,7 @@ async def search_notes(ctx: ToolContext, query: str) -> dict:
         user_id=ctx.user_id,
         message=query,
         limit=ctx.settings.memory_note_limit,
+        thread_key=conversation.thread_key if conversation else None,
     )
     terms = set(keywords(query))
     matched = []

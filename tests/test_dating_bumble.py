@@ -35,10 +35,30 @@ async def test_a_bumble_state_adds_its_context(api, state, expected):
 
 
 @pytest.mark.asyncio
-async def test_any_other_bumble_state_makes_no_draft(api):
+async def test_an_expired_match_makes_no_draft(api):
     answer, sent = await _ask(api, platform="bumble", bumble_state="EXPIRED")
     assert sent is None and answer["reply"] == "" and "draft_id" not in answer
-    assert answer["status"] == "No draft: nothing to write in Bumble state EXPIRED."
+    assert answer["status"] == "No draft: this match has expired."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["CHAT", "MY_OPENER_SENT", "WAITING_FOR_HER"])
+async def test_her_latest_message_gets_a_draft(api, state):
+    messages = [{"mine": True, "text": "Hi"}, {"mine": False, "text": "what"}]
+    answer, sent = await _ask(api, platform="bumble", bumble_state=state, messages=messages)
+    assert "Her: what" in sent and answer["draft_id"] and "status" not in answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state, reason", [
+    ("CHAT", "waiting for her reply to your message"),
+    ("MY_OPENER_SENT", "waiting for her reply to your message"),
+    ("WAITING_FOR_HER", "it is her move, she has to write first"),
+])
+async def test_nothing_to_write_says_why(api, state, reason):
+    messages = [] if state == "WAITING_FOR_HER" else [{"mine": True, "text": "Hi"}]
+    answer, sent = await _ask(api, platform="bumble", bumble_state=state, messages=messages)
+    assert sent is None and answer["reply"] == "" and answer["status"] == f"No draft: {reason}."
 
 
 @pytest.mark.asyncio
