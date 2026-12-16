@@ -13,6 +13,7 @@ from app.db.models import (
     Base, Conversation, CustomerConfig, Draft, MemoryNote, Message, SkippedChat, User,
 )
 from app.db.repositories import save_customer
+from app.staff.sessions import SESSION_HEADER, open_staff_session
 from scripts import copy_dating_data
 
 EXTENSION = "chrome-extension://abcdefgh"
@@ -59,6 +60,30 @@ async def test_extension_origin_is_allowed_on_the_runner_endpoints_only(api):
         assert "access-control-allow-origin" not in (await client.options(path, headers=headers)).headers, path
     web = await client.options("/assist", headers={**headers, "Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in web.headers
+
+
+@pytest.mark.asyncio
+async def test_a_platform_admin_gets_the_dating_app_without_changing_the_session(api):
+    client, application = api
+    await _people(application)
+    async with application.state.session_factory() as session:
+        for name, email in (("boss", "gil@x.test"), ("visitor", "visitor@x.test")):
+            session.add(User(id=name, customer_id=None, name=name, role="platform_admin", email=email, active=True, allowed_agents=[]))
+        await session.commit()
+        boss = await open_staff_session(session, user_id="boss", customer_id="other", platform_admin=True)
+        visitor = await open_staff_session(session, user_id="visitor", customer_id=None, platform_admin=True)
+        sam = await open_staff_session(session, user_id="sam", customer_id="other", platform_admin=False)
+    dating = {"X-Dating-App": "1"}
+
+    # The platform admin with an account there sees that account's notes.
+    mine = await client.get("/staff/dating", headers={**dating, SESSION_HEADER: boss})
+    assert mine.status_code == 200 and [note["content"] for note in mine.json()["style"]] == ["Keep it short"]
+    assert (await client.get("/me", headers={SESSION_HEADER: boss})).json()["company"]["id"] == "other"
+    # One without an account there is let in, and sees none of another person's notes.
+    other = await client.get("/staff/dating", headers={**dating, SESSION_HEADER: visitor})
+    assert other.status_code == 200 and other.json()["style"] == []
+    # The header gives nobody else anything.
+    assert (await client.get("/staff/dating", headers={**dating, SESSION_HEADER: sam})).status_code == 403
 
 
 def _database(path):

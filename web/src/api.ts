@@ -41,6 +41,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) headers.set("X-CSRF-Token", csrfToken());
   if (staffSession) headers.set("X-Staff-Session", staffSession);
   headers.set("X-Staff-Lang", staffLang());
+  if (/^\/dating(\/|$)/.test(location.pathname)) headers.set("X-Dating-App", "1");
   const response = await fetch(base + path, { ...options, headers, credentials });
   if (response.status === 401 && staffSession) onSignedOut?.();
   if (response.status === 204) return undefined as T;

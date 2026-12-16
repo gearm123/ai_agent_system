@@ -10,15 +10,16 @@ from app.api.drafts import AGENT, uses_drafts
 from app.api.staff_app import _ready
 from app.db.models import CustomerConfig, MemoryNote
 from app.deps import Actor, get_session, identify
+from app.staff.access import PLATFORM_ROLE
 
 router = APIRouter(prefix="/staff/dating", dependencies=[Depends(identify)])
 
 
 async def _member(request: Request, session: AsyncSession) -> Actor:
-    """A platform admin looking into the company is not one of its users, so is refused too."""
+    """The company's own users, and platform admins."""
     actor, user = await _ready(request, session, "chat")
     company = request.app.state.settings.dating_company_id
-    if actor.customer_id != company or user.customer_id != company or not await uses_drafts(session, user, company):
+    if actor.customer_id != company or (user.customer_id != company and user.role != PLATFORM_ROLE) or not await uses_drafts(session, user, company):
         raise HTTPException(status_code=403, detail="The dating coach is not available for this account.")
     return actor
 

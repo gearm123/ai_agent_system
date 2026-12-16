@@ -10,7 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.companies.keys import find_key
 from app.db.models import User
+from app.staff.access import PLATFORM_ROLE, accounts_for_login, user_email
 from app.staff.sessions import SESSION_COOKIE, SESSION_HEADER, session_from_token
+
+
+DATING_APP_HEADER = "x-dating-app"  # sent by the staff app when it runs at /dating
 
 
 @dataclass
@@ -75,9 +79,25 @@ async def identify(
         platform_admin=bool(staff.platform_admin),
         via="session",
     )
+    if user.role == PLATFORM_ROLE and request.headers.get(DATING_APP_HEADER):
+        await _act_in_dating_company(request, session, actor, user)
     request.state.actor = actor
     request.state.staff_session = staff
     return actor
+
+
+async def _act_in_dating_company(request: Request, session: AsyncSession, actor: Actor, user: User) -> None:
+    """A platform admin in /dating works in the dating company, whichever company /app has selected. With an
+    account there under the same email they act as it, so their own matches and drafts are what they see.
+    Only this request changes; the session does not."""
+    actor.customer_id = request.app.state.settings.dating_company_id
+    email = user_email(user)
+    if not email:
+        return
+    for other in await accounts_for_login(session, email):
+        if other.customer_id == actor.customer_id and other.role != PLATFORM_ROLE:
+            actor.user_id, actor.platform_admin = other.id, False
+            return
 
 
 def require_actor(actor: Actor) -> Actor:
