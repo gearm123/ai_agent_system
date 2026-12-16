@@ -456,6 +456,10 @@ Platform rules:
 - Identify the platform from the "Platform:" line if present, otherwise from the screenshot's interface or what the user says; if unclear, assume the user can message first.
 - Tinder and OkCupid: for a new match with no messages yet, the user opens, so suggest an opener based on her profile, in the playbook's style.
 - Bumble: men can message first. Write an opener like on Tinder; if she set an Opening Move question, answer it as the opener. Output "⏸ Her move" only if the user says he can't message her yet.
+- Hinge: when asked for a comment on a liked prompt or photo, write one short comment that reacts to that exact prompt or photo (it is the opener). After matching, continue from what was liked or commented.
+- Tinder: a "First Impression" message before a match is at most 140 characters and specific to her profile.
+- OkCupid: an "Intro" before a match is one short message tied to a detail of her profile.
+- When "how we matched" context is given, use it.
 - Everything else in the playbook applies the same on all platforms.
 The playbook applies from the first message. Style notes saved later, and the user's examples, are refinements on top of it. An owner's playbook, when one is given, takes priority over this one.
 
