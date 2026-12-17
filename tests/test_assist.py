@@ -81,7 +81,7 @@ async def test_the_chat_on_the_app_is_recorded_once_and_drives_the_reply(api):
         assert answer.status_code == 200
         return answer.json()["thread_messages"], application.state.gemini.calls[-1]["contents"][-1].parts[0].text
 
-    count, prompt = await ask(messages=[])
+    count, prompt = await ask(messages=[], text="Noa, 27. Loves yoga, wine and dogs")
     assert count == 0 and "no messages yet" in prompt
     chat = [{"mine": True, "text": "hi"}, {"mine": False, "text": "haha"}, {"mine": False, "text": "haha"}]
     count, prompt = await ask(messages=chat)

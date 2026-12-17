@@ -26,7 +26,7 @@ def test_the_core_playbook_is_unchanged_and_ranks_above_the_guidelines_and_modes
 
 
 async def _assist(client, headers, **extra):
-    return await client.post("/assist", headers=headers, json={"thread_key": THREAD, "create_draft": True, "text": "היי", **extra})
+    return await client.post("/assist", headers=headers, json={"thread_key": THREAD, "create_draft": True, "text": "Noa, 27. Loves yoga, wine and dogs", **extra})
 
 
 @pytest.mark.asyncio

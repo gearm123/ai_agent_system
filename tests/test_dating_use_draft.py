@@ -18,7 +18,7 @@ async def test_use_as_draft_by_button_and_by_asking(api):
         text_response("third"),
     ])
     company, personal = (await _users(application))["gil"]
-    asked = await client.post("/assist", headers=personal, json={"thread_key": "tinder.com/chat/1", "create_draft": True})
+    asked = await client.post("/assist", headers=personal, json={"thread_key": "tinder.com/chat/1", "create_draft": True, "text": "Noa, 27. Loves yoga, wine and dogs"})
     conversation, draft = asked.json()["conversation_id"], asked.json()["draft_id"]
     say = {"agent_name": "dating-coach", "message": "shorter"}
     path = f"/staff/conversations/{conversation}/messages"
@@ -44,6 +44,6 @@ async def test_a_failed_run_is_an_error_not_a_draft(api):
     client, application = api
     application.state.gemini = FakeGemini([])
     company, personal = (await _users(application))["gil"]
-    answer = await client.post("/assist", headers=personal, json={"thread_key": "tinder.com/chat/1", "create_draft": True})
+    answer = await client.post("/assist", headers=personal, json={"thread_key": "tinder.com/chat/1", "create_draft": True, "text": "Noa, 27. Loves yoga, wine and dogs"})
     assert answer.status_code == 502
     assert (await client.get("/staff/drafts", headers=company)).json() == []

@@ -33,8 +33,8 @@ async def test_a_draft_is_created_approved_and_sent_only_by_its_user(api):
     other_company, other = keys["other"]
     thread = "tinder.com/chat/1"
 
-    first = await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True, "her_name": "Noa", "text": "היי"})
-    second = await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True})
+    first = await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True, "her_name": "Noa", "text": "Noa, 27. Loves yoga, wine and dogs"})
+    second = await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True, "text": "Noa, 27. Loves yoga, wine and dogs"})
     reply_id, info_id = first.json()["draft_id"], second.json()["draft_id"]
 
     async with application.state.session_factory() as session:
@@ -42,7 +42,7 @@ async def test_a_draft_is_created_approved_and_sent_only_by_its_user(api):
 
     pending = (await client.get("/staff/drafts", headers=company)).json()
     assert [(row["id"], row["kind"]) for row in pending] == [(reply_id, "opener"), (info_id, "let_go")]
-    assert pending[0]["her_name"] == "Noa" and pending[0]["platform"] == "tinder.com" and pending[0]["her_last_messages"] == "היי"
+    assert pending[0]["her_name"] == "Noa" and pending[0]["platform"] == "tinder.com" and pending[0]["her_last_messages"] == "Noa, 27. Loves yoga, wine and dogs"
 
     # Another user sees and touches nothing, and a personal key cannot approve.
     assert (await client.get("/staff/drafts", headers=other_company)).json() == []
@@ -89,7 +89,7 @@ async def test_a_draft_that_was_not_sent_shows_why_and_can_be_retried(api):
     application.state.gemini = FakeGemini([text_response("היי")])
     company, personal = (await _users(application))["gil"]
     thread = "tinder.com/chat/1"
-    draft = (await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True})).json()["draft_id"]
+    draft = (await client.post("/assist", headers=personal, json={"thread_key": thread, "create_draft": True, "text": "Noa, 27. Loves yoga, wine and dogs"})).json()["draft_id"]
     failed = f"/drafts/{draft}/not_sent"
 
     assert (await client.post(failed, headers=personal, json={"reason": "x"})).status_code == 409
@@ -115,7 +115,7 @@ async def test_a_your_move_card_closes_the_match_and_stays_until_dismissed(api):
     application.state.gemini = FakeGemini([text_response("היי"), text_response("🔔 Your move: she shared a number")])
     company, personal = (await _users(application))["gil"]
     thread = "tinder.com/chat/1"
-    ask = {"thread_key": thread, "create_draft": True}
+    ask = {"thread_key": thread, "create_draft": True, "text": "Noa, 27. Loves yoga, wine and dogs"}
     earlier = (await client.post("/assist", headers=personal, json=ask)).json()["draft_id"]
     card = (await client.post("/assist", headers=personal, json=ask)).json()["draft_id"]
 
@@ -161,7 +161,7 @@ async def test_a_draft_is_claimed_once_and_an_uncertain_send_waits_for_its_user(
     client, application = api
     application.state.gemini = FakeGemini([text_response("מה שלומך?")])
     company, personal = (await _users(application))["gil"]
-    made = await client.post("/assist", headers=personal, json={"thread_key": "tinder.com/chat/1", "create_draft": True, "text": "היי"})
+    made = await client.post("/assist", headers=personal, json={"thread_key": "tinder.com/chat/1", "create_draft": True, "text": "Noa, 27. Loves yoga, wine and dogs"})
     draft = made.json()["draft_id"]
     assert (await client.post(f"/drafts/{draft}/claim", headers=personal)).status_code == 409
     await client.post(f"/staff/drafts/{draft}/approve", headers=company, json={"draft_text": "x"})

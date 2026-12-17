@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 from dataclasses import replace
 from datetime import datetime
 
@@ -12,16 +13,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.drafts import AGENT, Mode, _payload, ThreadMessage, _staff, delete_card, kind_of, queue_draft, reopen_if_she_wrote, split_mode, texting, thread_title
+from app.api.drafts import AGENT, Mode, _payload, ThreadMessage, _staff, delete_card, kind_of, queue_draft, reopen_if_she_wrote, split_mode, strip_tags, texting, thread_title
 from app.api.staff_app import _allowed_agent, _ready
 from app.companies.keys import find_key, issue_key
+from app.core.claims import COULDNT, has_profile_facts, sources_text, unsupported_facts
 from app.core.match_thread import briefing, merge, stamp, strip_contacts, without_contacts
+from app.core.run_log import record_event
 from app.core.runner import run_agent
 from app.db.models import CompanyKey, Conversation, Draft, MemoryNote, User
 from app.db.repositories import create_conversation, customer_agent_names, list_messages
 from app.deps import Actor, get_session, identify
 from app.staff.access import PLATFORM_ROLE
 from app.tools.input_documents import IMAGE_MAX_BYTES
+
+logger = logging.getLogger(__name__)
 
 staff_router = APIRouter(prefix="/staff/access-keys", dependencies=[Depends(identify)])
 router = APIRouter()
@@ -100,6 +105,9 @@ class AssistIn(BaseModel):
     opening_move_question: str | None = Field(default=None, max_length=2000)
 
 
+NEED_PROFILE = "📄 Need her profile"
+
+
 def _no_draft_reason(state: str, record: list[dict]) -> str | None:
     """Why there is nothing to write on Bumble, or None. A message of hers that is unanswered is always answered."""
     if state == "EXPIRED":
@@ -133,11 +141,28 @@ async def _last_mode(session: AsyncSession, conversation_id: str) -> str | None:
     return None
 
 
-async def _write(request: Request, session: AsyncSession, agent, customer_id: str, user_id: str, conversation_id: str,
-                 message: str, documents: list, required: str | None, previous: str | None):
+async def _card_text(session: AsyncSession, customer_id: str, user_id: str, thread_key: str) -> str:
+    """Her match card, or an empty text."""
+    if not thread_key.strip():
+        return ""
+    result = await session.execute(
+        select(MemoryNote.content)
+        .where(
+            MemoryNote.customer_id == customer_id,
+            MemoryNote.agent_name == AGENT,
+            MemoryNote.active.is_(True),
+            or_(MemoryNote.user_id == user_id, MemoryNote.user_id.is_(None)),
+            func.lower(MemoryNote.key) == func.lower(f"Match {thread_key}".strip()[:200]),
+        )
+        .order_by(MemoryNote.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar() or ""
+
+
+async def _write_once(request: Request, session: AsyncSession, agent, customer_id: str, user_id: str, conversation_id: str,
+                      message: str, documents: list, required: str | None, previous: str | None):
     """Run the coach. Two Playful replies in a row are not allowed: one is asked again in Genuine mode."""
-    # Only a chat in the staff app may replace a draft: an automation never does.
-    agent = replace(agent, tools=[name for name in agent.tools if name != "save_draft"])
     asked = required
     for attempt in range(2):
         text = message
@@ -162,11 +187,51 @@ async def _write(request: Request, session: AsyncSession, agent, customer_id: st
             trigger="chat",
         )
         mode, reason, reply = split_mode(result.reply)
+        reply = strip_tags(reply)
         if kind_of(reply, False) in ("reply", "opener"):
             reply = texting(reply)  # tagged notes and reports are left as written
         if not (mode == "Playful" and previous == "Playful" and not required and attempt == 0 and result.status == "completed"):
             return result, mode, reason, reply
         asked, previous = "Genuine", None
+    return result, mode, reason, reply
+
+
+async def _write(request: Request, session: AsyncSession, agent, customer_id: str, user_id: str, conversation_id: str,
+                 message: str, documents: list, required: str | None, previous: str | None,
+                 thread_key: str = "", profile: str = "", question: str = ""):
+    """The coach's message, checked against what is known about her.
+
+    A message that states a fact about her that her profile, her card and her messages do not is written again once,
+    with that fact forbidden. If it still states one, the answer is COULDNT. Each check is logged as a run event.
+    """
+    # Only a chat in the staff app may replace a draft: an automation never does.
+    agent = replace(agent, tools=[name for name in agent.tools if name != "save_draft"])
+    result, mode, reason, reply = await _write_once(request, session, agent, customer_id, user_id, conversation_id, message, documents, required, previous)
+    gemini = request.app.state.gemini
+    for attempt in range(2):
+        if result.status != "completed" or kind_of(reply, False) not in ("reply", "opener"):
+            return result, mode, reason, reply
+        conversation = await session.get(Conversation, conversation_id)
+        sources = sources_text(
+            profile=profile,
+            card=await _card_text(session, customer_id, user_id, thread_key),
+            record=(conversation.match_thread if conversation else None) or [],
+            question=question,
+        )
+        facts, outcome = await unsupported_facts(gemini, reply, sources)
+        logger.info("Fact check %s (attempt %s, thread %s): %s", outcome, attempt + 1, thread_key, facts)
+        await record_event(session, run_id=result.run_id, conversation_id=conversation_id, seq=900 + attempt,
+                           kind="fact_check", detail={"outcome": outcome, "unsupported": facts, "attempt": attempt + 1})
+        if not facts:
+            return result, mode, reason, reply
+        if attempt == 1:
+            return result, None, "", COULDNT
+        forbidden = "; ".join(facts)
+        message += (
+            f"\n\nYour last message stated something about her that is not in her profile, her card or her messages. "
+            f"Forbidden, never mention it: {forbidden}. Write the message again using only what is known about her."
+        )
+        result, mode, reason, reply = await _write_once(request, session, agent, customer_id, user_id, conversation_id, message, documents, required, previous)
     return result, mode, reason, reply
 
 
@@ -191,11 +256,12 @@ async def regenerate(draft_id: str, body: RegenerateIn, request: Request, sessio
     if conversation.match_thread:
         message += f"\n\n{briefing(conversation.match_thread)}"
     message += f"\n\nThread: {row.thread_key}"
-    result, mode, reason, reply = await _write(request, session, agent, actor.customer_id, actor.user_id, conversation.id, message, [], body.mode, None)
+    result, mode, reason, reply = await _write(request, session, agent, actor.customer_id, actor.user_id, conversation.id, message, [], body.mode, None,
+                                                       thread_key=row.thread_key, profile=row.her_last_messages or "")
     kind = kind_of(reply, row.kind == "opener") if result.status == "completed" else None
     await session.refresh(row)
     if not kind or row.status not in ("pending", "approved"):
-        raise HTTPException(status_code=409, detail="The coach made no new draft.")
+        raise HTTPException(status_code=409, detail=reply.strip() if reply.startswith("⚠") else "The coach made no new draft.")
     # A new text is never covered by an earlier approval.
     row.status, row.approved_text, row.approved_hash = "pending", None, None
     row.draft_text, row.kind, row.mode, row.mode_reason = reply.strip(), kind, mode or body.mode, reason or None
@@ -300,6 +366,17 @@ async def assist(
     if refused:
         return {"conversation_id": conversation.id, "reply": "", "thread_messages": len(record),
                 "status": f"No draft: {refused}."}
+    # One line of text with no chat record is her message, pasted: that is a reply, not an opener.
+    said = (body.text or "").strip()
+    her_message = bool(said) and "\n" not in said and not has_profile_facts(said, body.her_name)
+    opener = (not record and not body.messages and state in ("", "CAN_OPEN") and not her_message
+              and not (body.opening_move_question or "").strip())
+    if body.agent == AGENT and opener and not body.profile and not documents:
+        # A card or profile with only a name, an age and an empty bio is no profile: nothing to build an opener on.
+        card = await _card_text(session, customer_id, user_id, body.thread_key)
+        if not has_profile_facts(card, body.her_name) and not has_profile_facts(body.text or "", body.her_name):
+            return {"conversation_id": conversation.id, "reply": NEED_PROFILE, "thread_messages": 0,
+                    "status": "Need her profile: open it fully so the app can sync it."}
     if state in BUMBLE_STATES:
         question = strip_contacts((body.opening_move_question or "").strip())
         message = f"{message}\n\n{_bumble_context(state, question)}"
@@ -312,7 +389,9 @@ async def assist(
     saved_before = await _card_saved_at(session, customer_id, user_id, body.thread_key) if body.profile else None
     required = body.mode if body.agent == AGENT else None
     previous = await _last_mode(session, conversation.id) if body.agent == AGENT else None
-    result, mode, reason, reply = await _write(request, session, agent, customer_id, user_id, conversation.id, message, documents, required, previous)
+    result, mode, reason, reply = await _write(request, session, agent, customer_id, user_id, conversation.id, message, documents, required, previous,
+                                                       thread_key=body.thread_key, profile=body.text or "",
+                                                       question=(body.opening_move_question or ""))
     await session.refresh(conversation)
     if conversation.match_status == "closed":
         # Closed while the coach was writing: drop the reply and any card it saved.

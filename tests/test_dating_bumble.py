@@ -14,7 +14,7 @@ async def _ask(api, **extra):
     gemini = FakeGemini([text_response("[mode: Genuine — x]\nהיי")])
     application.state.gemini = gemini
     _company, personal = (await _users(application))["gil"]
-    body = {"thread_key": "bumble.com/chat/1", "create_draft": True, "text": "היי", **extra}
+    body = {"thread_key": "bumble.com/chat/1", "create_draft": True, "text": "Noa, 27. Loves yoga, wine and dogs", **extra}
     answer = await client.post("/assist", headers=personal, json=body)
     assert answer.status_code == 200
     sent = gemini.calls[0]["contents"][-1].parts[0].text if gemini.calls else None
@@ -69,5 +69,5 @@ async def test_nothing_to_write_says_why(api, state, reason):
 ])
 async def test_without_bumble_the_prompt_is_exactly_as_before(api, extra):
     answer, sent = await _ask(api, thread_key="tinder.com/chat/1", **extra)
-    assert sent == "Platform: tinder.com\nSuggest a reply\n\nהיי\n\nThread: tinder.com/chat/1"
+    assert sent == "Platform: tinder.com\nSuggest a reply\n\nNoa, 27. Loves yoga, wine and dogs\n\nThread: tinder.com/chat/1"
     assert answer["draft_id"] and "status" not in answer

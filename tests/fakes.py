@@ -6,6 +6,7 @@ Vectors are a deterministic bag of words, so semantic search is predictable.
 
 from __future__ import annotations
 
+import json
 import hashlib
 import math
 import re
@@ -60,6 +61,8 @@ class FakeGemini:
         self.embed_calls: list[dict[str, Any]] = []
         self.extract_calls: list[dict[str, Any]] = []
         self.on_generate = on_generate
+        self.claim_results: list[list[str]] = []
+        self.claim_calls: list[dict[str, str]] = []
 
     async def generate(self, **kwargs: Any) -> Any:
         self.calls.append(kwargs)
@@ -76,6 +79,12 @@ class FakeGemini:
         """A scripted chat response is not an expansion. Tests opt in by replacing this."""
         self.expand_calls.append(query)
         return SimpleNamespace(text="[]", candidates=[], usage_metadata=None)
+
+    async def check_claims(self, draft: str, sources: str) -> Any:
+        """The fact check of a dating message: clean unless a test scripts facts in claim_results."""
+        self.claim_calls.append({"draft": draft, "sources": sources})
+        facts = self.claim_results.pop(0) if self.claim_results else []
+        return SimpleNamespace(text=json.dumps({"unsupported": facts}), candidates=[], usage_metadata=None)
 
     async def embed(self, text: str, task_type: str | None = None) -> list[float]:
         self.embed_calls.append({"text": text, "task_type": task_type})

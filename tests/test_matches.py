@@ -23,7 +23,7 @@ async def _keys(application):
 
 
 async def _open(client, headers, thread, name="Noa"):
-    return await client.post("/assist", headers=headers, json={"thread_key": thread, "create_draft": True, "her_name": name})
+    return await client.post("/assist", headers=headers, json={"thread_key": thread, "create_draft": True, "her_name": name, "text": f"{name}, 27. Loves yoga, wine and dogs"})
 
 
 @pytest.mark.asyncio

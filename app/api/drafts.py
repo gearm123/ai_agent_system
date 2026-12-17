@@ -22,7 +22,7 @@ AGENT = "dating-coach"
 # The tagged lines the coach answers with when there is nothing to send.
 TAGS = {"🔔 Your move:": "your_move", "⏸ Her move:": "her_move", "✋ Let it go:": "let_go"}
 # Lines that only tell the user something. They are never drafts.
-NOT_DRAFTS = ("✓ Saved", "📄 Need her profile", "⏸ No reply")
+NOT_DRAFTS = ("✓ Saved", "📄 Need her profile", "⏸ No reply", "⚠ Coach couldn't")
 SENDABLE = ("reply", "opener")
 Kind = Literal["reply", "opener", "your_move", "her_move", "let_go"]
 # "sending": claimed by the automation. "check": it may or may not have gone out; only the user sends it again.
@@ -60,6 +60,16 @@ def split_mode(reply: str) -> tuple[str | None, str, str]:
     if not found:
         return None, "", reply
     return found.group(1).capitalize(), (found.group(2) or "").strip()[:500], reply[found.end():]
+
+
+_TAG = re.compile(r"^[ \t]*\[(?!mode\b)[^\]\n]{1,24}\][ \t]*", re.I | re.M)
+
+
+def strip_tags(text: str) -> str:
+    """The reply without bracket tags such as "[genuine]" at the start of a line. A leading mode line is kept."""
+    found = _MODE_LINE.match(text)
+    head = text[: found.end()] if found else ""
+    return head + _TAG.sub("", text[len(head):])
 
 
 _PUNCTUATION = re.compile(r"(?P<keep>\.{3,}|…|(?<=\d)[.,](?=\d))|(?P<drop>[.,])")
@@ -214,7 +224,7 @@ async def use_as_draft(session: AsyncSession, actor: Actor, conversation: Conver
     if conversation.match_status == "closed":
         raise HTTPException(status_code=409, detail="This match is closed.")
     mode, reason, text = split_mode(reply)
-    text = texting(text)
+    text = texting(strip_tags(text))
     if kind_of(text, False) != "reply":
         raise HTTPException(status_code=400, detail="This is not a message to send.")
     mine = (Draft.company_id == actor.customer_id, Draft.user_id == actor.user_id, Draft.thread_key == conversation.thread_key)
